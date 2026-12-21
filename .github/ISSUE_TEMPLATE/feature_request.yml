@@ -1,0 +1,33 @@
+name: Feature request
+description: Propose an enhancement within spectre-lt's content-neutral streaming scope
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `spectre-lt` is a content-neutral BitTorrent streaming daemon and Python library.
+        Requests for media catalogs, scrapers, indexers, or private tracker clients are out of scope.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: Describe the streaming, scheduling, reliability, or API limitation you hit.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the change you would like to see and how it preserves stdlib-only clients and SHA-1-verified reads.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope confirmation
+      options:
+        - label: This proposal stays strictly within content-neutral BitTorrent streaming (no scrapers, indexers, catalogs, or copyrighted fixtures).
+          required: true

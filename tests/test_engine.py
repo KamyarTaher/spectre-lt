@@ -1,0 +1,414 @@
+"""Unit tests for spectre_lt.engine scheduling, landing windows, settings, and throttling.
+
+Runs completely without python3-libtorrent installed by testing the pure scheduler,
+FileTarget/ManagedTorrent data structures, and mocked handle interactions.
+"""
+from pathlib import Path
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+
+from spectre_lt.config import WIFI_IDLE_DL_LIMIT, Config
+from spectre_lt.engine import (
+    BACKGROUND_DL_LIMIT,
+    MAX_CONNS_BACKGROUND,
+    MAX_CONNS_DOWNLOAD,
+    MAX_CONNS_SEED,
+    MAX_CONNS_WIFI,
+    TAIL_WARM_DEADLINE_MS,
+    FileTarget,
+    LtEngine,
+    ManagedTorrent,
+    _deadline_count,
+    _encode_ranges,
+    build_settings,
+    compute_window_locked,
+)
+
+
+class _FakeFileStorage:
+    def __init__(self, entries):
+        # entries: list of (name, size)
+        self._entries = []
+        off = 0
+        for name, size in entries:
+            self._entries.append((name, size, off))
+            off += size
+
+    def num_files(self):
+        return len(self._entries)
+
+    def file_path(self, i):
+        return self._entries[i][0]
+
+    def file_size(self, i):
+        return self._entries[i][1]
+
+    def file_offset(self, i):
+        return self._entries[i][2]
+
+
+class _FakeTorrentInfo:
+    def __init__(self, entries, piece_length, name='BlenderOpenMovies'):
+        self._fs = _FakeFileStorage(entries)
+        self._plen = piece_length
+        self._total = sum(sz for _, sz in entries)
+        self._name = name
+
+    def name(self):
+        return self._name
+
+    def files(self):
+        return self._fs
+
+    def piece_length(self):
+        return self._plen
+
+    def total_size(self):
+        return self._total
+
+    def num_pieces(self):
+        return (self._total + self._plen - 1) // self._plen
+
+    def trackers(self):
+        return []
+
+
+class _FakeHandle:
+    def __init__(self, num_files=1):
+        self.calls = []
+        self._fprios = [1] * num_files
+        self.download_limit_applied = None
+        self.max_connections_applied = None
+
+    def clear_piece_deadlines(self):
+        self.calls.append(('clear_piece_deadlines',))
+
+    def reset_piece_deadline(self, p):
+        self.calls.append(('reset_piece_deadline', p))
+
+    def prioritize_pieces(self, prios):
+        self.calls.append(('prioritize_pieces', list(prios)))
+
+    def piece_priority(self, p, val):
+        self.calls.append(('piece_priority', p, val))
+
+    def set_piece_deadline(self, p, ms, *flags):
+        self.calls.append(('set_piece_deadline', p, ms, *flags))
+
+    def get_file_priorities(self):
+        return list(self._fprios)
+
+    def set_download_limit(self, lim):
+        self.download_limit_applied = lim
+
+    def set_max_connections(self, slots):
+        self.max_connections_applied = slots
+
+
+def _make_fake_lt():
+    cat = SimpleNamespace(
+        status_notification=1,
+        error_notification=2,
+        tracker_notification=4,
+        piece_progress_notification=8,
+        storage_notification=16,
+        performance_warning=32,
+    )
+    return SimpleNamespace(
+        alert=SimpleNamespace(category_t=cat),
+        io_buffer_mode_t=SimpleNamespace(enable_os_cache=0),
+        default_settings=lambda: {
+            'mmap_file_size_cutoff': 40,
+            'disk_write_mode': 2,
+            'recv_socket_buffer_size': 0,
+            'send_socket_buffer_size': 0,
+        },
+    )
+
+
+class EngineUnitTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.save_path = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_build_settings_tuning_and_network_profiles(self):
+        fake_lt = _make_fake_lt()
+        wifi_cfg = Config(
+            state_dir=self.save_path / 's',
+            data_dir=self.save_path / 'd',
+            stream_tmp_dir=self.save_path / 't',
+            sock_path=self.save_path / 'ctl.sock',
+            port=7777,
+            network_mode='wifi',
+            enable_dht=True,
+            enable_lsd=False,
+        )
+        s_wifi = build_settings(wifi_cfg, lt_module=fake_lt)
+        self.assertEqual(s_wifi['listen_interfaces'], '0.0.0.0:7777')
+        self.assertEqual(s_wifi['whole_pieces_threshold'], 0)
+        self.assertEqual(s_wifi['utp_connect_timeout'], 400)
+        self.assertEqual(s_wifi['utp_syn_resends'], 1)
+        self.assertTrue(s_wifi['enable_incoming_utp'] and s_wifi['enable_outgoing_utp'])
+        self.assertEqual(s_wifi['recv_socket_buffer_size'], 256 * 1024)
+        self.assertEqual(s_wifi['send_socket_buffer_size'], 128 * 1024)
+        self.assertFalse(s_wifi['strict_end_game_mode'])
+        self.assertEqual(s_wifi['request_timeout'], 3)
+        self.assertEqual(s_wifi['piece_timeout'], 3)
+        self.assertEqual(s_wifi['tick_interval'], 25)
+        self.assertEqual(s_wifi['mixed_mode_algorithm'], 1)
+        self.assertEqual(s_wifi['rate_limit_ip_overhead'], False)
+        self.assertEqual(s_wifi['mmap_file_size_cutoff'], 4 * 1024 * 1024)
+        self.assertEqual(s_wifi['disk_write_mode'], 0)
+        self.assertEqual(s_wifi['disk_io_write_mode'], 0)
+        self.assertEqual(s_wifi['connections_limit'], 180)
+        self.assertEqual(s_wifi['max_out_request_queue'], 384)
+        self.assertEqual(s_wifi['download_rate_limit'], WIFI_IDLE_DL_LIMIT)
+        self.assertTrue(s_wifi['enable_dht'])
+        self.assertFalse(s_wifi['enable_lsd'])
+
+        eth_cfg = Config(
+            state_dir=self.save_path / 's',
+            data_dir=self.save_path / 'd',
+            stream_tmp_dir=self.save_path / 't',
+            sock_path=self.save_path / 'ctl.sock',
+            network_mode='ethernet',
+            enable_dht=False,
+            enable_lsd=True,
+        )
+        s_eth = build_settings(eth_cfg, lt_module=fake_lt)
+        self.assertEqual(s_eth['mixed_mode_algorithm'], 0)
+        self.assertEqual(s_eth['recv_socket_buffer_size'], 0)
+        self.assertEqual(s_eth['connections_limit'], 240)
+        self.assertEqual(s_eth['max_out_request_queue'], 500)
+        self.assertEqual(s_eth['download_rate_limit'], 0)
+        self.assertFalse(s_eth['enable_dht'])
+        self.assertTrue(s_eth['enable_lsd'])
+
+    def test_helpers_deadline_count_and_encode_ranges(self):
+        self.assertEqual(_deadline_count(4 * 1024**2, 2 * 1024**3), 2)
+        self.assertEqual(_deadline_count(16 * 1024**2, 2 * 1024**3), 1)
+        self.assertEqual(_deadline_count(512 * 1024, 1 * 1024**3), 4)
+        self.assertEqual(_encode_ranges([0, 1, 2, 5, 7, 8]), [[0, 2], [5, 5], [7, 8]])
+        self.assertEqual(_encode_ranges([]), [])
+
+    def test_file_target_shared_pieces_and_landing_window(self):
+        plen = 4 * 1024**2
+        ti = _FakeTorrentInfo(
+            [
+                ('Sintel_2010.mkv', 10 * 1024**2),      # pieces 0..2 (ends mid piece 2)
+                ('BigBuckBunny.mkv', 64 * 1024**2),     # starts mid piece 2, ends mid piece 18
+                ('TearsOfSteel.mkv', 6 * 1024**2),      # starts mid piece 18
+            ],
+            piece_length=plen,
+        )
+        t = FileTarget(ti, self.save_path, file_index=1)
+        self.assertEqual(t.first_piece, 2)
+        self.assertEqual(t.last_piece, 18)
+        self.assertEqual(t.shared_pieces, {2, 18})
+
+        # Landing window with bitrate and MKV Cues VBR cluster expansion.
+        t.set_playback_hints(
+            playback_bps=1_000_000,
+            seek_cues=[(0.0, 0), (10.0, 20 * 1024**2), (16.0, 31 * 1024**2), (25.0, 45 * 1024**2)],
+        )
+        win = t.landing_window(20 * 1024**2)
+        # Offset 20 MiB inside file -> global offset 30 MiB -> piece 7; cues at +6s reach 31 MiB (global 41 MiB -> piece 10)
+        self.assertEqual(win, (7, 8, 9, 10))
+
+        # Large >= 8 MiB pieces keep the strict 2-piece landing cap.
+        big_ti = _FakeTorrentInfo([('BigBuckBunny_4K.mkv', 256 * 1024**2)], piece_length=8 * 1024**2)
+        t_big = FileTarget(big_ti, self.save_path, file_index=0)
+        t_big.set_playback_hints(playback_bps=2_500_000)
+        self.assertEqual(len(t_big.landing_window(32 * 1024**2)), 2)
+
+    def test_window_cold_open_and_auto_tail_warming(self):
+        plen = 2 * 1024**2
+        # intro.nfo = 1 MiB -> file 1 starts at 1 MiB (opening slice = 1 MiB < 2 MiB)
+        # file 1 size = 41 MiB + 256 KiB -> ends at 42 MiB + 256 KiB (final slice = 256 KiB < 1 MiB)
+        ti = _FakeTorrentInfo(
+            [
+                ('intro.nfo', 1 * 1024**2),
+                ('BigBuckBunny.mkv', 41 * 1024**2 + 256 * 1024),
+            ],
+            piece_length=plen,
+        )
+        handle = _FakeHandle(num_files=2)
+        mt = ManagedTorrent('a' * 40, ['a' * 40], handle, ti, self.save_path, file_index=1)
+        t = mt.primary
+        t.readers.add('r1')
+
+        # Cold open: razor-tight focus on first_piece (+ keepalive next piece), rest filtered to 0
+        # so libtorrent never floods its request queue with unrelated sequential pieces.
+        with mt.cond:
+            prios, deadlines = compute_window_locked(mt)
+        self.assertEqual(deadlines, {t.first_piece: 0})
+        self.assertEqual(prios[:2], [7, 2])
+        self.assertTrue(all(p == 0 for p in prios[2:]))
+
+        # Once opening piece is verified, auto_tail warms only the exact last/Cues piece (not last-1).
+        now = time.monotonic()
+        with mt.cond:
+            mt.record_verified_locked(t.first_piece, now)
+            mt.record_verified_locked(t.first_piece + 1, now + 0.2)
+            prios, deadlines = compute_window_locked(mt)
+        self.assertEqual(deadlines[t.last_piece], TAIL_WARM_DEADLINE_MS)
+        self.assertNotIn(t.last_piece - 1, deadlines)
+        self.assertEqual(prios[t.last_piece], 6)
+        self.assertEqual(deadlines[t.first_piece + 2], 0)
+        self.assertEqual(prios[t.first_piece + 3], 2)
+
+    def test_window_landing_window_prevents_seek_flap(self):
+        plen = 4 * 1024**2
+        # Same focus rule applies regardless of file size.
+        ti = _FakeTorrentInfo([('Sintel_2010.mkv', 2 * 1024**3)], piece_length=plen)
+        handle = _FakeHandle()
+        mt = ManagedTorrent('b' * 40, ['b' * 40], handle, ti, self.save_path, file_index=0)
+        t = mt.primary
+        t.readers.add('r1')
+        now = time.monotonic()
+        with mt.cond:
+            mt.record_verified_locked(0, now)
+            mt.record_verified_locked(1, now + 0.1)
+            t.reader_cursors['r1'] = 20
+            t.landing_windows['r1'] = (20, 21)
+            prios, deadlines = compute_window_locked(mt)
+        # Exclusive razor-tight focus on blocking seek target 20 (+ keepalive 21), pieces behind filtered.
+        self.assertEqual(deadlines, {20: 0})
+        self.assertEqual(prios[20], 7)
+        self.assertEqual(prios[21], 2)
+        self.assertEqual(prios[2], 0)
+
+        # Verifying piece 20 first does NOT flap back to sequential: piece 21 remains focused until complete.
+        with mt.cond:
+            mt.record_verified_locked(20, now + 0.3)
+            prios, deadlines = compute_window_locked(mt)
+        self.assertIn('r1', t.landing_windows)
+        self.assertEqual(deadlines, {21: 0})
+        self.assertEqual(prios[21], 7)
+        self.assertEqual(prios[22], 6)
+
+        # Once piece 21 is also verified, landing window retires and cruising pipeline advances cleanly.
+        with mt.cond:
+            mt.record_verified_locked(21, now + 0.5)
+            prios, deadlines = compute_window_locked(mt)
+        self.assertNotIn('r1', t.landing_windows)
+        self.assertEqual(deadlines[22], 0)
+        self.assertEqual(prios[22], 7)
+        self.assertEqual(prios[23], 6)
+        self.assertEqual(prios[24:29], [2, 2, 2, 2, 2])
+        self.assertEqual(prios[29], 0)
+
+    def test_window_urgent_tail_prebuffer_and_multi_reader(self):
+        plen = 2 * 1024**2
+        ti = _FakeTorrentInfo([('TearsOfSteel_2012.mkv', 40 * 1024**2)], piece_length=plen)
+        handle = _FakeHandle()
+        mt = ManagedTorrent('d' * 40, ['d' * 40], handle, ti, self.save_path, file_index=0, intent='prebuffer', cap_bytes=10 * 1024**2)
+        t = mt.primary
+        head, tail = t.prebuffer_plan()
+        # 10 MiB / 2 MiB = 5 slots: 4 head + 1 tail reserved for Cues.
+        self.assertEqual(list(head), [0, 1, 2, 3])
+        self.assertEqual(tail, [19])
+
+        # Promote to play with 1 reader requesting urgent tail -> exclusive focus on last_piece.
+        t.intent = 'play'
+        mt.intent = 'play'
+        t.readers.add('r1')
+        t.tail_requests['r1', None] = (True, set())
+        now = time.monotonic()
+        with mt.cond:
+            mt.record_verified_locked(0, now)
+            prios, deadlines = compute_window_locked(mt)
+        self.assertEqual(deadlines, {19: 0})
+        self.assertEqual(prios[1], 0)
+
+        # Adding a second concurrent reader lifts single-reader exclusivity so sequential playback continues.
+        t.readers.add('r2')
+        t.reader_cursors['r2'] = 1
+        with mt.cond:
+            prios, deadlines = compute_window_locked(mt)
+        self.assertEqual(prios[1], 7)
+        self.assertEqual(prios[19], 7)
+
+    def test_apply_window_resets_only_stale_and_force_reapplies_priorities(self):
+        plen = 2 * 1024**2
+        ti = _FakeTorrentInfo([('ElephantsDream.mkv', 20 * 1024**2)], piece_length=plen)
+        handle = _FakeHandle()
+        mt = ManagedTorrent('c' * 40, ['c' * 40], handle, ti, self.save_path, file_index=0)
+        t = mt.primary
+        t.readers.add('r1')
+        now = time.monotonic()
+        with mt.cond:
+            mt.record_verified_locked(0, now)
+            mt.record_verified_locked(1, now + 0.1)
+
+        # Construct a bare LtEngine instance without starting libtorrent threads to test _apply_window_serialized.
+        eng = LtEngine.__new__(LtEngine)
+        eng._apply_window_serialized(mt)
+        handle.calls.clear()
+
+        # A remote seek retires only prior deadlines (frontier 2 + warming tail 9) and updates the diff.
+        with mt.cond:
+            t.reader_cursors['r1'] = 7
+            t.landing_windows['r1'] = (7, 8)
+        eng._apply_window_serialized(mt)
+        names = [c[0] for c in handle.calls]
+        self.assertEqual([c[1] for c in handle.calls if c[0] == 'reset_piece_deadline'], [2, 9])
+        self.assertNotIn('clear_piece_deadlines', names)
+        self.assertNotIn('prioritize_pieces', names)
+        self.assertIn(('piece_priority', 7, 7), handle.calls)
+        self.assertIn(('piece_priority', 8, 2), handle.calls)
+        handle.calls.clear()
+        eng._apply_window_serialized(mt, force=True)
+        self.assertEqual([c[0] for c in handle.calls[:2]], ['clear_piece_deadlines', 'prioritize_pieces'])
+
+    def test_reconcile_download_limits_wifi_splitting_and_background_yield(self):
+        plen = 2 * 1024**2
+        ti1 = _FakeTorrentInfo([('BigBuckBunny.mkv', 20 * 1024**2)], piece_length=plen)
+        ti2 = _FakeTorrentInfo([('Sintel.mkv', 20 * 1024**2)], piece_length=plen)
+        ti3 = _FakeTorrentInfo([('TearsOfSteel.mkv', 20 * 1024**2)], piece_length=plen)
+        ti4 = _FakeTorrentInfo([('ElephantsDream.mkv', 20 * 1024**2)], piece_length=plen)
+
+        h1, h2, h3, h4 = _FakeHandle(), _FakeHandle(), _FakeHandle(), _FakeHandle()
+        mt1 = ManagedTorrent('1' * 40, ['1' * 40], h1, ti1, self.save_path)
+        mt2 = ManagedTorrent('2' * 40, ['2' * 40], h2, ti2, self.save_path)
+        mt3 = ManagedTorrent('3' * 40, ['3' * 40], h3, ti3, self.save_path)
+        mt4 = ManagedTorrent('4' * 40, ['4' * 40], h4, ti4, self.save_path, seeding=True)
+
+        # Two simultaneous live readers (mt1, mt2) + one background download (mt3) + one seeder (mt4).
+        mt1.primary.readers.add('player-a')
+        mt2.primary.readers.add('player-b')
+
+        eng = LtEngine.__new__(LtEngine)
+        eng.lock = threading.RLock()
+        eng._limits_lock = threading.Lock()
+        eng._wireless = True
+        eng._background_dl_limit = BACKGROUND_DL_LIMIT
+        eng.torrents = {mt1.hash: mt1, mt2.hash: mt2, mt3.hash: mt3, mt4.hash: mt4}
+
+        eng._reconcile_download_limits()
+        # Wi-Fi splits 40 slots across 2 active readers -> 20 each.
+        self.assertEqual(h1.max_connections_applied, MAX_CONNS_WIFI // 2)
+        self.assertEqual(h2.max_connections_applied, MAX_CONNS_WIFI // 2)
+        self.assertEqual(h1.download_limit_applied, 0)
+        # Background download yields to BACKGROUND_DL_LIMIT and MAX_CONNS_BACKGROUND.
+        self.assertEqual(h3.download_limit_applied, BACKGROUND_DL_LIMIT)
+        self.assertEqual(h3.max_connections_applied, MAX_CONNS_BACKGROUND)
+        # Seeder stays capped at MAX_CONNS_SEED.
+        self.assertEqual(h4.max_connections_applied, MAX_CONNS_SEED)
+
+        # Switch to Ethernet with 1 reader: active gets MAX_CONNS_DOWNLOAD.
+        eng._wireless = False
+        mt2.primary.readers.clear()
+        eng._reconcile_download_limits()
+        self.assertEqual(h1.max_connections_applied, MAX_CONNS_DOWNLOAD)
+        self.assertEqual(h2.download_limit_applied, BACKGROUND_DL_LIMIT)
+
+
+if __name__ == '__main__':
+    unittest.main()

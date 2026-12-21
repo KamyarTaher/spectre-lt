@@ -1,0 +1,44 @@
+name: Bug report
+description: Report a reproducible bug in spectre-lt
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue. For security vulnerabilities, please use the repository's **Security -> Advisories -> Report a vulnerability** page instead of opening a public issue.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps, CLI command, or Python snippet (using synthetic or openly licensed fixtures only).
+      placeholder: |
+        1. Start spectre-lt with ...
+        2. Run ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, and libtorrent version (if running the daemon).
+      placeholder: "Ubuntu 24.04, Python 3.12.3, python3-libtorrent 2.0.10"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or traceback
+      description: Redact any local paths or passkeys before posting.
+      render: text

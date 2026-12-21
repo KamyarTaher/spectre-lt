@@ -1,0 +1,261 @@
+# spectre-lt
+
+A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for instant-start, random-seek streaming. Feed it a `.torrent` file or magnet URI and read a SHA-1-verified seekable byte stream over a Unix domain socket or local `127.0.0.1` HTTP Range bridge.
+
+**Requirements:** Python >= 3.10. Client modules (`spectre_lt.config`, `spectre_lt.ledger`, `spectre_lt.stream`, `spectre_lt.torrent_id`) use only the Python standard library; `python3-libtorrent` (>= 2.0) is required only by the daemon process (`spectre-lt`).
+
+`spectre-lt` contains no media catalog, no metadata scraper, and no indexer integration.
+
+## Why sequential download alone fails for random-seek playback
+
+Enabling `sequential_download` in libtorrent gets linear playback from byte 0 working, but breaks down on real media containers and interactive seeking:
+
+1. **EOF metadata starvation.** Matroska (`Cues`) and non-faststart MP4 (`moov`) put their seek index at the end of the file. Under `libtorrent 2.0` `sequential_download`, any piece with priority below `7` is still requested strictly in ascending piece-index order. Giving the last piece priority `5` or `6` leaves it queued behind every earlier piece in the file.
+2. **Frontier stranding.** With libtorrent's default `whole_pieces_threshold`, peers prefer completing partial pieces elsewhere instead of finishing the single piece blocking the playback cursor.
+3. **The `1 -> 4 -> 1 -> 4` seek flap.** Setting a deadline only on the single target piece at a seek offset gets that first piece quickly, then drops back to a wide 4-piece sequential window right when a VBR cluster spans into the next piece. The reader stalls again, re-triggers single-piece focus, and oscillates between 1-piece and 4-piece windows.
+4. **Silent priority resets.** [Libtorrent's deadline implementation](https://github.com/arvidn/libtorrent/blob/RC_2_0/src/torrent.cpp#L4928-L5096) promotes deadline pieces to top priority and resets cancelled pieces to priority 1. The engine restores the intended lookahead priority after setting a deadline and reapplies priorities after a forced clear.
+5. **Unverified sparse reads.** Reading the download file directly after a `piece_finished_alert` or partial write can return zero-filled sparse holes or stale bytes on multi-file boundary pieces shared between adjacent files.
+
+## Real libtorrent 2.0 engineering findings built into `spectre-lt`
+
+### 1. Avoiding the `libtorrent 2.0` `mmap` RAM trap
+`libtorrent 2.0` switched its default disk I/O backend to memory-mapped files (`mmap`). Streaming a 20 to 60 GiB file causes resident memory and OS page cache to balloon unboundedly on small Linux hosts, and prevents `posix_fadvise(POSIX_FADV_DONTNEED)` from reclaiming read pages.
+
+`spectre-lt` configures:
+- `mmap_file_size_cutoff = 4 * 1024 * 1024` (measured in 16 KiB blocks, i.e. 64 GiB) to disable `mmap` for ordinary media files.
+- `disk_write_mode = 0` (`always_pwrite`) for predictable pwrite I/O.
+- `POSIX_FADV_DONTNEED` immediately after SHA-1 disk verification when no active reader is attached, and on a rolling 32 MiB trailing window behind active `LtPieceFile` readers.
+
+### 2. Keeping block writes off the synchronous flush path on NVMe/SSD
+Setting `disk_io_write_mode = enable_os_cache` keeps incoming block writes in the OS page cache instead of forcing synchronous flushes per piece. The independent SHA-1 verifier (`_verify_piece_disk`) then `pread`s the freshly written pages straight from hot cache before either the verifier (idle download) or the streaming reader (`LtPieceFile`) evicts them with `POSIX_FADV_DONTNEED`.
+
+### 3. Two-phase focused seeks and verified reads
+- **Razor-tight blocked window + cruising pipeline:** During cold open or while blocked on a missing seek piece `p`, the engine keeps a minimal 2-piece window (`p` at priority 7 with a zero deadline, `p+1` at priority 2 with no competing deadline, all unrelated pieces filtered to 0 while always keeping at least one unverified piece wanted so libtorrent never disconnects seeds). This stops libtorrent's request queue from filling with earlier pieces and lets fast peers enter end-game quickly to rescue slow-peer blocks. Once cruising (`p` verified), the lookahead expands to 6 pieces ahead (`p+1` at priority 6, `p+2..p+6` at priority 2) for smooth continuous playback. Background torrents without active readers switch back to full-file priority 1 to complete to 100% seeding.
+- If the cursor has less than 256 KiB left in `p`, `p+1` joins `p` at priority 7 / deadline 0. The landing window reserves up to four pieces for VBR playback (capped at two for 8 MiB+ pieces), sized from `max(6 MiB, 8s * playback_bps)` and optional Cues hints up to 16 MiB.
+- The engine stores monotonic due times, resets stale deadlines individually, and applies up to 64 priority changes incrementally. Cursor epochs retire old seeks. A Range request supplies its seek offset in the first `wait_piece` RPC.
+- The alert pump uses adaptive 2 ms active / 25 ms idle waits for responsive streaming wakeups without busy-spinning while idle. Off-pump worker threads check exact piece length and SHA-1 before publishing verified RAM slices (up to 16 MiB per stream, 64 MiB global). Active responses pin their slices and stream them over `AF_UNIX` as raw length-prefixed binary frames (zero base64 overhead, with backward-compatible JSON fallback). Detach, completion, and shutdown retire cached bytes.
+- Only an independent disk SHA-1 hash authorizes `pread`. Shared boundary pieces always use a slice from a verified whole piece.
+
+### 4. Tail and Cues pre-warming
+- Once the opening piece is verified, a bounded [Matroska SeekHead](https://www.rfc-editor.org/rfc/rfc9559.html#section-5.1.1) parser over the first 64 KiB of verified media redirects tail warming to the exact `Cues` offset and reads its element header to size additional pieces (up to 64). Other containers and missing indexes fall back to the final piece only.
+- Each blocked EOF request promotes its exact piece and releases its own demand on exit. After verification, a 50 ms guard defers speculative expansion while the demuxer parses the index, ignoring already-verified header restores and cancelling immediately on a new seek or unverified forward read.
+- Prebuffer intents split `cap_bytes` via `prebuffer_plan()` so head pieces never exhaust the budget reserved for EOF metadata.
+
+### 5. Adaptive Wi-Fi / Ethernet anti-bufferbloat and background yield
+- The session uses a 25 ms tick, 400 ms uTP connection timeout, one SYN resend, three-second request and piece timeouts, and relaxed end-game scheduling for stragglers.
+- Wired playback preserves unlimited rates and uses TCP preference with receive autotuning. Wi-Fi keeps uTP, proportional sharing, 256 KiB receive and 128 KiB send buffers, and a bounded cold-open boost. Disabling IP overhead charging prevents small upload caps from choking ACKs.
+- In `auto` mode, the supervisor checks the Linux default route and wireless interface at most once per second. It updates connection limits (180 Wi-Fi / 240 Ethernet), outgoing request queues (384 / 500), the transport profile, and idle limits.
+- While any incomplete file has a live reader, background torrents yield to 64 KiB/s and four connection slots. Seeding slots reserve download capacity first so large seed libraries cannot exhaust the session connection cap.
+
+### 6. Write-ahead SQLite ledger and parallel atomic fastresume
+- Every torrent goes through a WAL-mode SQLite ownership state machine (`CLAIMED -> LT_ACTIVE -> LT_SEEDING`, with `ABANDONING` for prebuffers) before touching libtorrent.
+- Startup recovery replays crash-interrupted `CLAIMED`, `ABANDONING`, and prebuffer rows while reloading permanent `LT_ACTIVE` and `LT_SEEDING` torrents from `.fastresume` without a full startup recheck. Reads still require independent verification.
+- State directories are locked to `0700` and `ledger.sqlite3` and `.fastresume` files are written with `0600` permissions. Fastresume files are written atomically (`mkstemp`, `0600`, `fsync`, `os.replace`) with a custom `spectre-user-limit` bencode marker so temporary background yield caps are never persisted as explicit user rate limits.
+- On `SIGTERM` / `SIGINT`, `shutdown()` pauses the session and triggers `save_resume_data(flush_disk_cache | save_info_dict)` across all torrents in parallel.
+
+## Architecture
+
+```
+  .torrent / magnet URI
+           |
+           v
+  +------------------+      AF_UNIX (NDJSON RPC, 0600)      +----------------------+
+  |  Client / CLI    | <----------------------------------> |   spectre-lt daemon  |
+  |  - LtPieceFile   |                                      |  (LtDaemon/LtEngine) |
+  |  - HTTP Bridge   |                                      +----------+-----------+
+  +--------+---------+                                                 |
+           |                                      +--------------------+--------------------+
+           | os.pread (verified non-shared)       |                    |                    |
+           | + POSIX_FADV_DONTNEED                v                    v                    v
+           | + RPC verified RAM           +---------------+    +---------------+    +--------------+
+           v                              | libtorrent 2  |    | SHA-1 verify  |    | SQLite WAL   |
+  +------------------+                    | session       |--->| PriorityQueue |    | ledger +     |
+  | Sparse data file | <------------------| (pwrite, no   |    | (pread+SHA-1  |    | atomic       |
+  | on disk          |                    |  mmap <64GiB) |    |  + FADV)      |    | .fastresume  |
+  +------------------+                    +---------------+    +---------------+    +--------------+
+           |
+           v (optional)
+  +--------------------------------------+
+  | spectre-lt-http (127.0.0.1:8765)     | ---> mpv / VLC / ffmpeg (HTTP 206 Range)
+  +--------------------------------------+
+```
+
+## Installation
+
+`spectre-lt` requires **Python 3.10 or newer**.
+
+### Ubuntu / Debian (PEP 668 compliant)
+Install the system `libtorrent 2.0` Python bindings and create a virtual environment with `--system-site-packages` so `pip` does not modify system Python packages:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y python3-libtorrent python3-venv
+
+python3 -m venv --system-site-packages .venv
+. .venv/bin/activate
+python -m pip install .
+```
+
+### macOS
+- **Client-only native install (no libtorrent needed):** `LtPieceFile`, `RpcClient`, `HttpRangeBridge`, `Ledger`, and `torrent_id` are 100% Python stdlib and install natively into any Python >= 3.10 venv (`python3 -m venv .venv && . .venv/bin/activate && python -m pip install .`).
+- **Running the daemon (`spectre-lt`):** On macOS, either run the provided Ubuntu 24.04 `Dockerfile` (`docker build -t spectre-lt .`) or install prebuilt `libtorrent` >= 2.0 wheels (`pip install libtorrent`) in your virtual environment when available for your Python version and architecture.
+
+Client-only environments on any POSIX host require no third-party packages.
+
+## Quick start
+
+### 1. Start the daemon
+
+Passing `--state-dir` automatically places the Unix socket at `<state-dir>/ctl.sock` and temporary prebuffer storage at `<state-dir>/stream-tmp` unless overridden:
+
+```bash
+spectre-lt \
+  --state-dir /tmp/spectre-state \
+  --data-dir /tmp/spectre-data \
+  --port 6881
+```
+
+### 2. Stream an openly licensed torrent via the local HTTP Range bridge
+
+Using any openly licensed torrent that you have permission to share, such as Blender Open Movies (*Big Buck Bunny* or *Sintel*, Creative Commons Attribution 3.0) or a Linux distribution ISO:
+
+```bash
+# Claims the torrent and serves verified byte ranges strictly on 127.0.0.1:8765
+spectre-lt-http \
+  --sock /tmp/spectre-state/ctl.sock \
+  --torrent ./BigBuckBunny_1080p.torrent
+```
+
+Copy the printed `Stream ready:` URL into `$STREAM_URL` and open it in a player or probe it with `ffprobe`:
+
+```bash
+export STREAM_URL="http://127.0.0.1:8765/stream/<infohash>/0"
+mpv "$STREAM_URL"
+vlc "$STREAM_URL"
+ffprobe "$STREAM_URL"
+```
+
+You can also pass `--magnet "magnet:?xt=urn:btih:...&tr=..."` instead of `--torrent`. Include a tracker or a known peer for metadata bootstrap. Magnet claims suppress DHT, LSD and PEX until metadata confirms a public torrent. Claims check global and per-tracker rejection switches before adding a handle.
+
+### 3. Stream directly from Python with `LtPieceFile`
+
+```python
+import base64
+from pathlib import Path
+from spectre_lt import LtPieceFile, RpcClient
+
+sock = Path('/tmp/spectre-state/ctl.sock')
+client = RpcClient(sock)
+
+raw_torrent = Path('Sintel_2010_1080p.torrent').read_bytes()
+meta = client.call(
+    'claim',
+    torrent_b64=base64.b64encode(raw_torrent).decode('ascii'),
+    file_index=0,
+    intent='play',
+)
+
+with LtPieceFile(meta['hash'], file_index=meta['file_index'], meta=meta, rpc_client=client) as stream:
+    header = stream.read(0, 65536)
+
+    # Random seek to the middle of the file; triggers landing_window focus automatically.
+    mid = stream.size // 2
+    stream.seek_hint(mid, playback_bps=1_500_000)
+    sample = stream.read(mid, 1024 * 1024)
+```
+
+### 4. Unix-socket RPC protocol
+
+Every request and response is a single newline-delimited JSON object over `AF_UNIX`:
+
+```json
+{"cmd": "health"}
+{"cmd": "claim", "torrent_b64": "...", "file_index": 0, "intent": "play"}
+{"cmd": "claim", "magnet": "magnet:?xt=urn:btih:...", "metadata_timeout": 30}
+{"cmd": "attach", "hash": "<40-hex>", "reader_id": "player-1", "file_index": 0}
+{"cmd": "seek_hint", "hash": "<40-hex>", "reader_id": "player-1", "byte_offset": 52428800, "cursor_epoch": 2}
+{"cmd": "need_tail", "hash": "<40-hex>", "reader_id": "player-1", "urgent": true}
+{"cmd": "wait_piece", "hash": "<40-hex>", "reader_id": "player-1", "piece_index": 42, "wait_timeout": 0.4}
+{"cmd": "status", "hash": "<40-hex>", "file_index": 0, "compact": true}
+{"cmd": "detach", "hash": "<40-hex>", "reader_id": "player-1"}
+{"cmd": "list_torrents"}
+{"cmd": "remove_torrent", "hashes": ["<40-hex>"], "delete_files": false}
+```
+
+## Configuration
+
+| Environment variable | Default | Description |
+| --- | --- | --- |
+| `SPECTRE_LT_STATE_DIR` | `~/.local/state/spectre-lt` | SQLite ledger (`0600`), daemon lock, and atomic `.fastresume` files (`0700` dir) |
+| `SPECTRE_LT_DATA_DIR` | `~/.local/share/spectre-lt/downloads` | Permanent download storage root |
+| `SPECTRE_LT_STREAM_TMP_DIR` | `<state-dir>/stream-tmp` | Temporary storage root for `prebuffer` claims |
+| `SPECTRE_LT_SOCK` | `<state-dir>/ctl.sock` | Unix domain socket path (`0600`) |
+| `SPECTRE_LT_PORT` | `6881` | BitTorrent P2P TCP/UDP peer port (UPnP and NAT-PMP are disabled) |
+| `SPECTRE_LT_LISTEN_INTERFACES` | `0.0.0.0:<port>` | Libtorrent P2P wire `listen_interfaces` (BitTorrent peer socket only, required for outbound/inbound peer connections; pin to `127.0.0.1:<port>` for offline or loopback-only testing). Control RPC (`0600` Unix socket) and the HTTP bridge (`127.0.0.1:8765`) never bind to `0.0.0.0` by default |
+| `SPECTRE_LT_NETWORK_MODE` | `auto` | `auto` (Linux route probe), `wifi`, or `ethernet` |
+| `SPECTRE_LT_ENABLE_DHT` | `true` | Enable session DHT for public torrents; `private=1` torrents always disable DHT/LSD/PEX per BEP 27 |
+| `SPECTRE_LT_ENABLE_LSD` | `false` | Enable Local Service Discovery for public torrents (ignored on `private=1` torrents per BEP 27) |
+| `SPECTRE_LT_PRIVATE_ONLY` | `false` | When `true`, reject torrents without `private=1` |
+| `SPECTRE_LT_IDLE_DL_LIMIT` | `6 MiB/s` (Wi-Fi) / `0` (Ethernet) | Idle download rate cap in bytes/s (`0` = unlimited) |
+| `SPECTRE_LT_PLAY_UPLOAD_LIMIT` | `262144` (256 KiB/s) | Upload cap during Wi-Fi playback openings |
+| `SPECTRE_LT_IDLE_UPLOAD_LIMIT` | `10485760` (10 MiB/s) | Default session upload rate cap in bytes/s |
+| `SPECTRE_LT_ALLOWED_HOSTS` | *(empty)* | Optional comma-separated extra `Host` header hostnames allowed by loopback-bound `spectre-lt-http` in addition to `127.0.0.1`, `localhost`, and `::1` |
+
+## Reproducible P2P random-seek benchmark
+
+`benchmarks/bench_seek.py` benchmarks `spectre-lt` against a baseline `Sequential download` engine (and optionally a local TorrServer binary via `--torrserver-bin`) on an isolated `127.0.0.1` loopback swarm. For FFmpeg frame-decode mode (default), install FFmpeg first (e.g. `sudo apt-get install -y ffmpeg` on Ubuntu/Debian). Note that each engine begins fetching as soon as claimed/added, and the baseline sequential HTTP bridge polls `have_piece()` every 20 ms:
+
+```bash
+# Fast deterministic synthetic Matroska smoke run (no FFmpeg needed, requires python3-libtorrent)
+python3 benchmarks/bench_seek.py \
+  --no-ffmpeg \
+  --size-mib 16 \
+  --piece-kib 256 \
+  --runs 1 \
+  --slow-kibps 0
+
+# Full 1080p FFmpeg frame-decode benchmark with fast (8 MiB/s) + slow (150 KiB/s) loopback seeders
+python3 benchmarks/bench_seek.py \
+  --runs 3 \
+  --fast-mibps 8.0 \
+  --slow-kibps 150.0 \
+  --out-json bench_results.json
+
+# Benchmark your own openly licensed MKV file or include TorrServer
+python3 benchmarks/bench_seek.py \
+  --media ./BigBuckBunny_1080p.mkv \
+  --torrserver-bin /path/to/TorrServer \
+  --runs 3
+```
+
+## Docker and testing with real `libtorrent 2.0`
+
+The provided `Dockerfile` builds an Ubuntu 24.04 image with `python3-libtorrent` and runs as the unprivileged `spectre` user (`UID 10001`). Build and run the full unit + real `libtorrent 2.0` loopback integration test suite:
+
+```bash
+docker build -t spectre-lt .
+docker run --rm spectre-lt python3 -m unittest discover -s tests -v
+```
+
+Running tests locally without `python3-libtorrent` executes all pure-Python unit tests (bencode/infohash, SQLite ledger, fastresume atomicity, window/deadline/landing-window scheduler, `LtPieceFile`, HTTP Range bridge security controls, and synthetic Matroska fixture generation) and skips only the live `libtorrent` integration test module:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+## Scope and limitations
+
+- **v1 and hybrid v1+v2 torrents only.** Pure BitTorrent v2 torrents without v1 SHA-1 `pieces` hashes are explicitly rejected so piece-level verification stays uniform across the disk verifier and `LtPieceFile`.
+- **No BEP 47 symlinks or path remapping.** Torrents containing BEP 47 symlink entries (`attr` containing `l`, `symlink path`, or `flag_symlink`) and fastresume imports containing `mapped_files` / `renamed_files` are rejected.
+- **Linux-specific OS hints.** `POSIX_FADV_DONTNEED` page eviction and `/proc/net/route` wireless auto-detection are active on Linux; macOS and other POSIX hosts degrade cleanly to standard reads and explicit `SPECTRE_LT_NETWORK_MODE`.
+- **Localhost HTTP bridge.** `spectre-lt-http` binds strictly to `127.0.0.1` by default, rejects non-loopback `Host` headers to prevent DNS rebinding, limits served MIME types to `video/*` and `audio/*` (`application/octet-stream` fallback), and sets `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. It performs no authentication; place it behind an authenticated reverse proxy if exposing it beyond loopback.
+- **No media metadata or discovery.** `spectre-lt` does not fetch artwork, search indexers, or scrape tracker sites. Optional bitrate and Matroska Cues hints can be supplied by callers via `set_playback_hints` or `seek_hint`.
+
+## Contributing and security
+
+- See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, test commands, scope boundaries, and engineering invariants.
+- See [SECURITY.md](SECURITY.md) for the threat model and how to report vulnerabilities privately via GitHub Security Advisories.
+
+## License
+
+MIT. See [LICENSE](LICENSE). The provided `Dockerfile` installs Ubuntu's `python3-libtorrent` package at image build time; review [libtorrent's BSD-3-Clause license](https://github.com/arvidn/libtorrent/blob/RC_2_0/LICENSE) before redistributing built container images.

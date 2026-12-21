@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          - os: macos-latest
+            python-version: "3.12"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package and dev dependencies
+        run: |
+          python -m pip install --upgrade pip "setuptools>=68.0"
+          python -m pip install --no-build-isolation -e ".[dev]"
+
+      - name: Lint with Ruff
+        run: ruff check spectre_lt tests benchmarks
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Verify CLI entrypoints
+        run: |
+          spectre-lt --help
+          spectre-lt-http --help
+          python benchmarks/bench_seek.py --help
+
+  libtorrent-integration:
+    name: Integration (Ubuntu 24.04 + python3-libtorrent)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install python3-libtorrent
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-libtorrent
+
+      - name: Run full test suite
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Fail-closed libtorrent integration gate (zero skips)
+        run: |
+          python3 -c '
+          import sys, unittest
+          suite = unittest.defaultTestLoader.loadTestsFromName("tests.test_libtorrent_integration")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or result.skipped:
+              sys.exit(f"Integration gate failed: run={result.testsRun} skipped={len(result.skipped)}")
+          '
+
+      - name: Run P2P seek benchmark smoke test
+        run: |
+          python3 benchmarks/bench_seek.py \
+            --no-ffmpeg \
+            --size-mib 16 \
+            --piece-kib 256 \
+            --runs 1 \
+            --slow-kibps 0
+
+  docker:
+    name: Docker build & non-root runtime verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t spectre-lt:ci .
+
+      - name: Verify non-root container UID (10001)
+        run: |
+          uid="$(docker run --rm spectre-lt:ci id -u)"
+          echo "Container UID: $uid"
+          test "$uid" = "10001"
+
+      - name: Run libtorrent integration tests inside container (zero skips)
+        run: |
+          docker run --rm spectre-lt:ci python3 -c '
+          import sys, unittest
+          suite = unittest.defaultTestLoader.loadTestsFromName("tests.test_libtorrent_integration")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or result.skipped:
+              sys.exit(f"Container integration gate failed: run={result.testsRun} skipped={len(result.skipped)}")
+          '

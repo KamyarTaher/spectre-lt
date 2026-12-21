@@ -1,0 +1,801 @@
+"""End-to-end scheduling and verification tests with a deterministic native handle."""
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import errno
+import hashlib
+import itertools
+import json
+from pathlib import Path
+import queue
+import socket
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+from urllib.request import Request, urlopen
+
+from spectre_lt import _matroska, _ram, engine
+from spectre_lt.config import Config, PLAY_BUFFER_DL_LIMIT, PLAY_UPLOAD_RATE_LIMIT
+from spectre_lt.daemon import LtDaemon
+from spectre_lt.engine import LtEngine, ManagedTorrent, compute_window_locked
+from spectre_lt.ledger import MAX_BINARY_FRAME_BYTES, Ledger, RpcClient
+from spectre_lt.stream import HttpRangeBridge, LtPieceFile
+from tests.test_engine import _FakeHandle, _FakeTorrentInfo
+from tests.test_torrent_id import make_v1_single_torrent
+
+MIB = 1024**2
+HASH = 'f' * 40
+
+
+def seek_head(offset):
+    # Empty EBML header and unknown-sized Segment, followed by an unrelated Void.
+    root = bytes.fromhex('1a45dfa380 18538067ff')
+    seek = bytes.fromhex('53ab84 1c53bb6b 53ac84') + (offset - len(root)).to_bytes(4, 'big')
+    entry = bytes.fromhex('4dbb') + bytes([128 + len(seek)]) + seek
+    return root + bytes.fromhex('ec820000 114d9b74') + bytes([128 + len(entry)]) + entry
+
+
+class Handle(_FakeHandle):
+    def info_hash(self):
+        return HASH
+
+    def have_piece(self, idx):
+        return False
+
+    def read_piece(self, idx):
+        self.calls.append(('read_piece', idx))
+
+
+class LocalRPC:
+    def __init__(self, eng):
+        self.daemon = LtDaemon(config=eng.config)
+        self.daemon.engine = eng
+        self.calls = []
+
+    def call(self, cmd, timeout=1, **params):
+        self.calls.append((cmd, params))
+        return self.daemon.dispatch({'cmd': cmd, **params})
+
+
+class StreamingPaths(unittest.TestCase):
+    def setUp(self):
+        binding = patch.object(engine, 'lt', None)
+        binding.start()
+        self.addCleanup(binding.stop)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        eng = self.eng = LtEngine.__new__(LtEngine)
+        eng.lock = threading.RLock()
+        eng._limits_lock = threading.Lock()
+        eng._background_dl_limit = 65536
+        eng._wireless = False
+        eng.metadata_loader = None
+        eng.verify_q = queue.PriorityQueue()
+        eng._verify_seq = itertools.count()
+        eng._ram_slots = threading.BoundedSemaphore(4)
+        eng._ram_workers = ThreadPoolExecutor(max_workers=1, thread_name_prefix='test-ram')
+        eng._resume_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix='test-resume')
+        eng._bg_lock = threading.Lock()
+        eng._bg_threads = set()
+        eng._rpc_closing = threading.Event()
+        eng.shutdown_ev = threading.Event()
+        eng._explicit_rates = {}
+        eng.session = Mock()
+        eng.config = Config(self.root / 'state', self.root / 'data', self.root / 'tmp', self.root / 'sock')
+        eng.ledger = Ledger(eng.config)
+        eng._on_permanent_complete = Mock()
+        self.disk_thread = None
+        self.install()
+        self.addCleanup(self.cleanup_engine)
+
+    def install(self, width=MIB, entries=None, file_index=0, intent='play', cap_bytes=0):
+        ti = _FakeTorrentInfo(entries or [('movie.mkv', 40 * width)], width)
+        self.handle = Handle(ti.files().num_files())
+        self.mt = ManagedTorrent(HASH, [HASH], self.handle, ti, self.root, file_index,
+                                 intent=intent, cap_bytes=cap_bytes)
+        self.t = self.mt.primary
+        self.t.readers.add('r')
+        self.mt.reader_file['r'] = file_index
+        self.eng.torrents = {HASH: self.mt}
+        self.eng.handle_map = {HASH: self.mt}
+
+    def cleanup_engine(self):
+        self.eng.shutdown_ev.set()
+        self.eng._ram_workers.shutdown()
+        self.eng._resume_writer.shutdown()
+        if self.disk_thread:
+            self.disk_thread.join(1)
+        if self.mt.guard_timer:
+            self.mt.guard_timer.cancel()
+        self.eng._join_bg_threads()
+        self.t.clear_cache()
+
+    def start_disk(self):
+        self.disk_thread = threading.Thread(target=self.eng._verify_loop, daemon=True)
+        self.disk_thread.start()
+
+    def alert(self, idx, buf):
+        self.eng._on_read_piece(SimpleNamespace(handle=self.handle, piece=idx, buffer=buf, error=None))
+
+    def drain_ram(self):
+        self.eng._ram_workers.submit(lambda: None).result(2)
+
+    def window(self):
+        with self.mt.cond:
+            return compute_window_locked(self.mt)
+
+    def test_small_piece_landing_promotion_and_unselected_pack(self):
+        w = MIB // 2
+        self.install(w, [('first.mkv', w * 8), ('second.mkv', w * 40), ('last.mkv', w * 8)], 1)
+        for left, expected in [(256 * 1024, [7, 2, 0, 0]), (256 * 1024 - 1, [7, 7, 2, 0])]:
+            self.eng.seek_hint(HASH, 'r', 11 * w - left)
+            p = 18
+            self.assertEqual(self.t.landing_windows['r'], tuple(range(p, p + 4)))
+            prios, deadlines = self.window()
+            self.assertEqual(prios[p:p + 4], expected)
+            self.assertEqual(prios[:8] + prios[-8:], [0] * 16)
+            self.assertEqual(prios[8:p], [0] * (p - 8))
+            self.assertEqual([i for i, ms in deadlines.items() if not ms], [p + i for i, v in enumerate(expected) if v == 7])
+        with self.mt.cond:
+            self.mt.record_verified_locked(p, time.monotonic())
+        self.assertEqual(self.window()[0][p:p + 4], [0, 7, 6, 2])
+
+    def test_prefetch_and_prebuffer_stay_under_cap(self):
+        for intent in ('prefetch', 'prebuffer'):
+            self.install(intent=intent, cap_bytes=3 * MIB)
+            with self.mt.cond:
+                self.mt.record_verified_locked(0, time.monotonic())
+            prios, _ = self.window()
+            self.assertTrue(prios[1])
+            self.assertFalse(any(prios[3:]))
+
+    def test_deadlines_are_absolute_across_force_and_diff(self):
+        with patch.object(engine.time, 'monotonic', return_value=1.0) as clock:
+            with self.mt.cond:
+                self.mt.record_verified_locked(0, 1.0)
+            self.eng._apply_window(self.mt)
+            due = self.mt.deadline_due.copy()
+            self.assertIn(39, due)
+            self.handle.calls.clear()
+            clock.return_value = 1.04
+            self.eng._apply_window(self.mt)
+            self.assertEqual(self.handle.calls, [])
+            self.eng._apply_window(self.mt, force=True)
+            self.assertEqual(self.mt.deadline_due, due)
+            self.assertIn(('set_piece_deadline', 39, 310), self.handle.calls)
+            self.assertEqual(self.handle.calls[-1], ('piece_priority', 39, 6))
+            self.handle.calls.clear()
+            self.eng.need_tail(HASH, 'r', urgent=True)
+            self.assertIn(('reset_piece_deadline', 1), self.handle.calls)
+            self.assertNotIn(('reset_piece_deadline', 39), self.handle.calls)
+            self.assertIn(('set_piece_deadline', 39, 0), self.handle.calls)
+            self.assertLess(self.mt.deadline_due[39], due[39])
+
+    def test_exact_cues_from_verified_seekhead_and_header(self):
+        w = 64 * 1024
+        self.install(w, [('notes.txt', 113), ('movie.mkv', 38 * w)], 1)
+        offset = 31 * w - 113 - 15
+        opening = seek_head(offset)
+        piece = (b'x' * 113 + opening).ljust(w, b'\x00')
+        self.mt.ti.hash_for_piece = lambda i: hashlib.sha1(piece).digest()
+        self.assertEqual(self.t.tail_pieces(), [38])
+        self.alert(0, piece)
+        self.drain_ram()
+        self.assertEqual(self.t.cues_offset, offset)
+        self.assertEqual(self.t.tail_pieces(), [30])
+        self.assertEqual(self.window()[0][30], 6)
+        self.assertEqual(self.window()[0][38], 0)
+        self.t.learn_container(offset, bytes.fromhex('1c53bb6b 94'))
+        self.assertEqual(self.t.tail_pieces(), [30, 31])
+        for bad in (b'', b'ftyp' + opening, opening[:-1], b'\0' + opening, seek_head(99999999)):
+            self.assertIsNone(_matroska.cues_offset(bad, self.t.file_size))
+        self.assertIsNone(_matroska.cues_size(bytes.fromhex('1c53bb6b ff'), 25))
+        self.assertIsNone(_matroska.cues_size(bytes.fromhex('1c53bb6b 94'), 24))
+
+    def test_disk_parser_sees_only_verified_opening_bytes(self):
+        self.install(4096)
+        data = seek_head(65535).ljust(4096, b'x')
+        self.t.file_path.write_bytes(data)
+        self.mt.ti.hash_for_piece = lambda i: hashlib.sha1(data).digest()
+        self.assertTrue(self.eng._verify_piece_disk(self.mt, self.t, 0))
+        self.assertEqual(self.t.cues_offset, 65535)
+        self.assertEqual(self.t.tail_pieces(), [15, 16])
+
+    def test_tail_waiters_are_request_scoped_and_guard_is_cancellable(self):
+        w = 128 * 1024
+        self.install(w)
+        self.t.reader_epochs['r'] = 3
+        for token in ('first', 'second'):
+            self.eng.need_tail(HASH, 'r', urgent=False, request_id=token, cursor_epoch=5)
+            self.eng.wait_piece(HASH, 'r', 29, 0, track_cursor=False, request_id=token)
+        self.assertEqual(self.t.reader_epochs['r'], 3)
+        self.assertEqual(self.window()[1], {29: 0})
+        self.eng.release_tail(HASH, 'r', request_id='first')
+        self.assertEqual(self.window()[1], {29: 0})
+        self.eng.release_tail(HASH, 'r', request_id='second')
+        self.assertNotIn(29, self.window()[1])
+        self.assertFalse(self.t.tail_wait_pieces)
+        self.eng.need_tail(HASH, 'r')
+        with self.mt.cond:
+            self.mt.record_verified_locked(39, time.monotonic())
+            self.eng._tail_ready_locked(self.mt, self.t, 39)
+            self.assertGreater(self.t.expand_after, time.monotonic())
+            prios, deadlines = self.window()
+            # Keep exactly 1 unverified keepalive piece so libtorrent never sees num_want_left==0.
+            self.assertEqual(sum(1 for p in prios if p > 0), 1)
+            self.assertFalse(deadlines)
+        self.eng.seek_hint(HASH, 'r', 8 * w)
+        self.assertEqual(self.t.expand_after, 0)
+        self.assertEqual(self.window()[1][8], 0)
+        self.assertNotIn(29, self.window()[1])
+
+    def test_seek_supersedes_own_tail_token_and_preserves_other_reader(self):
+        self.t.readers.add('other')
+        self.eng.wait_piece(HASH, 'r', 39, 0, track_cursor=False, request_id='old')
+        self.eng.wait_piece(HASH, 'other', 38, 0, track_cursor=False, request_id='live')
+        self.eng.seek_hint(HASH, 'r', 15 * MIB)
+        self.assertEqual(self.t.tail_wait_pieces, {('other', 'live'): {38}})
+        self.assertEqual(self.window()[1][15], 0)
+        self.assertEqual(self.window()[1][38], 0)
+        self.assertNotIn(39, self.window()[1])
+
+    def test_not_track_cursor_inside_two_mib_tail_never_gentle(self):
+        self.install(64 * 1024, [('file.mkv', 8 * MIB)])
+        self.eng.wait_piece(HASH, 'r', 101, timeout=0, track_cursor=False)
+        self.assertEqual(self.window()[1], {101: 0})
+        self.eng.release_tail(HASH, 'r')
+        self.assertFalse(self.t.tail_wait_pieces)
+
+    def test_verified_ram_before_disk_then_independent_disk_completion(self):
+        w = 32 * 1024
+        self.install(w, [('file.mkv', w * 2)])
+        data = b'v' * w
+        self.mt.ti.hash_for_piece = lambda i: hashlib.sha1(data).digest()
+        entered, unblock = threading.Event(), threading.Event()
+        original = self.eng._verify_piece_disk
+
+        def slow_disk(*args):
+            entered.set()
+            unblock.wait(2)
+            return original(*args)
+
+        self.eng._verify_piece_disk = slow_disk
+        self.start_disk()
+        self.eng._on_piece_finished(SimpleNamespace(handle=self.handle, piece_index=0))
+        self.assertTrue(entered.wait(1))
+        waiting = threading.Event()
+        self.handle.have_piece = lambda i: waiting.set() or True
+        rpc = LocalRPC(self.eng)
+        pf = LtPieceFile(HASH, meta=self.t.metadata_dict(self.mt), reader_id='r', rpc_client=rpc)
+        self.addCleanup(pf.close)
+        self.t.file_path.write_bytes(b'?' * w)
+        with ThreadPoolExecutor(1) as pool:
+            def blocked():
+                return pf.read(5, 130)
+            read = pool.submit(blocked)
+            self.assertTrue(waiting.wait(1))
+            self.alert(0, data)
+            self.assertEqual(read.result(1), data[5:135])
+        self.drain_ram()
+        self.assertIn(0, self.t.ram_verified)
+        self.assertNotIn(0, self.t.disk_verified)
+        self.assertNotIn(0, self.t.verified)
+        self.assertEqual(self.t.prefix, 0)
+        self.assertFalse(self.t.complete)
+        self.assertFalse(self.eng.verify_q.qsize())
+        self.assertEqual(pf.read_verified(32, 4), b'vvvv')
+        self.assertNotIn(0, pf.disk_verified)
+        self.assertFalse(self.eng.wait_piece(HASH, 'r', 0, timeout=0, accept_ram=False)['ready'])
+        self.t.file_path.write_bytes(data)
+        unblock.set()
+        self.eng.verify_q.join()
+        self.assertIn(0, self.t.disk_verified)
+        self.assertNotIn(0, self.t.ram_verified)
+        self.assertEqual(pf.read(0, 4), b'vvvv')
+        self.assertIn(0, pf.disk_verified)
+
+    def test_bad_hash_short_alert_and_resume_bit_cannot_authorize_disk(self):
+        self.install(4096)
+        data = b'a' * 4096
+        self.t.file_path.write_bytes(b'b' * 4096)
+        for value in (b'x' * 4096, data[:-1]):
+            # Even a matching digest for a truncated payload must fail length validation.
+            self.mt.ti.hash_for_piece = lambda i: hashlib.sha1(data if len(value) == 4096 else value).digest()
+            self.alert(0, value)
+            self.drain_ram()
+            self.assertNotIn(0, self.t.ram_verified)
+            self.assertNotIn(0, self.t.disk_verified)
+        with self.mt.cond:
+            self.mt.seed_from_have_bits_locked([True] * 40)
+        self.assertTrue(self.t.complete)
+        res = self.eng.wait_piece(HASH, 'r', 0, timeout=0)
+        self.assertFalse(res['ready'])
+        self.assertFalse(res['disk_verified'])
+        self.assertEqual(self.eng.verify_q.qsize(), 1)
+
+    def test_armed_shared_piece_no_duplicate_and_only_verified_file_slice(self):
+        self.install(4096, [('first.txt', 17), ('file.mkv', 40000)], 1)
+        data = b'a' * 17 + b'b' * (4096 - 17)
+        self.mt.ti.hash_for_piece = lambda i: hashlib.sha1(data).digest()
+        fake = SimpleNamespace(deadline_flags_t=SimpleNamespace(alert_when_available=1))
+        with patch.object(engine, 'lt', fake):
+            self.eng._apply_window(self.mt)
+            self.assertIn(('set_piece_deadline', 0, 0, 1), self.handle.calls)
+            self.eng._on_piece_finished(SimpleNamespace(handle=self.handle, piece_index=0))
+            self.assertNotIn(('read_piece', 0), self.handle.calls)
+            self.alert(0, data)
+            self.drain_ram()
+            res = self.eng.wait_piece(HASH, 'r', 0, timeout=0)
+        self.assertEqual(base64.b64decode(res['shared_b64']), data[17:])
+        self.assertFalse(res['disk_verified'])
+        self.assertTrue(self.eng.verify_q.empty())
+        self.eng.detach(HASH, 'r')
+        self.assertNotIn(0, self.t.ram_verified)
+
+    def test_lru_bounds_global_eviction_and_in_use_slice(self):
+        self.assertEqual(_ram.STREAM_LIMIT, 16 * MIB)
+        self.assertEqual(_ram.GLOBAL_LIMIT, 64 * MIB)
+        with patch.object(_ram, 'STREAM_LIMIT', 16), patch.object(_ram, 'GLOBAL_LIMIT', 64):
+            caches = [_ram.VerifiedRAM() for _ in range(5)]
+            for cache in caches[:4]:
+                cache.put(1, b'a' * 8)
+                cache.put(2, b'b' * 8)
+            pinned = memoryview(caches[0].acquire(1))
+            caches[0].put(3, b'c' * 8)
+            self.assertNotIn(2, caches[0])
+            caches[4].put(1, b'e' * 16)
+            self.assertEqual(_ram.VerifiedRAM._total, 64)
+            self.assertNotIn(1, caches[1])
+            caches[4].put(2, b'z' * 17)
+            self.assertNotIn(2, caches[4])
+            for cache in caches:
+                cache.clear()
+            self.assertEqual(_ram.VerifiedRAM._total, 8)
+            self.assertEqual(bytes(pinned), b'a' * 8)
+            caches[0].release(1)
+            self.assertEqual(_ram.VerifiedRAM._total, 0)
+
+    def test_blocking_handle_calls_outside_condition(self):
+        self.install(MIB, [('first.mkv', 20 * MIB), ('last.mkv', 20 * MIB)])
+
+        def outside(value):
+            self.assertFalse(self.mt.cond._is_owned())
+            return value
+
+        self.handle.have_piece = Mock(side_effect=lambda i: outside(True))
+        self.eng.wait_piece(HASH, 'r', 0, 0)
+        self.assertEqual(self.eng.verify_q.qsize(), 1)
+        self.t.readers.clear()
+        self.handle.get_file_priorities = Mock(side_effect=lambda: outside([1, 1]))
+        self.eng._apply_window(self.mt)
+        self.assertEqual(self.mt.last_prios[-1], 1)
+
+    def test_pump_adaptive_wait_and_resume_write_runs_on_worker(self):
+        eng = self.eng
+        eng.session.pop_alerts.return_value = []
+        waits = []
+        orig_wait = eng.shutdown_ev.wait
+
+        def record_wait(timeout):
+            waits.append(timeout)
+            eng.shutdown_ev.set()
+            return True
+
+        eng.shutdown_ev.wait = record_wait
+        try:
+            eng._pump_loop()
+        finally:
+            eng.shutdown_ev.wait = orig_wait
+        eng.session.wait_for_alert.assert_not_called()
+        self.assertEqual(waits, [0.002])
+        workers = []
+        eng._resume_bytes = lambda mt, params: b'resume'
+        eng.ledger.write_resume_atomic = lambda h, buf: workers.append(threading.current_thread())
+        eng._on_save_resume_data(SimpleNamespace(handle=self.handle, params=object()))
+        eng._resume_writer.shutdown()
+        self.assertEqual(len(workers), 1)
+        self.assertIsNot(workers[0], threading.current_thread())
+
+    def test_wired_unlimited_and_wireless_boost(self):
+        self.t.readers.clear()
+        self.eng._boost_throttle_if_idle()
+        self.eng.session.apply_settings.assert_not_called()
+        self.eng._wireless = True
+        self.eng._boost_throttle_if_idle()
+        self.eng.session.apply_settings.assert_called_once_with({
+            'download_rate_limit': PLAY_BUFFER_DL_LIMIT, 'upload_rate_limit': PLAY_UPLOAD_RATE_LIMIT})
+        self.eng.set_throttle(MIB, upload_bps=65536)
+        self.eng._boost_throttle_if_idle()
+        self.assertEqual(self.eng.session.apply_settings.call_args.args[0],
+                         {'download_rate_limit': MIB, 'upload_rate_limit': 65536})
+
+    def test_forward_read_cancels_guard_and_guard_reapplies_without_poll(self):
+        self.eng.need_tail(HASH, 'r')
+        expired = threading.Event()
+        real_apply = self.eng._apply_window
+
+        def apply(mt):
+            real_apply(mt)
+            if not self.t.expand_after:
+                expired.set()
+
+        self.eng._apply_window = apply
+        with self.mt.cond:
+            self.mt.record_verified_locked(39, time.monotonic())
+            self.eng._tail_ready_locked(self.mt, self.t, 39)
+            self.assertEqual(self.mt.guard_timer.interval, 0.05)
+        self.assertTrue(expired.wait(1))
+        self.assertEqual(self.mt.last_prios[0], 7)
+        self.t.expand_after = time.monotonic() + 0.05
+        self.eng.wait_piece(HASH, 'r', 1, timeout=0)
+        self.assertEqual(self.t.expand_after, 0)
+        self.assertEqual(self.mt.last_prios[1], 7)
+
+    def test_ram_eviction_on_completion_and_no_repopulation_after_detach(self):
+        data = b'a' * 4096
+        self.install(len(data), [('movie.mkv', 8192)])
+        self.mt.ti.hash_for_piece = lambda i: hashlib.sha1(data).digest()
+        self.alert(0, data)
+        self.drain_ram()
+        self.assertIn(0, self.t.ram_verified)
+        with self.mt.cond:
+            for idx in range(2):
+                self.mt.record_verified_locked(idx, time.monotonic())
+        self.assertTrue(self.t.complete)
+        self.assertNotIn(0, self.t.ram_verified)
+        self.install(len(data))
+        self.mt.ti.hash_for_piece = lambda i: hashlib.sha1(data).digest()
+        self.eng.detach(HASH, 'r')
+        self.alert(0, data)
+        self.drain_ram()
+        self.assertNotIn(0, self.t.ram_verified)
+
+    def test_http_range_reads_verified_ram_over_bad_disk(self):
+        data = bytes(range(256)) * 256
+        self.install(len(data))
+        self.mt.ti.hash_for_piece = lambda i: hashlib.sha1(data).digest()
+        self.t.file_path.write_bytes(b'?' * len(data))
+        self.alert(0, data)
+        self.drain_ram()
+        rpc = LocalRPC(self.eng)
+        bridge = HttpRangeBridge(port=0, rpc_client=rpc)
+        thread = threading.Thread(target=bridge.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f'http://127.0.0.1:{bridge.server_address[1]}/stream/{HASH}/0'
+            with urlopen(Request(url, headers={'Range': 'bytes=51-4096'}), timeout=2) as response:
+                self.assertEqual(response.status, 206)
+                self.assertEqual(response.read(), data[51:4097])
+            waits = [args for cmd, args in rpc.calls if cmd == 'wait_piece']
+            self.assertEqual(len(waits), 1)
+            self.assertEqual(waits[0]['read_size'], 4046)
+            self.assertFalse(self.t.disk_verified)
+        finally:
+            bridge.shutdown()
+            thread.join(2)
+
+    def test_alert_flag_stale_cancellation_and_off_pump_hash(self):
+        data = b'a' * MIB
+        hashed = []
+        expected = hashlib.sha1(data).digest()
+        self.mt.ti.hash_for_piece = lambda i: hashed.append(threading.current_thread()) or expected
+        fake = SimpleNamespace(deadline_flags_t=SimpleNamespace(alert_when_available=1))
+        with patch.object(engine, 'lt', fake):
+            self.eng._apply_window(self.mt)
+            self.assertEqual(self.mt.armed_pieces, {0})
+            cancelled = SimpleNamespace(handle=self.handle, piece=0, error=SimpleNamespace(value=lambda: errno.ECANCELED))
+            self.eng._on_read_piece(cancelled)
+            self.assertEqual(self.mt.armed_pieces, {0})
+            self.alert(0, data)
+            self.drain_ram()
+            self.assertEqual(len(hashed), 1)
+            self.assertIsNot(hashed[0], threading.current_thread())
+            self.assertEqual(self.mt.armed_pieces, {1})
+            self.assertEqual(self.eng.verify_q.qsize(), 1)
+
+    def test_initial_private_claim_has_no_unwanted_pack_files_or_paused_race(self):
+        raw, h = make_v1_single_torrent(private=True)
+        self.eng.torrents.clear()
+        ti = _FakeTorrentInfo([('first.mkv', 3 * MIB), ('second.mkv', 8 * MIB)], MIB)
+        ti.priv = lambda: True
+        flags = SimpleNamespace(paused=1, auto_managed=2, sequential_download=4,
+                                disable_dht=8, disable_lsd=16, disable_pex=32)
+        params = SimpleNamespace(flags=3)
+        fake = SimpleNamespace(torrent_flags=flags, storage_mode_t=SimpleNamespace(storage_mode_sparse=0),
+                               torrent_info=lambda _: ti, add_torrent_params=lambda: params)
+        handle = Handle(2)
+        handle._fprios = [0, 1]
+        handle.resume = Mock()
+        self.eng.session.add_torrent.return_value = handle
+        with patch.object(engine, 'lt', fake):
+            meta = self.eng.claim(raw, file_index=1)
+        self.assertEqual(meta['hash'], h)
+        self.assertEqual(params.flags, 1 | 4 | 8 | 16 | 32)
+        self.assertEqual(params.file_priorities, [0, 1])
+        self.assertEqual(params.piece_priorities[:3], [0, 0, 0])
+        self.assertEqual(params.piece_priorities[3:5], [7, 2])
+        self.assertTrue(all(p == 0 for p in params.piece_priorities[5:]))
+        handle.resume.assert_called_once()
+
+    def test_tracker_switch_checks_raw_magnet_and_global_before_claim(self):
+        raw, _ = make_v1_single_torrent(private=True)
+        self.eng.ledger.set_kill_switch('client rejected', host='tracker.example.org')
+        with self.assertRaisesRegex(RuntimeError, 'kill switch'):
+            self.eng.claim(raw)
+        magnet = 'magnet:?xt=urn:btih:' + HASH + '&tr=https%3A%2F%2Ftracker.example.org%2Fa'
+        with self.assertRaisesRegex(RuntimeError, 'kill switch'):
+            self.eng.claim(magnet=magnet)
+        self.eng.ledger.set_kill_switch('global')
+        with self.assertRaisesRegex(RuntimeError, 'kill switch'):
+            self.eng.claim(magnet='magnet:?xt=urn:btih:' + HASH)
+        self.eng.session.add_torrent.assert_not_called()
+
+    def test_fresh_magnet_clears_paused_and_disables_discovery_until_public(self):
+        self.eng.torrents.clear()
+        flags = SimpleNamespace(paused=1, auto_managed=2, sequential_download=4,
+                                disable_dht=8, disable_lsd=16, disable_pex=32)
+        params = SimpleNamespace(flags=3, name='movie')
+        fake = SimpleNamespace(torrent_flags=flags, storage_mode_t=SimpleNamespace(storage_mode_sparse=0),
+                               parse_magnet_uri=lambda _: params)
+        self.eng.session.add_torrent.return_value = self.handle
+        self.handle.torrent_file = lambda: self.mt.ti
+        self.mt.ti.priv = lambda: True
+        self.eng.select_file = Mock(return_value={'hash': HASH})
+        self.eng._request_resume_save = Mock()
+        fake.create_torrent = Mock()
+        fake.bencode = lambda data: b'torrent'
+        with patch.object(engine, 'lt', fake):
+            res = self.eng.claim(magnet='magnet:?xt=urn:btih:' + HASH + '&tr=udp://tracker.example.org:80')
+        self.assertEqual(res['hash'], HASH)
+        self.assertEqual(params.flags, 4 | 8 | 16 | 32)
+
+    def test_cruising_ahead_six_vs_blocked_ahead_one(self):
+        self.install(width=2 * MIB, entries=[('movie.mkv', 40 * 2 * MIB)])
+        now = time.monotonic()
+        with self.mt.cond:
+            self.mt.record_verified_locked(0, now)
+            self.mt.record_verified_locked(1, now + 0.1)
+
+        # Blocked on a missing cursor piece -> razor-tight 2-piece window (ahead = 1).
+        self.eng.seek_hint(HASH, 'r', 10 * 2 * MIB)
+        prios, deadlines = self.window()
+        self.assertEqual(deadlines, {10: 0})
+        self.assertEqual(prios[10], 7)
+        self.assertEqual(prios[11], 2)
+        self.assertTrue(all(p == 0 for p in prios[12:25]))
+
+        # Cruising (cursor piece verified) -> widens lookahead to ahead = 6:
+        # p at (7, 0), p+1 at 6, p+2..p+6 at 2, rest 0.
+        with self.mt.cond:
+            self.mt.record_verified_locked(10, now + 0.2)
+            self.mt.record_verified_locked(11, now + 0.3)
+        prios, deadlines = self.window()
+        self.assertEqual(deadlines, {12: 0})
+        self.assertEqual(prios[12], 7)
+        self.assertEqual(prios[13], 6)
+        self.assertEqual(prios[14:19], [2, 2, 2, 2, 2])
+        self.assertTrue(all(p == 0 for p in prios[19:30]))
+
+        # Sequential cruising from verified cursor piece 0 with frontier at 2 -> ahead = 6.
+        self.t.reader_cursors['r'] = 0
+        self.t.reader_offsets['r'] = 0
+        self.t.landing_windows.clear()
+        prios, deadlines = self.window()
+        self.assertEqual(deadlines[2], 0)
+        self.assertEqual(prios[2], 7)
+        self.assertEqual(prios[3], 6)
+        self.assertEqual(prios[4:9], [2, 2, 2, 2, 2])
+        self.assertEqual(prios[9], 0)
+
+        # Stepping cursor onto missing piece 2 snaps back immediately to blocked ahead = 1.
+        self.t.reader_cursors['r'] = 2
+        self.t.reader_offsets['r'] = 2 * 2 * MIB
+        prios, deadlines = self.window()
+        self.assertEqual(deadlines[2], 0)
+        self.assertEqual(prios[2], 7)
+        self.assertEqual(prios[3], 2)
+        self.assertTrue(all(p == 0 for p in prios[4:10]))
+
+    def test_unix_socket_binary_ram_slice_roundtrip_and_backward_compat(self):
+        # 192 KiB pieces (> 64 KiB recv chunk) with all byte values including '\n' (0x0a) and '\0'.
+        w = 192 * 1024
+        shared_prefix = 17
+        self.install(w, [('pad.txt', shared_prefix), ('movie.mkv', 4 * w)], file_index=1)
+        pattern = bytes(range(256))
+        piece0 = (b'P' * shared_prefix) + (pattern * ((w - shared_prefix) // 256 + 1))[:w - shared_prefix]
+        piece1 = bytes(((i * 37 + 13) % 256) for i in range(w))
+        hashes = {0: hashlib.sha1(piece0).digest(), 1: hashlib.sha1(piece1).digest()}
+        self.mt.ti.hash_for_piece = lambda i: hashes[i]
+        # Corrupt disk file so reads MUST come from verified RAM / shared slices.
+        self.t.file_path.write_bytes(b'?' * (2 * w))
+        self.alert(0, piece0)
+        self.alert(1, piece1)
+        self.drain_ram()
+        self.assertIn(0, self.t.ram_verified)
+        self.assertIn(1, self.t.ram_verified)
+        self.assertFalse(self.t.disk_verified)
+
+        sock_path = self.root / 'rpc.sock'
+        daemon = LtDaemon(config=self.eng.config, sock_path=sock_path)
+        daemon.engine = self.eng
+        daemon._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='test-rpc')
+        daemon.server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        daemon.server_sock.bind(str(sock_path))
+        daemon.server_sock.listen(16)
+        daemon.server_sock.settimeout(0.1)
+        srv_thread = threading.Thread(target=daemon.serve_forever, daemon=True)
+        srv_thread.start()
+        try:
+            # 1. Raw wire check: verify zero base64 overhead and exact binary payload framing.
+            slice_off = w - shared_prefix + 123
+            slice_len = 140 * 1024
+            expected_slice = piece1[123:123 + slice_len]
+            wire_req = json.dumps({
+                'cmd': 'wait_piece',
+                'hash': HASH,
+                'reader_id': 'r',
+                'file_index': 1,
+                'piece_index': 1,
+                'wait_timeout': 0.2,
+                'read_offset': slice_off,
+                'read_size': slice_len,
+                'accept_ram': True,
+                'binary_ram': True,
+            }, separators=(',', ':')).encode() + b'\n'
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as raw_sock:
+                raw_sock.settimeout(2.0)
+                raw_sock.connect(str(sock_path))
+                raw_sock.sendall(wire_req)
+                wire = bytearray()
+                while True:
+                    chunk = raw_sock.recv(65536)
+                    if not chunk:
+                        break
+                    wire.extend(chunk)
+            nl = wire.find(b'\n')
+            self.assertGreater(nl, 0)
+            hdr = json.loads(bytes(wire[:nl]))
+            payload = bytes(wire[nl + 1:])
+            self.assertEqual(hdr['_bin_len'], slice_len)
+            self.assertEqual(hdr['_bin_field'], 'ram_bytes')
+            self.assertNotIn('ram_b64', hdr)
+            self.assertNotIn('shared_b64', hdr)
+            self.assertEqual(len(payload), slice_len)
+            self.assertEqual(payload, expected_slice)
+
+            # 2. RpcClient roundtrip for both non-shared ram_bytes and shared_bytes.
+            client = RpcClient(sock_path=sock_path)
+            res_ram = client.call(
+                'wait_piece',
+                timeout=2.0,
+                hash=HASH,
+                reader_id='r',
+                file_index=1,
+                piece_index=1,
+                wait_timeout=0.2,
+                read_offset=slice_off,
+                read_size=slice_len,
+                accept_ram=True,
+                binary_ram=True,
+            )
+            self.assertTrue(res_ram['ok'] and res_ram['ready'])
+            self.assertNotIn('_bin_len', res_ram)
+            self.assertNotIn('_bin_field', res_ram)
+            self.assertNotIn('ram_b64', res_ram)
+            self.assertEqual(bytes(res_ram['ram_bytes']), expected_slice)
+
+            res_shared = client.call(
+                'wait_piece',
+                timeout=2.0,
+                hash=HASH,
+                reader_id='r',
+                file_index=1,
+                piece_index=0,
+                wait_timeout=0.2,
+                accept_ram=True,
+                binary_ram=True,
+            )
+            self.assertTrue(res_shared['ok'] and res_shared['ready'])
+            self.assertNotIn('shared_b64', res_shared)
+            self.assertEqual(bytes(res_shared['shared_bytes']), piece0[shared_prefix:])
+
+            # 3. End-to-end LtPieceFile reading across shared piece 0 + RAM piece 1 over AF_UNIX.
+            meta = self.t.metadata_dict(self.mt)
+            pf = LtPieceFile(HASH, file_index=1, meta=meta, reader_id='r', rpc_client=client)
+            self.addCleanup(pf.close)
+            span_start = w - shared_prefix - 4096
+            span_size = 4096 + 100 * 1024
+            got = pf.read(span_start, span_size)
+            self.assertEqual(got, piece0[-4096:] + piece1[:100 * 1024])
+            self.assertFalse(pf.disk_verified)
+
+            # 4. Backward compatibility when binary_ram=False or omitted, and in-memory dispatch().
+            res_b64 = client.call(
+                'wait_piece',
+                timeout=2.0,
+                hash=HASH,
+                reader_id='r',
+                file_index=1,
+                piece_index=1,
+                wait_timeout=0.2,
+                read_offset=slice_off,
+                read_size=slice_len,
+                accept_ram=True,
+                binary_ram=False,
+            )
+            self.assertIn('ram_b64', res_b64)
+            self.assertNotIn('ram_bytes', res_b64)
+            self.assertEqual(base64.b64decode(res_b64['ram_b64']), expected_slice)
+
+            res_omitted = client.call(
+                'wait_piece',
+                timeout=2.0,
+                hash=HASH,
+                reader_id='r',
+                file_index=1,
+                piece_index=0,
+                wait_timeout=0.2,
+                accept_ram=True,
+            )
+            self.assertIn('shared_b64', res_omitted)
+            self.assertNotIn('shared_bytes', res_omitted)
+            self.assertEqual(base64.b64decode(res_omitted['shared_b64']), piece0[shared_prefix:])
+
+            mem_res = daemon.dispatch({
+                'cmd': 'wait_piece',
+                'hash': HASH,
+                'reader_id': 'r',
+                'file_index': 1,
+                'piece_index': 1,
+                'wait_timeout': 0.2,
+                'read_offset': slice_off,
+                'read_size': 64,
+                'accept_ram': True,
+                'binary_ram': True,
+            })
+            self.assertEqual(base64.b64decode(mem_res['ram_b64']), piece1[123:187])
+            self.assertNotIn('ram_bytes', mem_res)
+        finally:
+            daemon.stop_ev.set()
+            daemon.server_sock.close()
+            srv_thread.join(timeout=2.0)
+            daemon._pool.shutdown(wait=True)
+            sock_path.unlink(missing_ok=True)
+
+    def test_rpc_client_rejects_malformed_binary_frames(self):
+        bad_frames = [
+            json.dumps({'ok': True, '_bin_len': MAX_BINARY_FRAME_BYTES + 1, '_bin_field': 'ram_bytes'}).encode() + b'\n',
+            json.dumps({'ok': True, '_bin_len': -1, '_bin_field': 'ram_bytes'}).encode() + b'\n',
+            json.dumps({'ok': True, '_bin_len': True, '_bin_field': 'ram_bytes'}).encode() + b'\n',
+            json.dumps({'ok': True, '_bin_len': 4, '_bin_field': 'ok'}).encode() + b'\nabcd',
+            json.dumps({'ok': True, '_bin_len': 100, '_bin_field': 'ram_bytes'}).encode() + b'\nshort',
+            json.dumps({'ok': True, '_bin_field': 'ram_bytes'}).encode() + b'\n',
+        ]
+        for idx, frame in enumerate(bad_frames):
+            sock_path = self.root / f'bad_{idx}.sock'
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(sock_path))
+            srv.listen(2)
+
+            def serve(payload=frame, server=srv):
+                conn, _ = server.accept()
+                with conn:
+                    try:
+                        conn.recv(4096)
+                        conn.sendall(payload)
+                    except OSError:
+                        pass
+
+            th = threading.Thread(target=serve, daemon=True)
+            th.start()
+            try:
+                client = RpcClient(sock_path=sock_path)
+                with self.assertRaises(OSError, msg=f'frame {idx}'):
+                    client.call('wait_piece', timeout=2.0)
+            finally:
+                th.join(timeout=2.0)
+                srv.close()
+                sock_path.unlink(missing_ok=True)

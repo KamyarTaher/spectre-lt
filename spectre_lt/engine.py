@@ -1,0 +1,3987 @@
+"""Direct libtorrent 2.0 instant-seek BitTorrent and streaming engine.
+
+Engineering highlights:
+- Instant random-seek streaming via staggered set_piece_deadline windows, multi-piece
+  landing_window seek focus, and whole_pieces_threshold=0 (eliminates frontier stranding).
+- Early EOF warming and verified Matroska SeekHead lookup, plus urgent tail focus
+  for MKV Cues and MP4 moov atoms.
+- Flat RAM profile under libtorrent 2.0: 64 GiB mmap_file_size_cutoff + always_pwrite +
+  disk_io_write_mode=enable_os_cache + POSIX_FADV_DONTNEED after idle verification.
+- Priority verification queue placing active playback frontier pieces ahead of background work.
+- Adaptive Wi-Fi/Ethernet connection tuning, uTP anti-bufferbloat defaults, and automatic
+  background-torrent yield during active streaming.
+- Permanent ownership with parallel atomic fastresume persistence across restarts.
+"""
+import base64
+from bisect import bisect_right
+from concurrent.futures import ThreadPoolExecutor
+import errno
+import hashlib
+import itertools
+import logging
+import os
+from pathlib import Path
+import queue
+import threading
+import time
+from urllib.parse import parse_qs, urlsplit
+
+try:
+    import libtorrent as lt
+except ImportError:  # pragma: no cover - guarded for environments without python3-libtorrent
+    lt = None
+
+from spectre_lt import _matroska
+from spectre_lt._ram import VerifiedRAM, WaitingSlice
+from spectre_lt.config import (
+    DEFAULT_PORT,
+    IDLE_UPLOAD_RATE_LIMIT,
+    PLAY_BUFFER_DL_LIMIT,
+    PLAY_DL_LIMIT,
+    PLAY_UPLOAD_RATE_LIMIT,
+    Config,
+    compute_stream_dl_limit,
+    tail_start,
+)
+from spectre_lt.ledger import (
+    PERSISTENT_STATES,
+    Ledger,
+    is_client_rejection,
+    tracker_host,
+)
+from spectre_lt import torrent_id
+
+log = logging.getLogger('spectre_lt.engine')
+
+STOP_ANNOUNCE_TIMEOUT = 8.0
+PREBUFFER_STALE_SECONDS = 120.0
+OPENING_WATCHDOG_SECONDS = 12.0
+RESUME_SAVE_INTERVAL = 300.0
+IDLE_SEED_RESUME_INTERVAL = 3600.0
+SEED_STATUS_INTERVAL = 15.0
+DEADLINE_WINDOW = 4
+DEADLINE_STEP_MS = 1000
+TAIL_WARM_DEADLINE_MS = 350
+TAIL_GUARD_SECONDS = 0.050
+SHORT_SLICE = 256 * 1024
+SEEK_DEADLINE_STEP_MS = 250
+LANDING_STEP_MS = 100
+VERIFY_RETRY_DELAYS = (0.0, 0.005, 0.010, 0.020, 0.040, 0.080, 0.150)
+MAX_CONNS_DOWNLOAD = 48
+MAX_CONNS_WIFI = 40
+MAX_CONNS_SEED = 8
+MAX_CONNS_BACKGROUND = 4
+BACKGROUND_DL_LIMIT = 64 * 1024
+SHARED_CACHE_MAX = 4  # Legacy export. VerifiedRAM enforces byte limits for all slices.
+
+
+def _require_lt(lt_mod=None):
+    mod = lt if lt_mod is None else lt_mod
+    if mod is None:
+        raise RuntimeError(
+            'python3-libtorrent (>= 2.0) is required to run LtEngine. '
+            'Install python3-libtorrent via your OS package manager or use the provided Dockerfile.'
+        )
+    return mod
+
+
+def _deadline_count(piece_length, file_size):
+    """Bound the prebuffer deadline pipeline by byte size (~4-16 MiB)."""
+    target_bytes = min(16 * 1024**2, max(4 * 1024**2, int(file_size or 0) // 400))
+    plen = max(1, int(piece_length or 0))
+    return max(1, min(DEADLINE_WINDOW, (target_bytes + plen - 1) // plen))
+
+
+def _encode_ranges(pieces):
+    """Compact sorted piece indices into inclusive [lo, hi] runs."""
+    if not pieces:
+        return []
+    seq = sorted(pieces)
+    out = []
+    lo = hi = seq[0]
+    for p in seq[1:]:
+        if p == hi + 1:
+            hi = p
+        else:
+            out.append([lo, hi])
+            lo = hi = p
+    out.append([lo, hi])
+    return out
+
+
+def _resolve_file_index(ti, file_index=0, file_name=''):
+    if ti is None:
+        raise ValueError('Torrent metadata not yet available')
+    fs = ti.files()
+    if file_name:
+        norm_want = file_name.replace('\\', '/').strip('/')
+        if not norm_want:
+            raise ValueError(f'Invalid file_name: {file_name!r}')
+        exact = []
+        suffix = []
+        for i in range(fs.num_files()):
+            fp = fs.file_path(i).replace('\\', '/').lstrip('/')
+            if fp == norm_want:
+                exact.append((i, fp))
+            elif fp.endswith('/' + norm_want):
+                suffix.append((i, fp))
+        if len(exact) == 1:
+            return exact[0][0]
+        if len(exact) > 1:
+            matches = ', '.join(fp for _, fp in exact[:5])
+            raise ValueError(f'Ambiguous file_name {file_name!r}; matched: {matches}')
+        if len(suffix) == 1:
+            return suffix[0][0]
+        if len(suffix) > 1:
+            matches = ', '.join(fp for _, fp in suffix[:5])
+            raise ValueError(f'Ambiguous file_name {file_name!r}; matched: {matches}')
+        raise ValueError(f'File not found in torrent: {file_name!r}')
+    resolved = int(file_index)
+    if not 0 <= resolved < fs.num_files():
+        raise ValueError(f'File index out of range: {resolved}')
+    return resolved
+
+
+def _discovery_mask():
+    """Keep unknown magnet metadata off discovery until confirmed public."""
+    return (getattr(lt.torrent_flags, 'disable_dht', 0) | getattr(lt.torrent_flags, 'disable_lsd', 0)
+            | getattr(lt.torrent_flags, 'disable_pex', 0))
+
+
+def _network_settings(wireless):
+    return {
+        'connections_limit': 180 if wireless else 240,
+        'mixed_mode_algorithm': 1 if wireless else 0,  # peer_proportional / prefer_tcp
+        'recv_socket_buffer_size': 256 * 1024 if wireless else 0,
+        'max_out_request_queue': 384 if wireless else 500,
+    }
+
+
+def build_settings(
+    config=None,
+    *,
+    port=None,
+    listen_interfaces=None,
+    download_rate_limit=None,
+    upload_rate_limit=None,
+    extra=None,
+    lt_module=None,
+):
+    """Build tuned libtorrent 2.0 session settings for low-latency instant-seek streaming.
+
+    DHT and LSD follow Config.enable_dht / Config.enable_lsd for public torrents;
+    libtorrent automatically disables DHT, LSD, and PEX per-torrent whenever a torrent
+    has private=1 (BEP 27).
+    """
+    mod = _require_lt(lt_module)
+    cfg_obj = config if config is not None else Config.from_env()
+    cat = mod.alert.category_t
+
+    use_port = int(cfg_obj.port if port is None else port)
+    if listen_interfaces is None:
+        if cfg_obj.listen_interfaces:
+            listen_interfaces = cfg_obj.listen_interfaces
+        else:
+            # IPv4-only by default: hosts without a global IPv6 default route otherwise emit
+            # immediate "skipping tracker announce (unreachable)" alerts on [::] endpoints.
+            listen_interfaces = f'0.0.0.0:{use_port}'
+
+    wireless = cfg_obj.is_wireless()
+    up_limit = int(cfg_obj.idle_upload_limit if upload_rate_limit is None else upload_rate_limit)
+    if download_rate_limit is None:
+        dl_limit = cfg_obj.effective_idle_dl_limit(wireless=wireless)
+    else:
+        dl_limit = max(0, int(download_rate_limit))
+
+    settings = {
+        'whole_pieces_threshold': 0,
+        'close_redundant_connections': False,
+        'min_reconnect_time': 1,
+        'enable_dht': bool(cfg_obj.enable_dht),
+        'enable_lsd': bool(cfg_obj.enable_lsd),
+        'enable_upnp': False,
+        'enable_natpmp': False,
+        'enable_outgoing_utp': True,
+        'enable_incoming_utp': True,
+        'utp_connect_timeout': 400,
+        'utp_syn_resends': 1,
+        'tick_interval': 25,
+        'strict_end_game_mode': False,
+        **_network_settings(wireless),
+        'listen_interfaces': listen_interfaces,
+        'stop_tracker_timeout': int(STOP_ANNOUNCE_TIMEOUT),
+        'tracker_completion_timeout': 12,
+        'tracker_receive_timeout': 8,
+        'piece_timeout': 3,
+        'request_timeout': 3,
+        'connection_speed': 40,
+        'request_queue_time': 1,
+        'max_queued_disk_bytes': 16 * 1024 * 1024,
+        # Keep block writes off the synchronous flush path. The independent SHA-1
+        # verifier can pread hot pages before the verifier or reader drops them.
+        'disk_io_write_mode': int(mod.io_buffer_mode_t.enable_os_cache),
+        'peer_turnover': 15,
+        'peer_turnover_cutoff': 60,
+        'peer_turnover_interval': 30,
+        'max_peerlist_size': 500,
+        'aio_threads': 4,
+        'hashing_threads': 1,
+        'upload_rate_limit': up_limit,
+        # Charging TCP/IP overhead against a small playback upload allowance
+        # can throttle incoming data even when no payload is being uploaded.
+        'rate_limit_ip_overhead': False,
+        'download_rate_limit': dl_limit,
+        'alert_mask': (
+            cat.status_notification
+            | cat.error_notification
+            | cat.tracker_notification
+            | cat.piece_progress_notification
+            | cat.storage_notification
+            | cat.performance_warning
+        ),
+    }
+    # Guard libtorrent 2.0-specific memory/disk/socket knobs against default_settings().
+    defaults = mod.default_settings()
+    if 'recv_socket_buffer_size' not in defaults:
+        settings.pop('recv_socket_buffer_size')
+    optional = {
+        # 64 GiB (in 16 KiB blocks): disables mmap so RSS stays flat and POSIX_FADV_DONTNEED works.
+        'mmap_file_size_cutoff': 4 * 1024 * 1024,
+        'disk_write_mode': 0,  # always_pwrite
+        'send_socket_buffer_size': 128 * 1024,
+    }
+    for k, v in optional.items():
+        if k in defaults:
+            settings[k] = v
+    if extra:
+        settings.update(extra)
+    return settings
+
+
+def _validate_target_path(save_path, rel_path):
+    if not isinstance(rel_path, str) or not rel_path:
+        raise ValueError('Invalid relative file path in torrent metainfo')
+    if '\x00' in rel_path or '\\' in rel_path or rel_path.startswith('/'):
+        raise ValueError('Invalid relative file path in torrent metainfo')
+    parts = rel_path.split('/')
+    if any(part in ('', '.', '..') for part in parts):
+        raise ValueError('Invalid relative file path in torrent metainfo')
+    rp = Path(*parts)
+    if rp.is_absolute() or '..' in rp.parts:
+        raise ValueError('Invalid relative file path in torrent metainfo')
+    sp = Path(save_path).resolve()
+    full = (sp / rp).resolve()
+    if sp not in full.parents:
+        raise ValueError('Resolved target file escapes save_path')
+    return full
+
+
+def _validate_torrent_info(ti, save_path, *, private_only=False, lt_module=None):
+    """Validate privacy, v1 piece hashes, absence of BEP 47 symlinks, and all file paths."""
+    if ti is None:
+        raise ValueError('Torrent metadata not yet available')
+    if private_only and not ti.priv():
+        raise ValueError('Non-private torrent rejected (SPECTRE_LT_PRIVATE_ONLY=true)')
+    if hasattr(ti, 'info_hashes'):
+        ih = ti.info_hashes()
+        if hasattr(ih, 'has_v1') and not ih.has_v1():
+            raise ValueError('Pure BitTorrent v2 torrents without v1 piece hashes are not supported')
+    mod = lt if lt_module is None else lt_module
+    flag_symlink = getattr(getattr(mod, 'file_storage', None), 'flag_symlink', None)
+    fs = ti.files()
+    for i in range(fs.num_files()):
+        if flag_symlink is not None and hasattr(fs, 'file_flags'):
+            if int(fs.file_flags(i)) & int(flag_symlink):
+                raise ValueError('Torrents containing BEP 47 symlink entries are not allowed')
+        _validate_target_path(save_path, fs.file_path(i))
+
+
+class FileTarget:
+    """Per-file streaming view inside a ManagedTorrent (1 target for single files, 1..N for packs)."""
+
+    def __init__(self, ti, save_path, file_index, *, intent='play', cap_bytes=0):
+        self.file_index = int(file_index)
+        self.intent = intent  # 'play', 'prebuffer', 'prefetch', or 'manual'
+        self.cap_bytes = max(0, int(cap_bytes or 0))
+        self.save_path = Path(save_path)
+
+        fs = ti.files()
+        if not 0 <= self.file_index < fs.num_files():
+            raise ValueError(f'File index out of range: {self.file_index}')
+        self.file_name = fs.file_path(self.file_index)
+        self.file_path = _validate_target_path(self.save_path, self.file_name)
+        self.file_size = int(fs.file_size(self.file_index))
+        self.file_offset = int(fs.file_offset(self.file_index))
+        self.total_size = int(ti.total_size())
+        self.piece_length = int(ti.piece_length())
+        self.num_pieces = int(ti.num_pieces())
+        if self.file_size <= 0 or self.piece_length <= 0:
+            raise ValueError('Invalid torrent file or piece size')
+
+        self.first_piece = self.file_offset // self.piece_length
+        self.last_piece = (self.file_offset + self.file_size - 1) // self.piece_length
+        self.shared_pieces = set()
+        if self.file_offset % self.piece_length != 0:
+            self.shared_pieces.add(self.first_piece)
+        end_byte = self.file_offset + self.file_size
+        if end_byte < self.total_size and end_byte % self.piece_length != 0:
+            self.shared_pieces.add(self.last_piece)
+        # Boundary pieces shared with neighbouring files or hybrid pad files.
+        for idx in range(fs.num_files()):
+            if idx == self.file_index:
+                continue
+            off = int(fs.file_offset(idx))
+            sz = int(fs.file_size(idx))
+            if sz <= 0:
+                continue
+            p_start = off // self.piece_length
+            p_end = (off + sz - 1) // self.piece_length
+            if p_start <= self.first_piece <= p_end:
+                self.shared_pieces.add(self.first_piece)
+            if p_start <= self.last_piece <= p_end:
+                self.shared_pieces.add(self.last_piece)
+
+        self.verified = set()
+        # Progress (including resume bits) is never authorization to pread.
+        self.disk_verified = set()
+        self.ram_verified = VerifiedRAM()
+        self.wait_buffers = {}  # piece -> active response slots, including oversized shared slices
+        self.cache_enabled = intent == 'play'
+        self.cues_offset = None
+        self.cues_end = None
+        self._cues_header = b''
+        self._opening = b''
+        self.prefix = 0
+        self.complete = False
+        self.capped = False
+        self.readers = set()
+        self.reader_cursors = {}
+        self.reader_offsets = {}
+        self.reader_epochs = {}
+        self.tail_wait_pieces = {}  # (reader, request) -> exact blocked piece(s)
+        self.tail_requests = {}  # (reader, request) -> (urgent, explicit pieces)
+        self.landing_windows = {}  # reader -> tuple of pieces needed for first cuts after a seek
+        self.playback_bps = 0.0
+        self.seek_cues = None  # optional sorted list of (time_seconds, byte_offset) tuples
+        self.expand_after = 0.0
+        self.created_at = time.monotonic()
+        self.transfer_started_at = None
+        self._rate_samples = []
+        self.observed_rate = 0.0
+
+    def update_save_path(self, new_save_path):
+        self.save_path = Path(new_save_path)
+        self.file_path = _validate_target_path(self.save_path, self.file_name)
+
+    def seed_verified_from_bits(self, bits):
+        """Populate verified set, prefix, and completion state from libtorrent's have-bitfield."""
+        if not bits:
+            return
+        hi = min(len(bits) - 1, self.last_piece)
+        for p in range(self.first_piece, hi + 1):
+            if bits[p]:
+                self.verified.add(p)
+        cur = self.first_piece
+        while self.prefix < self.file_size and cur in self.verified:
+            self.prefix = self.span(cur)[1]
+            cur += 1
+        needed = self.last_piece - self.first_piece + 1
+        if len(self.verified) >= needed:
+            self.complete = True
+            self.prefix = self.file_size
+            self.clear_cache()
+        if self.intent == 'prebuffer':
+            head, tail = self.prebuffer_plan()
+            self.capped = all(p in self.verified for p in itertools.chain(head, tail))
+
+    def available(self, idx):
+        return idx in self.verified or idx in self.ram_verified
+
+    def learn_container(self, a, data):
+        """Consume only bytes from a successfully hashed piece, in file coordinates."""
+        if self.cues_offset is None and a <= len(self._opening) < _matroska.OPENING_LIMIT:
+            if not a and bytes(data[:4]) != b'\x1aE\xdf\xa3'[:len(data)]:
+                return
+            self._opening += bytes(data[len(self._opening) - a:_matroska.OPENING_LIMIT - a])
+            self.cues_offset = _matroska.cues_offset(self._opening, self.file_size)
+            if self.cues_offset is not None or len(self._opening) >= min(self.file_size, _matroska.OPENING_LIMIT):
+                self._opening = b''
+        if self.cues_offset is not None and self.cues_end is None:
+            pos = self.cues_offset + len(self._cues_header)
+            if a <= pos < a + len(data):
+                self._cues_header += bytes(data[pos - a:pos - a + 12 - len(self._cues_header)])
+                size = _matroska.cues_size(self._cues_header, self.file_size - self.cues_offset)
+                if size is not None:
+                    self.cues_end = self.cues_offset + size
+                    self._cues_header = b''
+
+    def clear_cache(self):
+        self.ram_verified.clear()
+        self._opening = self._cues_header = b''
+
+    def piece_at(self, file_byte):
+        clamped = max(0, min(self.file_size - 1, int(file_byte)))
+        return (self.file_offset + clamped) // self.piece_length
+
+    def span(self, piece_idx):
+        lo = max(0, piece_idx * self.piece_length - self.file_offset)
+        hi = min(self.file_size, (piece_idx + 1) * self.piece_length - self.file_offset)
+        return lo, hi
+
+    @property
+    def frontier_piece(self):
+        if self.prefix >= self.file_size:
+            return self.last_piece + 1
+        return self.piece_at(self.prefix)
+
+    def tail_pieces(self, *, include_waits=True):
+        """Warm only the Cues extent, or the final piece until SeekHead is known."""
+        if self.cues_offset is None:
+            pieces = [self.last_piece]
+        else:
+            start = self.piece_at(self.cues_offset)
+            # Until the size VINT arrives, fetch only the start and any split header.
+            end = self.cues_end or self.cues_offset + min(12, max(5, len(self._cues_header) + 1))
+            # Bound work for a malformed or exceptionally large declared index.
+            last = min(self.piece_at(end - 1), start + 63)
+            pieces = list(range(start, last + 1))
+        if include_waits:
+            for waits in self.tail_wait_pieces.values():
+                pieces.extend(p for p in waits if p not in pieces)
+        return pieces
+
+    def drop_tail(self, rid, token=None, *, all_requests=False):
+        for mapping in (self.tail_requests, self.tail_wait_pieces):
+            for key in list(mapping):
+                if key == (rid, token) or (all_requests and key[0] == rid):
+                    del mapping[key]
+
+    def has_remote_seek(self):
+        frontier = self.frontier_piece
+        return any(p > frontier + 1 for p in self.reader_cursors.values())
+
+    def prebuffer_plan(self):
+        """Reserve actual piece slots for EOF Cues so the prefix cannot spend the tail budget."""
+        slots = max(1, self.cap_bytes // self.piece_length)
+        tail = self.tail_pieces(include_waits=False)
+        tail_budget_ok = (
+            self.cap_bytes >= 8 * 1024**2
+            and (2 + len(tail)) * self.piece_length <= self.cap_bytes
+            and self.last_piece - self.first_piece + 1 > slots
+        )
+        if not tail_budget_ok:
+            tail = []
+        head = range(self.first_piece, min(self.last_piece + 1, self.first_piece + slots - len(tail)))
+        if tail and len(self.verified.union(head, tail)) * self.piece_length > self.cap_bytes:
+            tail = []
+        return head, tail
+
+    def tail_runway_ready(self):
+        return len(self.verified) >= 2 or (self.playback_bps > 0 and self.prefix >= 20 * self.playback_bps)
+
+    def stale_reader(self, rid, epoch):
+        return epoch is not None and (rid not in self.readers or int(epoch) < self.reader_epochs.get(rid, 0))
+
+    def set_playback_hints(self, *, playback_bps=None, seek_cues=None):
+        """Attach optional bitrate (bytes/sec) and MKV Cues [(time_s, byte_offset), ...] hints."""
+        if playback_bps is not None:
+            bps = float(playback_bps)
+            if bps >= 0:
+                self.playback_bps = bps
+        if seek_cues is not None:
+            normalized = sorted((float(t), int(off)) for t, off in seek_cues)
+            self.seek_cues = normalized or None
+
+    def landing_window(self, byte_offset):
+        """Reserve the first cuts after a seek, including VBR clusters that outgrow bitrate estimate."""
+        p = self.piece_at(byte_offset)
+        end = byte_offset + max(6 * 1024**2, int(8 * self.playback_bps)) - 1
+        cues = self.seek_cues
+        if cues:
+            i = max(0, bisect_right(cues, byte_offset, key=lambda c: c[1]) - 1)
+            j = bisect_right(cues, cues[i][0] + 6, key=lambda c: c[0]) - 1
+            end = max(end, cues[j][1])
+        end = min(end, byte_offset + 16 * 1024**2 - 1)
+        # An unaligned 16 MiB span can touch three 8 MiB pieces. Keep the
+        # two-piece cap for large pieces, and at most four for smaller ones.
+        count = 2 if self.piece_length >= 8 * 1024**2 else DEADLINE_WINDOW
+        last = min(self.piece_at(end), p + count - 1, self.last_piece)
+        return tuple(range(p, last + 1))
+
+    def reset_rate_locked(self, now):
+        self.transfer_started_at = now
+        self._rate_samples = []
+        self.observed_rate = 0.0
+
+    def record_verified_locked(self, piece_idx, now):
+        if piece_idx < self.first_piece or piece_idx > self.last_piece:
+            return False
+        if piece_idx in self.verified:
+            return False
+        self.verified.add(piece_idx)
+        for rid, window in list(self.landing_windows.items()):
+            if all(p in self.verified for p in window):
+                del self.landing_windows[rid]
+        cur = self.frontier_piece
+        while self.prefix < self.file_size and cur in self.verified:
+            self.prefix = self.span(cur)[1]
+            cur += 1
+        cur_bytes = len(self.verified) * self.piece_length
+        if self.transfer_started_at is None:
+            self.transfer_started_at = max(self.created_at, now - 1.5)
+        if not self._rate_samples:
+            self._rate_samples.append((self.transfer_started_at, max(0, cur_bytes - self.piece_length)))
+        self._rate_samples.append((now, cur_bytes))
+        cutoff = now - 4.0
+        while len(self._rate_samples) > 2 and self._rate_samples[1][0] < cutoff:
+            self._rate_samples.pop(0)
+        t0, b0 = self._rate_samples[0]
+        dt = now - t0
+        if dt >= 0.15 and cur_bytes > b0:
+            self.observed_rate = (cur_bytes - b0) / dt
+        needed_count = self.last_piece - self.first_piece + 1
+        if len(self.verified) >= needed_count:
+            self.complete = True
+            self.prefix = self.file_size
+            self.clear_cache()
+        if self.intent == 'prebuffer':
+            head, tail = self.prebuffer_plan()
+            self.capped = all(p in self.verified for p in itertools.chain(head, tail))
+        return True
+
+    def verified_lead_bytes_locked(self, start_byte):
+        if start_byte < 0 or start_byte >= self.file_size:
+            return 0
+        p = self.piece_at(start_byte)
+        if not self.available(p):
+            return 0
+        if start_byte < self.prefix:
+            return self.prefix - start_byte
+        end = self.span(p)[1]
+        p += 1
+        while p <= self.last_piece and self.available(p):
+            end = self.span(p)[1]
+            p += 1
+        return max(0, end - start_byte)
+
+    def metadata_dict(self, mt, *, compact=False):
+        data = {
+            'hash': mt.hash,
+            'file_index': self.file_index,
+            'file_path': str(self.file_path),
+            'save_path': str(self.save_path),
+            'file_name': self.file_name,
+            'file_size': self.file_size,
+            'file_offset': self.file_offset,
+            'piece_length': self.piece_length,
+            'first_piece': self.first_piece,
+            'last_piece': self.last_piece,
+            'shared_pieces': sorted(self.shared_pieces),
+            'disk_ranges': _encode_ranges(self.disk_verified),
+            'cues_offset': self.cues_offset,
+            'cues_end': self.cues_end,
+            'intent': self.intent,
+            'cap_bytes': self.cap_bytes,
+            'prefix': self.prefix,
+            'complete': self.complete,
+            'capped': self.capped,
+            'dl': dict(mt.dl),
+            'observed_rate': self.observed_rate,
+            'error': mt.error,
+            'is_pack': mt.is_pack,
+        }
+        if compact:
+            data['verified_ranges'] = _encode_ranges(self.verified)
+        else:
+            data['verified'] = sorted(self.verified)
+        return data
+
+
+class ManagedTorrent:
+    """In-memory state for one libtorrent handle and its active FileTargets."""
+
+    def __init__(
+        self,
+        infohash,
+        ids,
+        handle,
+        ti,
+        save_path,
+        file_index=0,
+        *,
+        intent='play',
+        cap_bytes=0,
+        key=(),
+        meta=None,
+        adopted=False,
+        seeding=False,
+        name='',
+    ):
+        self.hash = infohash
+        self.ids = list(ids)
+        self.handle = handle
+        self.ti = ti  # May be None briefly for magnet links awaiting metadata_received_alert.
+        self.save_path = Path(save_path)
+        self.intent = intent
+        self.cap_bytes = max(0, int(cap_bytes or 0))
+        self.key = list(key)
+        self.meta = dict(meta or {})
+        self.adopted = bool(adopted)
+        self.seeding = bool(seeding)
+        self.name = name or (ti.name() if ti is not None else infohash[:12])
+
+        self.targets = {}
+        self.primary_file_index = int(file_index or 0)
+        self.reader_file = {}
+        self.requested_file_name = ''
+        self.num_files = 0
+        self.num_pieces = 0
+        self.piece_length = 0
+        self.total_size = 0
+        self.is_pack = False
+        self.tracker_urls = []
+
+        if ti is not None:
+            self._init_from_ti(ti, file_index, intent=intent, cap_bytes=cap_bytes)
+
+        self.cond = threading.Condition()
+        self.window_lock = threading.Lock()
+        self.verified_all = set()
+        self.error = ''
+        self.tracker_ok = bool(adopted or seeding)
+        self.failed_trackers = {}
+        self.tracker_err_counts = {}
+        self.read_piece_retries = {}
+        self.active_deadlines = set()
+        self.deadline_due = {}
+        self.armed_pieces = set()
+        self.pending_reads = set()
+        self.pending_ram = set()
+        self.pending_disk = set()
+        self.disk_failed = set()
+        self.guard_timer = None
+        self.last_prios = None
+        self.play_baseline = None
+        self.window_dirty = False
+        self.stopping = False
+        self.removed = False
+        self.moving_to = None
+        self.last_resume_save = time.monotonic()
+        self.last_status_poll = 0.0
+        self.last_reannounce_at = 0.0
+        self.seed_shrink_at = 0.0
+        self.resume_dirty = False
+        self.user_dl_limit = 0
+        self.applied_limits = (None, None)
+        self.paused = False
+        self.stopped_reply = threading.Event()
+        self.flushed = threading.Event()
+        self.created_at = time.monotonic()
+        self.advanced_at = self.created_at
+        self.active_waiters = 0
+        self.dl = {
+            'speed': 0,
+            'seeders': 0,
+            'progress': 1.0 if seeding else 0.0,
+            'state': 'seeding' if seeding else 'downloading',
+            'eta': 0,
+        }
+
+    def _init_from_ti(self, ti, file_index=0, *, intent='play', cap_bytes=0):
+        self.ti = ti
+        self.name = ti.name() or self.name
+        fs = ti.files()
+        self.num_files = int(fs.num_files())
+        self.num_pieces = int(ti.num_pieces())
+        self.piece_length = int(ti.piece_length())
+        self.total_size = int(ti.total_size())
+        video_count = sum(1 for i in range(self.num_files) if torrent_id.is_video_name(fs.file_path(i)))
+        self.is_pack = video_count > 1
+        self.tracker_urls = [t.url for t in ti.trackers() if getattr(t, 'url', '')]
+        fidx = int(file_index or 0)
+        if self.num_files > 0:
+            if not 0 <= fidx < self.num_files or int(fs.file_size(fidx)) <= 0:
+                fidx = next((i for i in range(self.num_files) if int(fs.file_size(i)) > 0), 0)
+            self.primary_file_index = fidx
+            if int(fs.file_size(fidx)) > 0:
+                self.targets[fidx] = FileTarget(ti, self.save_path, fidx, intent=intent, cap_bytes=cap_bytes)
+
+    def seed_from_have_bits_locked(self, bits):
+        if not bits or self.ti is None:
+            return
+        for p, has in enumerate(bits):
+            if has:
+                self.verified_all.add(p)
+        for t in self.targets.values():
+            t.seed_verified_from_bits(bits)
+
+    @property
+    def primary(self):
+        return self.targets[self.primary_file_index]
+
+    @property
+    def all_readers(self):
+        out = set()
+        for t in self.targets.values():
+            out |= t.readers
+        return out
+
+    def all_targets_complete(self):
+        active_targets = [t for t in self.targets.values() if t.intent in ('play', 'manual', 'prefetch')]
+        return bool(active_targets) and all(t.complete for t in active_targets)
+
+    def target_for(self, file_index=None, reader_id=None):
+        if file_index is not None:
+            return self.targets.get(int(file_index))
+        if reader_id is not None:
+            fidx = self.reader_file.get(str(reader_id))
+            if fidx is not None and fidx in self.targets:
+                return self.targets[fidx]
+        if self.primary_file_index in self.targets:
+            return self.targets[self.primary_file_index]
+        return next(iter(self.targets.values()), None)
+
+    def resolve_file_index(self, file_index=0, file_name=''):
+        return _resolve_file_index(self.ti, file_index, file_name)
+
+    def file_priorities_list(self, existing_prios=None):
+        if existing_prios and len(existing_prios) == self.num_files:
+            prios = [int(p) for p in existing_prios]
+        else:
+            prios = [0] * self.num_files
+        for fidx in self.targets:
+            if 0 <= fidx < self.num_files and prios[fidx] == 0:
+                prios[fidx] = 1
+        if not any(prios) and prios:
+            prios[self.primary_file_index] = 1
+        return prios
+
+    def ensure_target_locked(self, file_index, *, intent='play', cap_bytes=0, replace_prebuffer=False):
+        fidx = int(file_index)
+        now = time.monotonic()
+        if replace_prebuffer and self.intent == 'prebuffer' and intent == 'play':
+            for old_idx in list(self.targets):
+                if (
+                    old_idx != fidx
+                    and self.targets[old_idx].intent == 'prebuffer'
+                    and not self.targets[old_idx].readers
+                ):
+                    self.targets.pop(old_idx).clear_cache()
+        if fidx in self.targets:
+            t = self.targets[fidx]
+            if intent == 'play' and t.intent != 'play':
+                t.intent = 'play'
+                t.cap_bytes = 0
+                t.capped = False
+                t.reset_rate_locked(now)
+            elif intent == 'prebuffer' and t.intent == 'prefetch':
+                t.intent = 'prebuffer'
+                t.cap_bytes = max(0, int(cap_bytes or 0))
+            if intent == 'play':
+                self.primary_file_index = fidx
+                self.intent = 'play'
+                self.cap_bytes = 0
+            return t, False
+        t = FileTarget(self.ti, self.save_path, fidx, intent=intent, cap_bytes=cap_bytes)
+        if self.verified_all:
+            bits = [i in self.verified_all for i in range(self.num_pieces)]
+            t.seed_verified_from_bits(bits)
+        self.targets[fidx] = t
+        if intent == 'play':
+            self.primary_file_index = fidx
+            self.intent = 'play'
+            self.cap_bytes = 0
+        return t, True
+
+    def targets_covering_piece_locked(self, piece_idx):
+        return [t for t in self.targets.values() if t.first_piece <= piece_idx <= t.last_piece]
+
+    def record_verified_locked(self, piece_idx, now, target=None):
+        targets = [target] if target is not None else self.targets_covering_piece_locked(piece_idx)
+        changed = False
+        for t in targets:
+            if t.record_verified_locked(piece_idx, now):
+                changed = True
+        if changed:
+            self.verified_all.add(piece_idx)
+            self.tracker_ok = True
+            self.error = ''
+            self.advanced_at = now
+            self.resume_dirty = True
+            self.cond.notify_all()
+        return changed
+
+    def metadata_dict(self, file_index=None, *, compact=False):
+        return self.target_for(file_index=file_index).metadata_dict(self, compact=compact)
+
+
+def _torrent_state(st, total_wanted=None, *, lt_module=None):
+    """Map libtorrent torrent_status to a concise operational state string."""
+    mod = _require_lt(lt_module)
+    s = st.state
+    states = mod.torrent_status.states
+    paused = bool(getattr(st, 'paused', False) or (getattr(st, 'flags', 0) & mod.torrent_flags.paused))
+    wanted_done = (total_wanted == 0) or (
+        total_wanted is not None and int(st.total_wanted_done) >= total_wanted
+    )
+    finished = bool(st.is_seeding or st.is_finished or wanted_done)
+    if s in (states.checking_files, states.checking_resume_data):
+        return 'checkingUP' if finished else 'checkingDL'
+    if s == states.downloading_metadata:
+        return 'metaDL'
+    if paused:
+        return 'stoppedUP' if finished else 'stoppedDL'
+    if finished:
+        return 'uploading' if int(st.upload_payload_rate) > 0 else 'stalledUP'
+    return 'downloading' if int(st.download_payload_rate) > 0 else 'stalledDL'
+
+
+def compute_window_locked(mt, file_prios=()):
+    """Pure scheduling snapshot. No handle calls under the torrent condition."""
+    prios = [0] * mt.num_pieces
+    deadlines = {}
+    if mt.stopping or mt.ti is None:
+        return prios, deadlines
+
+    def offer(p, priority, ms=None):
+        prios[p] = max(prios[p], priority)
+        if ms is not None:
+            deadlines[p] = min(ms, deadlines.get(p, ms))
+
+    play = [t for t in mt.targets.values() if t.intent in ('play', 'manual') and not t.complete]
+    active = [t for t in play if t.readers]
+    active_end = max((t.last_piece for t in active), default=-1)
+    if mt.is_pack and not active:
+        fs = mt.ti.files()
+        for i, fp in enumerate(file_prios):
+            if fp > 0 and i not in mt.targets and fs.file_size(i) > 0:
+                off = fs.file_offset(i)
+                for p in range(off // mt.piece_length, (off + fs.file_size(i) - 1) // mt.piece_length + 1):
+                    offer(p, 1)
+
+    # Background play targets (no readers AND piece 0 already verified) want the full
+    # file at prio=1 so they finish to 100% seeding. Active playback, seeks, and
+    # cold-open use a razor-tight cursor window so libtorrent never floods its request
+    # queue with unrelated pieces while always keeping >= 1 unverified piece wanted
+    # (preventing num_want_left==0 seeder disconnects).
+    def ensure_keepalive(t, prefer_from):
+        for p in range(prefer_from, t.last_piece + 1):
+            if not t.available(p):
+                offer(p, 1)
+                return
+        for p in range(t.first_piece, min(prefer_from, t.last_piece + 1)):
+            if not t.available(p):
+                offer(p, 1)
+                return
+
+    if not active:
+        for t in play:
+            if t.intent == 'play' and not t.available(t.first_piece):
+                offer(t.first_piece, 7, 0)
+                if t.first_piece < t.last_piece and not t.available(t.first_piece + 1):
+                    if t.span(t.first_piece)[1] < SHORT_SLICE:
+                        offer(t.first_piece + 1, 7, 0)
+                    else:
+                        offer(t.first_piece + 1, 2)
+                else:
+                    ensure_keepalive(t, t.first_piece)
+            else:
+                prios[t.first_piece:t.last_piece + 1] = [1] * (t.last_piece - t.first_piece + 1)
+
+    def focus(t, start, offset, step, *, blocked):
+        p = start
+        while p <= t.last_piece and t.available(p):
+            p += 1
+        if p > t.last_piece:
+            ensure_keepalive(t, t.frontier_piece)
+            return
+        offer(p, 7, 0)
+        hi = p
+        if p == start and offset is not None and t.span(p)[1] - offset < SHORT_SLICE and p < t.last_piece:
+            hi = p + 1
+            if not t.available(hi):
+                offer(hi, 7, 0)
+        # While blocked on a missing cursor piece, keep the window razor-tight (p + p+1 only,
+        # no competing deadline on p+1) so the fast peer enters endgame quickly and rescues
+        # any slow-peer straggler blocks. Once cruising (cursor piece ready), pipeline 6 ahead.
+        ahead = 1 if blocked else 6
+        if hi + 1 <= t.last_piece and not t.available(hi + 1):
+            offer(hi + 1, 6 if not blocked else 2)
+        for k in range(2, ahead + 1):
+            q = hi + k
+            if q <= t.last_piece and not t.available(q):
+                offer(q, 2)
+        if not any(prios[i] > 0 and not t.available(i) for i in range(t.first_piece, t.last_piece + 1)):
+            ensure_keepalive(t, t.frontier_piece)
+
+    now = time.monotonic()
+    for t in active or play:
+        if not active and t.intent == 'play' and not t.available(t.first_piece):
+            continue
+        urgent = set()
+        warming = set()
+        for key, (immediate, extras) in t.tail_requests.items():
+            if key not in t.tail_wait_pieces:
+                pieces = sorted(extras) if extras else t.tail_pieces(include_waits=False)
+                if immediate:
+                    first = next((p for p in pieces if not t.available(p)), None)
+                    if first is not None:
+                        urgent.add(first)
+                else:
+                    warming.update(pieces)
+        for waits in t.tail_wait_pieces.values():
+            urgent.update(waits)
+        urgent = {p for p in urgent if not t.available(p)}
+        for p in urgent:
+            offer(p, 7, 0)
+        if len(t.readers) <= 1 and (urgent or now < t.expand_after):
+            if not urgent:
+                ensure_keepalive(t, t.frontier_piece)
+            continue
+
+        frontier = t.frontier_piece
+        remote = False
+        # A landing reservation controls how long to stay here, not how many
+        # pieces race at priority 7. Other readers retain their own cursor.
+        cursors = dict(t.reader_cursors)
+        for rid in t.readers:
+            if not any(key[0] == rid for key in t.tail_wait_pieces) and not any(
+                key[0] == rid and demand[0] for key, demand in t.tail_requests.items()
+            ):
+                cursors.setdefault(rid, frontier)
+        any_blocked = False
+        for rid, cursor in cursors.items() or [(None, frontier)]:
+            window = t.landing_windows.get(rid, ())
+            landing = next((p for p in window if not t.available(p)), None)
+            if landing is not None and cursor <= landing:
+                p, step = landing, LANDING_STEP_MS
+                remote = True
+            elif cursor > frontier + 1 or landing is not None:
+                p, step = cursor, SEEK_DEADLINE_STEP_MS
+                remote = True
+            else:
+                p, step = max(cursor, frontier), DEADLINE_STEP_MS
+            if p > t.last_piece:
+                continue
+            blocked = not t.available(cursor) if cursor <= t.last_piece else False
+            any_blocked |= blocked
+            offset = t.reader_offsets.get(rid, t.span(p)[0]) if cursor == p else None
+            focus(t, p, offset, step, blocked=blocked)
+        # Warm exact Cues piece immediately once piece 0 is verified (and not remote-seeking)
+        # so the very first timeline seek finds Cues hot in RAM or disk without stealing
+        # priority-7/deadline-0 focus from the immediate playback frontier.
+        if not remote and t.intent == 'play' and t.available(t.first_piece):
+            warming.update(t.tail_pieces(include_waits=False))
+        if not remote:
+            for p in sorted(warming):
+                if not t.available(p):
+                    offer(p, 6, TAIL_WARM_DEADLINE_MS)
+                    break
+
+    for t in mt.targets.values():
+        if t.complete or t.intent not in ('prebuffer', 'prefetch'):
+            continue
+        if t.intent == 'prefetch' and not t.cap_bytes:
+            head, tail = range(t.first_piece, t.last_piece + 1), []
+        else:
+            head, tail = t.prebuffer_plan()
+        if t.intent == 'prebuffer' and not play and not t.available(t.first_piece):
+            offer(t.first_piece, 7, 0)
+            continue
+        k = 0
+        for p in head:
+            if p <= active_end:
+                continue
+            if t.intent == 'prebuffer' and not play:
+                offer(p, 4)
+                if not t.available(p) and k < _deadline_count(t.piece_length, t.file_size):
+                    offer(p, 7 if k == 0 else 6, k * DEADLINE_STEP_MS)
+                    k += 1
+            else:
+                offer(p, 1)
+        if not play and t.tail_runway_ready():
+            for p in tail:
+                if not t.available(p):
+                    offer(p, 6, TAIL_WARM_DEADLINE_MS)
+    return prios, deadlines
+
+
+class LtEngine:
+    """Standalone libtorrent 2.0 streaming and seeding engine."""
+
+    def __init__(
+        self,
+        config=None,
+        *,
+        ledger=None,
+        port=None,
+        listen_interfaces=None,
+        stop_announce_timeout=STOP_ANNOUNCE_TIMEOUT,
+        prebuffer_stale_seconds=PREBUFFER_STALE_SECONDS,
+        opening_watchdog_seconds=OPENING_WATCHDOG_SECONDS,
+        load_persistent=True,
+        apply_loopback_rate_limit=False,
+        extra_settings=None,
+        on_complete=None,
+        metadata_loader=None,
+        abandon_fn=None,
+    ):
+        _require_lt()
+        self.config = config if config is not None else Config.from_env()
+        self.config.ensure_dirs()
+        self.ledger = ledger if ledger is not None else Ledger(self.config)
+        self.port = int(self.config.port if port is None else port)
+        self.stop_announce_timeout = float(stop_announce_timeout)
+        self.prebuffer_stale_seconds = float(prebuffer_stale_seconds)
+        self.opening_watchdog_seconds = float(opening_watchdog_seconds)
+        self.on_complete = on_complete
+        self.metadata_loader = metadata_loader
+        self.abandon_fn = abandon_fn or self.ledger.abandon_files
+
+        self._wireless = self.config.is_wireless()
+        cfg = build_settings(
+            self.config,
+            port=self.port,
+            listen_interfaces=listen_interfaces,
+            extra=extra_settings,
+        )
+        self.session = lt.session(cfg)
+        if apply_loopback_rate_limit:
+            ipf = lt.ip_filter()
+            ipf.add_rule('0.0.0.0', '255.255.255.255', 1 << self.session.global_peer_class_id)
+            self.session.set_peer_class_filter(ipf)
+
+        self.lock = threading.RLock()
+        self._limits_lock = threading.Lock()
+        self._background_dl_limit = BACKGROUND_DL_LIMIT
+        self._boost_until = 0.0
+        self._explicit_rates = {key: int(value) for key, value in (extra_settings or {}).items()
+                                if key in ('download_rate_limit', 'upload_rate_limit')}
+        self.boot_id = f'{os.getpid()}:{time.monotonic_ns()}'
+        self.torrents = {}    # primary hash -> ManagedTorrent
+        self.handle_map = {}  # libtorrent str(info_hash) or alias -> ManagedTorrent
+        self.verify_q = queue.PriorityQueue()
+        self._verify_seq = itertools.count()
+        # A stalled sparse-file retry must never delay alert-buffer hashing.
+        self._ram_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix='lt-ram')
+        self._ram_slots = threading.BoundedSemaphore(4)
+        self._resume_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix='lt-resume')
+        self.lifecycle_q = queue.Queue()
+        self.shutdown_ev = threading.Event()
+        self._rpc_closing = threading.Event()
+        self._bg_lock = threading.Lock()
+        self._bg_threads = set()
+        self._last_perf_warning = {}
+        self._disk_queue = None
+        self._last_ledger_retry = 0.0
+        self.ledger_retry_interval = 10.0
+
+        self._pump_thread = threading.Thread(target=self._pump_loop, name='lt-pump', daemon=True)
+        self._verify_thread = threading.Thread(target=self._verify_loop, name='lt-verify', daemon=True)
+        self._supervise_thread = threading.Thread(target=self._supervise_loop, name='lt-supervise', daemon=True)
+        self._lifecycle_thread = threading.Thread(target=self._lifecycle_loop, name='lt-lifecycle', daemon=True)
+        self._pump_thread.start()
+        self._verify_thread.start()
+        self._supervise_thread.start()
+        self._lifecycle_thread.start()
+
+        if load_persistent:
+            self._load_persistent()
+
+    def _lookup_mt(self, infohash):
+        h = (infohash or '').lower()
+        if not h:
+            return None
+        with self.lock:
+            return self.torrents.get(h) or self.handle_map.get(h)
+
+    def _iter_mts(self):
+        with self.lock:
+            return list(self.torrents.values())
+
+    @property
+    def _download_connections(self):
+        return MAX_CONNS_WIFI if self._wireless else MAX_CONNS_DOWNLOAD
+
+    def _reconcile_download_limits(self, *, bg_limit=None):
+        """Give incomplete files with live readers first use of the session budget.
+
+        Call outside self.lock and mt.cond. Serializes snapshot through apply so
+        a slow poll cannot overwrite a newer attach, detach, or user limit.
+        """
+        with self._limits_lock:
+            if bg_limit is not None:
+                cap = int(bg_limit)
+                self._background_dl_limit = cap if 0 < cap < BACKGROUND_DL_LIMIT else BACKGROUND_DL_LIMIT
+            live = set()
+            downloads = []
+            seeds = []
+            for mt in self._iter_mts():
+                with mt.cond:
+                    if mt.stopping or mt.removed or mt.handle is None:
+                        continue
+                    entry = (mt, mt.handle, mt.user_dl_limit)
+                    if mt.seeding:
+                        seeds.append((*entry, bool(mt.seed_shrink_at)))
+                    else:
+                        if not mt.paused and any(t.readers for t in mt.targets.values() if not t.complete):
+                            live.add(mt)
+                        downloads.append((*entry, mt.paused))
+
+            normal = self._download_connections
+            # Simultaneous streams share the Wi-Fi radio's active peer budget.
+            active_slots = max(2, normal // len(live)) if self._wireless and live else normal
+            reserved = 0
+            for mt, handle, limit, paused in downloads:
+                slots = normal
+                if mt in live:
+                    slots = active_slots
+                elif live and not paused:
+                    limit = min(limit or self._background_dl_limit, self._background_dl_limit)
+                    slots = MAX_CONNS_BACKGROUND
+                if not paused:
+                    reserved += slots
+                self._apply_limits(mt, handle, limit, slots)
+
+            # With many active seeds, eight slots each can exhaust the session limit
+            # before a new reader connects. Reserve download slots first.
+            seed_slots = MAX_CONNS_SEED
+            if live and seeds:
+                remaining = _network_settings(self._wireless)['connections_limit'] - reserved
+                seed_slots = min(MAX_CONNS_SEED, max(2, remaining // len(seeds)))
+            for mt, handle, limit, grace in seeds:
+                # Preserve existing connections through the completion announce
+                # grace period without reopening slots already yielded to a reader.
+                slots = seed_slots
+                if grace and not live:
+                    slots = max(seed_slots, mt.applied_limits[1] or 0)
+                self._apply_limits(mt, handle, limit, slots)
+
+    @staticmethod
+    def _apply_limits(mt, handle, limit, slots):
+        last_limit, last_slots = mt.applied_limits
+        try:
+            if limit != last_limit:
+                handle.set_download_limit(limit)
+            if slots != last_slots:
+                handle.set_max_connections(slots)
+            mt.applied_limits = (limit, slots)
+        except RuntimeError:
+            mt.applied_limits = (None, None)
+
+    def _refresh_network(self):
+        """Retune connection and idle rate limits when the default route changes between Wi-Fi and Ethernet."""
+        wireless = self.config.is_wireless()
+        if wireless == self._wireless:
+            return
+        settings = _network_settings(wireless)
+        with self.lock:
+            self._boost_until = 0.0
+            settings['download_rate_limit'] = self.config.effective_idle_dl_limit(wireless=wireless)
+            settings['upload_rate_limit'] = self.config.idle_upload_limit
+            settings.update(self._explicit_rates)
+            self.session.apply_settings(settings)
+            self._wireless = wireless
+        self._reconcile_download_limits()
+
+    def _spawn_bg(self, target, *args, name='lt-bg'):
+        def _run():
+            try:
+                target(*args)
+            finally:
+                with self._bg_lock:
+                    self._bg_threads.discard(threading.current_thread())
+
+        t = threading.Thread(target=_run, name=name, daemon=True)
+        with self._bg_lock:
+            self._bg_threads.add(t)
+        t.start()
+        return t
+
+    def wake_all(self):
+        """Unblock waiting RPC threads immediately before daemon shutdown."""
+        self._rpc_closing.set()
+        for mt in self._iter_mts():
+            with mt.cond:
+                mt.cond.notify_all()
+
+    def _load_persistent(self):
+        """Reload all permanent LT_ACTIVE/LT_SEEDING torrents from fastresume on startup."""
+        rows = self.ledger.list_owners(PERSISTENT_STATES, include_torrent=True)
+        loaded = []
+        for row in rows:
+            h = row['hash']
+            try:
+                raw = bytes(row['torrent']) if row.get('torrent') else b''
+                resume_bytes = self.ledger.read_resume(h)
+                user_limit = 0
+                if resume_bytes:
+                    params = lt.read_resume_data(resume_bytes)
+                    # Only apply a per-torrent download cap explicitly saved by set_torrent_limit.
+                    if params.download_limit > 0 and lt.bdecode(resume_bytes).get(b'spectre-user-limit'):
+                        user_limit = params.download_limit
+                    if raw:
+                        params.ti = lt.torrent_info(raw)
+                    if row.get('save_path'):
+                        params.save_path = row['save_path']
+                elif raw:
+                    ti = lt.torrent_info(raw)
+                    params = lt.add_torrent_params()
+                    params.ti = ti
+                    params.save_path = row['save_path']
+                    params.storage_mode = lt.storage_mode_t.storage_mode_sparse
+                    if ti.files().num_files() > 1 and row.get('selected_files'):
+                        fprios = [0] * ti.files().num_files()
+                        for fidx in row['selected_files']:
+                            if 0 <= fidx < len(fprios):
+                                fprios[fidx] = 1
+                        if any(fprios):
+                            params.file_priorities = fprios
+                else:
+                    log.warning('Skipping persistent row %s without torrent or fastresume', h[:8])
+                    continue
+                Path(params.save_path).mkdir(parents=True, exist_ok=True)
+                params.flags = (params.flags | lt.torrent_flags.sequential_download) & ~lt.torrent_flags.auto_managed
+                params.download_limit = user_limit or -1
+                params.max_connections = MAX_CONNS_SEED if row['state'] == 'LT_SEEDING' else self._download_connections
+                handle = self.session.add_torrent(params)
+                live_ti = handle.torrent_file() or params.ti
+                st = handle.status(lt.torrent_handle.query_pieces)
+                actual_save = st.save_path or params.save_path or row['save_path']
+                is_seeding = (row['state'] == 'LT_SEEDING') or bool(st.is_seeding or st.is_finished)
+                mt = ManagedTorrent(
+                    h,
+                    row.get('ids') or [h],
+                    handle,
+                    live_ti,
+                    actual_save,
+                    file_index=int(row.get('file_index') or 0),
+                    intent=row.get('intent') or 'play',
+                    cap_bytes=0,
+                    key=row.get('key') or (),
+                    meta=row.get('meta') or {},
+                    adopted=True,
+                    seeding=is_seeding,
+                )
+                mt.user_dl_limit = user_limit
+                mt.paused = bool(st.paused)
+                try:
+                    live_trackers = [
+                        str(tr['url']) for tr in handle.trackers() if isinstance(tr, dict) and tr.get('url')
+                    ]
+                    if live_trackers:
+                        mt.tracker_urls = live_trackers
+                except Exception:
+                    pass
+                jitter_frac = (int(h[:8], 16) % 1000) / 1000.0 if len(h) >= 8 else 0.0
+                now_load = time.monotonic()
+                mt.last_resume_save = now_load - jitter_frac * (
+                    IDLE_SEED_RESUME_INTERVAL if is_seeding else RESUME_SAVE_INTERVAL
+                )
+                mt.last_status_poll = now_load - jitter_frac * SEED_STATUS_INTERVAL
+                with mt.cond:
+                    if live_ti is not None:
+                        for fidx in row.get('selected_files') or ():
+                            if (
+                                0 <= fidx < mt.num_files
+                                and fidx not in mt.targets
+                                and int(live_ti.files().file_size(fidx)) > 0
+                            ):
+                                mt.targets[fidx] = FileTarget(live_ti, actual_save, fidx, intent=mt.intent)
+                    mt.seed_from_have_bits_locked(list(st.pieces))
+                    mt.dl = {
+                        'speed': int(st.download_payload_rate),
+                        'seeders': int(st.num_seeds),
+                        'progress': float(st.progress),
+                        'state': _torrent_state(st, int(st.total_wanted)),
+                        'eta': 0,
+                    }
+                lt_hash = str(handle.info_hash()).lower()
+                with self.lock:
+                    self.torrents[h] = mt
+                    self.handle_map[lt_hash] = mt
+                    for item_id in mt.ids:
+                        self.handle_map[item_id] = mt
+                loaded.append(mt)
+            except Exception as exc:
+                log.exception('Failed to load persistent torrent %s: %s', h[:8], exc)
+
+        if loaded:
+            chk_state = lt.torrent_status.states.checking_resume_data
+            deadline = time.monotonic() + 3.0
+            pending = list(loaded)
+            while pending and time.monotonic() < deadline:
+                still = []
+                for mt in pending:
+                    try:
+                        st = mt.handle.status(lt.torrent_handle.query_pieces)
+                    except Exception:
+                        continue
+                    if st.state == chk_state:
+                        still.append(mt)
+                        continue
+                    with mt.cond:
+                        mt.seed_from_have_bits_locked(list(st.pieces))
+                        if st.is_seeding or st.is_finished:
+                            mt.seeding = True
+                        mt.dl['progress'] = float(st.progress)
+                        mt.dl['state'] = _torrent_state(st, int(st.total_wanted))
+                pending = still
+                if pending:
+                    time.sleep(0.015)
+
+            tmp_root = self.ledger.stream_tmp_root.resolve()
+            for mt in loaded:
+                with mt.cond:
+                    try:
+                        in_tmp = tmp_root in mt.save_path.resolve().parents
+                    except OSError:
+                        in_tmp = False
+                    need_move = (
+                        in_tmp
+                        and mt.intent != 'prebuffer'
+                        and not mt.removed
+                        and not mt.stopping
+                        and (mt.seeding or mt.all_targets_complete())
+                    )
+                if need_move:
+                    self._on_permanent_complete(mt)
+            self._reconcile_download_limits()
+            log.info('Loaded %d persistent torrents from fastresume/ledger', len(loaded))
+
+    def _find_by_alert(self, alert):
+        handle = getattr(alert, 'handle', None)
+        if handle is None:
+            return None
+        try:
+            key = str(handle.info_hash()).lower()
+        except Exception:
+            return None
+        with self.lock:
+            mt = self.handle_map.get(key) or self.torrents.get(key)
+            if mt:
+                return mt
+            for candidate in self.torrents.values():
+                if candidate.handle == handle:
+                    return candidate
+        return None
+
+    def _apply_window(self, mt, force=False):
+        with mt.window_lock:
+            self._apply_window_serialized(mt, force=force)
+
+    def _apply_window_serialized(self, mt, force=False):
+        with mt.cond:
+            if mt.stopping or mt.removed or mt.ti is None or mt.intent == 'manual':
+                return
+            if not mt.is_pack and mt.targets and mt.primary.complete:
+                return
+            if mt.adopted and not mt.all_readers and mt.seeding:
+                return
+            handle = mt.handle
+            need_files = mt.is_pack and not mt.all_readers
+        try:
+            file_prios = list(handle.get_file_priorities()) if need_files else ()
+        except Exception:
+            file_prios = ()
+        with mt.cond:
+            if mt.stopping or mt.removed or mt.handle is not handle:
+                return
+            force = force or mt.window_dirty
+            prios, deadlines = compute_window_locked(mt, file_prios)
+            stale = mt.active_deadlines - deadlines.keys()
+            now = time.monotonic()
+            due = {p: min(mt.deadline_due.get(p, float('inf')), now + ms / 1000)
+                   for p, ms in deadlines.items()}
+            full = force or mt.last_prios is None or len(mt.last_prios) != len(prios)
+            changed = set()
+            if not full and prios != mt.last_prios:
+                changed = {p for p, (a, b) in enumerate(zip(mt.last_prios, prios)) if a != b}
+            # reset_piece_deadline sets that piece back to priority 1.
+            changed.update(p for p in stale if prios[p] != 1)
+            full |= len(changed) > 64
+            flag = getattr(getattr(lt, 'deadline_flags_t', None), 'alert_when_available', None)
+            armed = {p for p, ms in deadlines.items() if flag is not None and
+                     (ms == 0 or any(p in t.shared_pieces for t in mt.targets.values()))}
+            to_set = [p for p in deadlines if force or p not in mt.active_deadlines
+                      or due[p] < mt.deadline_due[p] or (p in armed) != (p in mt.armed_pieces)]
+            # Publish before native calls, which can deliver alerts immediately.
+            mt.armed_pieces = armed
+
+        try:
+            if force:
+                handle.clear_piece_deadlines()
+            else:
+                for p in sorted(stale):
+                    handle.reset_piece_deadline(p)
+            if full:
+                handle.prioritize_pieces(prios)
+            else:
+                # Enable newly selected pieces before filtering old selections.
+                for p in sorted(changed, key=lambda i: -prios[i]):
+                    handle.piece_priority(p, prios[p])
+            for p in sorted(to_set, key=due.get):
+                ms = max(0, round((due[p] - time.monotonic()) * 1000))
+                if p in armed:
+                    handle.set_piece_deadline(p, ms, flag)
+                else:
+                    handle.set_piece_deadline(p, ms)
+                # libtorrent promotes every new time-critical piece to 7.
+                if prios[p] != 7:
+                    handle.piece_priority(p, prios[p])
+        except Exception as exc:
+            with mt.cond:
+                mt.last_prios = None
+                mt.armed_pieces.clear()
+                mt.window_dirty = True
+                mt.active_deadlines.update(to_set)
+                mt.deadline_due.update(due)
+            log.debug('Window apply skipped for %s: %s', mt.hash[:8], type(exc).__name__)
+            return
+
+        with mt.cond:
+            mt.active_deadlines = set(deadlines)
+            mt.deadline_due = due
+            mt.last_prios = prios
+            mt.window_dirty = False
+
+    def _request_resume_save(self, mt, *, flush=False):
+        try:
+            flags = lt.save_resume_flags_t.save_info_dict
+            if flush:
+                flags |= lt.save_resume_flags_t.flush_disk_cache
+            if mt.handle and not mt.removed:
+                mt.handle.save_resume_data(flags)
+                mt.last_resume_save = time.monotonic()
+                mt.resume_dirty = False
+        except Exception:
+            pass
+
+    def _on_permanent_complete(self, mt):
+        """Transition completed torrent to LT_SEEDING, move out of stream-tmp if idle, and persist fastresume."""
+        with mt.cond:
+            if mt.removed or mt.stopping or mt.intent == 'prebuffer':
+                return
+            h = mt.hash
+            name = mt.name
+            is_pack = mt.is_pack
+            has_readers = bool(mt.all_readers)
+            try:
+                tmp_root = self.ledger.stream_tmp_root.resolve()
+                in_stream_tmp = tmp_root in mt.save_path.resolve().parents
+            except OSError:
+                in_stream_tmp = False
+            play_targets = [t for t in mt.targets.values() if t.intent in ('play', 'manual')]
+            all_done = mt.all_targets_complete() if mt.targets else True
+            newly_complete = all_done and not mt.seeding and not mt.adopted and mt.intent == 'play'
+            can_notify = all_done or (is_pack and any(t.complete for t in play_targets))
+            handle = mt.handle
+            if all_done:
+                mt.seeding = True
+                mt.seed_shrink_at = time.monotonic() + 60.0
+                for t in mt.targets.values():
+                    t.clear_cache()
+        self._reconcile_download_limits()
+        if newly_complete:
+            self._check_completion_announce(mt, handle)
+        if all_done:
+            try:
+                self.ledger.transition(h, ('CLAIMED', 'LT_ACTIVE', 'LT_SEEDING'), 'LT_SEEDING')
+            except Exception:
+                pass
+        if in_stream_tmp and not has_readers and all_done:
+            dest = self.ledger.safe_download_path(h)
+            dest.mkdir(parents=True, exist_ok=True)
+            with mt.cond:
+                if mt.moving_to is None:
+                    mt.moving_to = str(dest)
+                    try:
+                        handle.move_storage(str(dest))
+                        log.info('Moving completed %s from stream-tmp to %s', h[:8], dest)
+                        return  # Persist fastresume & notify on storage_moved_alert.
+                    except Exception as exc:
+                        mt.moving_to = None
+                        log.warning('move_storage failed for %s: %s', h[:8], exc)
+        self._request_resume_save(mt, flush=True)
+        if not in_stream_tmp and can_notify and self.on_complete is not None:
+            try:
+                self.on_complete(h, name, is_pack=is_pack)
+            except Exception as exc:
+                log.debug('on_complete hook error for %s: %s', h[:8], exc)
+
+    def _check_completion_announce(self, mt, handle):
+        # With a changing seek window, libtorrent 2.0 can enter 'finished' before
+        # the last piece flushes and miss the transition that announces completion.
+        try:
+            st = handle.status()
+            if (
+                st.state != lt.torrent_status.states.finished
+                or not st.is_seeding
+                or st.num_pieces != mt.num_pieces
+            ):
+                return
+            trackers = handle.trackers()
+            if (
+                any(t.get('start_sent') and not t.get('fails') for t in trackers)
+                and not any(t.get('updating') or t.get('complete_sent') for t in trackers)
+            ):
+                self._maybe_reannounce(mt, handle)
+        except RuntimeError:
+            pass
+
+    def _pump_loop(self):
+        while not self.shutdown_ev.is_set():
+            sess = self.session
+            if sess is None:
+                return
+            try:
+                alerts = sess.pop_alerts()
+            except Exception:
+                self.shutdown_ev.wait(0.05)
+                continue
+            if not alerts:
+                # Avoid session.wait_for_alert() on libtorrent 2.0.12 + Python 3.14 where
+                # Boost.Python's non-owning alert* return can SIGSEGV across pop_alerts()/GC.
+                # Adaptive 2 ms active / 25 ms idle polling gives ~1 ms streaming wakeups at ~0% idle CPU.
+                active = any(mt.all_readers or mt.active_waiters > 0 or not mt.seeding for mt in self._iter_mts())
+                self.shutdown_ev.wait(0.002 if active else 0.025)
+                continue
+            for alert in alerts:
+                try:
+                    self._handle_alert(alert)
+                except Exception:
+                    log.exception('Error handling libtorrent alert %s', type(alert).__name__)
+            alert = None
+            alerts = None
+
+    def _handle_alert(self, alert):
+        if isinstance(alert, lt.performance_alert):
+            code = int(alert.warning_code)
+            now = time.monotonic()
+            if now - self._last_perf_warning.get(code, -60) >= 60:
+                self._last_perf_warning[code] = now
+                log.warning('LT performance_alert code=%d (%s)', code, alert.warning_code)
+            return
+        if isinstance(alert, lt.session_stats_alert):
+            self._disk_queue = alert.values.get('disk.queued_disk_jobs')
+            return
+        if isinstance(alert, lt.save_resume_data_alert):
+            return self._on_save_resume_data(alert)
+        if isinstance(alert, lt.save_resume_data_failed_alert):
+            return self._on_save_resume_data_failed(alert)
+        if isinstance(alert, lt.storage_moved_alert):
+            return self._on_storage_moved(alert)
+        if isinstance(alert, lt.storage_moved_failed_alert):
+            return self._on_storage_moved_failed(alert)
+        if isinstance(alert, lt.metadata_received_alert):
+            return self._on_metadata_received(alert)
+        if isinstance(alert, lt.torrent_checked_alert):
+            return self._on_torrent_checked(alert)
+        if isinstance(alert, lt.torrent_finished_alert):
+            return self._on_torrent_finished(alert)
+        if isinstance(alert, lt.piece_finished_alert):
+            return self._on_piece_finished(alert)
+        if isinstance(alert, lt.read_piece_alert):
+            return self._on_read_piece(alert)
+        if isinstance(alert, lt.tracker_reply_alert):
+            return self._on_tracker_reply(alert)
+        if isinstance(alert, lt.tracker_error_alert):
+            return self._on_tracker_error(alert)
+        if isinstance(alert, lt.cache_flushed_alert):
+            return self._on_cache_flushed(alert)
+        fprio_cls = getattr(lt, 'file_prio_alert', None)
+        if fprio_cls is not None and isinstance(alert, fprio_cls):
+            return self._on_file_prio(alert)
+
+    def _resume_bytes(self, mt, params):
+        # Never persist a temporary background yield cap as the user's explicit limit.
+        with mt.cond:
+            limit = mt.user_dl_limit
+        params.download_limit = limit or -1
+        if params.download_limit > 0:
+            data = lt.write_resume_data(params)
+            data[b'spectre-user-limit'] = 1
+            buf = lt.bencode(data)
+        else:
+            buf = lt.write_resume_data_buf(params)
+        return bytes(buf)
+
+    def _on_save_resume_data(self, alert):
+        mt = self._find_by_alert(alert)
+        if not mt:
+            return
+        # Copy out of alert-owned storage before the next pop_alerts(). A
+        # single writer preserves order across overlapping saves of one hash.
+        self._resume_writer.submit(self._save_resume, mt, self._resume_bytes(mt, alert.params))
+
+    def _save_resume(self, mt, buf):
+        try:
+            if not mt.removed and not mt.stopping:
+                self.ledger.write_resume_atomic(mt.hash, buf)
+        except Exception as exc:
+            log.warning('Failed writing fastresume for %s: %s', mt.hash[:8], exc)
+
+    def _on_save_resume_data_failed(self, alert):
+        mt = self._find_by_alert(alert)
+        if mt:
+            log.debug('save_resume_data failed for %s: %s', mt.hash[:8], getattr(alert, 'message', lambda: '')())
+
+    def _on_storage_moved(self, alert):
+        mt = self._find_by_alert(alert)
+        if not mt:
+            return
+        new_path = str(getattr(alert, 'storage_path', lambda: '')() or mt.moving_to or '')
+        if not new_path:
+            return
+        with mt.cond:
+            old_path = str(mt.save_path)
+            mt.save_path = Path(new_path)
+            mt.moving_to = None
+            for t in mt.targets.values():
+                t.update_save_path(new_path)
+            h, name, is_pack = mt.hash, mt.name, mt.is_pack
+            can_notify = mt.intent != 'prebuffer'
+        try:
+            self.ledger.update_save_path(h, new_path)
+        except Exception:
+            pass
+        self.ledger.safe_rmtree_tmp(old_path)
+        self._request_resume_save(mt, flush=True)
+        if can_notify and self.on_complete is not None:
+            try:
+                self.on_complete(h, name, is_pack=is_pack)
+            except Exception as exc:
+                log.debug('on_complete hook error for %s: %s', h[:8], exc)
+        log.info('Moved %s storage to %s', h[:8], new_path)
+
+    def _on_storage_moved_failed(self, alert):
+        mt = self._find_by_alert(alert)
+        if mt:
+            with mt.cond:
+                mt.moving_to = None
+            log.warning('storage_moved_failed for %s: %s', mt.hash[:8], alert.message())
+
+    def _on_metadata_received(self, alert):
+        mt = self._find_by_alert(alert)
+        if mt:
+            self._accept_metadata(mt)
+
+    def _accept_metadata(self, mt):
+        with mt.cond:
+            if mt.ti is not None or mt.stopping or mt.removed:
+                return
+            save_path = mt.save_path
+            handle = mt.handle
+        try:
+            live_ti = handle.torrent_file()
+            if live_ti is None:
+                return
+            _validate_torrent_info(live_ti, save_path, private_only=self.config.private_only)
+            live_trackers = [t.url for t in live_ti.trackers() if getattr(t, 'url', '')]
+            if live_trackers:
+                self._check_trackers(live_trackers)
+            ct = lt.create_torrent(live_ti)
+            raw = bytes(lt.bencode(ct.generate()))
+            if raw.startswith(b'd'):
+                meta_info = torrent_id.inspect(raw)
+                if meta_info['pure_v2']:
+                    raise ValueError('Pure BitTorrent v2 torrents without v1 piece hashes are not supported')
+                raw_trackers = torrent_id.trackers(raw)
+                if raw_trackers:
+                    self._check_trackers(raw_trackers)
+            if not live_ti.priv() and not self.config.private_only and _discovery_mask():
+                handle.unset_flags(_discovery_mask())
+            if mt.intent != 'manual':
+                # Validate file selection for both single-file and multi-file magnets before
+                # accepting metadata or scheduling persistence.
+                idx = _resolve_file_index(live_ti, mt.primary_file_index, mt.requested_file_name)
+                if live_ti.files().num_files() > 1:
+                    selected = [0] * live_ti.files().num_files()
+                    selected[idx] = 1
+                    handle.prioritize_files(selected)
+            else:
+                idx = mt.primary_file_index
+            with mt.cond:
+                if mt.ti is not None or mt.removed:
+                    return
+                mt._init_from_ti(live_ti, idx, intent=mt.intent, cap_bytes=mt.cap_bytes)
+                mt.cond.notify_all()
+            self.ledger.update_torrent_blob(mt.hash, raw)
+            self._request_resume_save(mt)
+        except Exception as exc:
+            log.warning('metadata_received rejected for %s: %s', mt.hash[:8], exc)
+            with mt.cond:
+                mt.error = str(exc)
+                mt.stopping = True
+                mt.removed = True
+                h_ref = mt.handle
+                mt.cond.notify_all()
+            try:
+                if h_ref is not None and self.session is not None:
+                    del_flag = getattr(getattr(lt, 'session', None), 'delete_files', None)
+                    if del_flag is not None:
+                        self.session.remove_torrent(h_ref, del_flag)
+                    else:
+                        self.session.remove_torrent(h_ref)
+            except Exception:
+                pass
+            self._unregister(mt)
+            try:
+                self.ledger.delete_owner(mt.hash)
+            except Exception:
+                pass
+
+    def _on_torrent_checked(self, alert):
+        mt = self._find_by_alert(alert)
+        if not mt or mt.removed or mt.handle is None:
+            return
+        with mt.cond:
+            adopted = mt.adopted
+            handle = mt.handle
+        if not adopted:
+            return
+        try:
+            st = handle.status(lt.torrent_handle.query_pieces)
+            with mt.cond:
+                mt.seed_from_have_bits_locked(list(st.pieces))
+                if (
+                    (st.is_seeding or st.is_finished)
+                    and mt.intent != 'prebuffer'
+                    and (not mt.targets or mt.all_targets_complete())
+                ):
+                    mt.seeding = True
+                mt.dl['progress'] = float(st.progress)
+                mt.dl['state'] = _torrent_state(st, int(st.total_wanted))
+        except Exception:
+            pass
+
+    def _on_torrent_finished(self, alert):
+        mt = self._find_by_alert(alert)
+        if not mt:
+            return
+        with mt.cond:
+            if mt.removed or mt.stopping or mt.intent == 'prebuffer' or mt.seeding:
+                return
+            handle = mt.handle
+        try:
+            st = handle.status(lt.torrent_handle.query_pieces)
+            bits = list(st.pieces)
+            with mt.cond:
+                if mt.removed or mt.stopping or mt.intent == 'prebuffer' or mt.seeding:
+                    return
+                if mt.targets:
+                    all_have = all(
+                        0 <= p < len(bits) and bits[p]
+                        for t in mt.targets.values()
+                        for p in range(t.first_piece, t.last_piece + 1)
+                    )
+                    if not all_have or mt.all_readers or not mt.all_targets_complete():
+                        return
+        except Exception:
+            return
+        self._on_permanent_complete(mt)
+
+    def _on_file_prio(self, alert):
+        mt = self._find_by_alert(alert)
+        if not mt:
+            return
+        with mt.cond:
+            if mt.removed or mt.stopping:
+                return
+            mt.last_prios = None
+        self._spawn_bg(self._apply_window, mt, True, name='lt-fprio')
+
+    def _queue_disk_locked(self, mt, target, idx, *, blocking=False):
+        if (mt.stopping or mt.removed or idx in mt.pending_disk or idx in target.disk_verified
+                or idx in target.shared_pieces):
+            return
+        mt.pending_disk.add(idx)
+        if blocking:
+            prio = (0, 0)
+        elif target.readers:
+            distance = min((abs(idx - p) for p in target.reader_cursors.values()), default=0)
+            prio = (0, distance)
+        else:
+            prio = (10, idx)
+        self.verify_q.put((prio, next(self._verify_seq), mt, target.file_index, idx))
+
+    def _request_piece(self, mt, idx):
+        with mt.cond:
+            if (mt.stopping or mt.removed or idx in mt.pending_reads or idx in mt.pending_ram
+                    or idx in mt.armed_pieces):
+                return
+            handle = mt.handle
+            mt.pending_reads.add(idx)
+        try:
+            handle.read_piece(idx)
+        except Exception:
+            with mt.cond:
+                mt.pending_reads.discard(idx)
+
+    def _on_piece_finished(self, alert):
+        mt = self._find_by_alert(alert)
+        if not mt:
+            return
+        idx = int(alert.piece_index)
+        with mt.cond:
+            if mt.removed or mt.stopping:
+                return
+            matching = mt.targets_covering_piece_locked(idx)
+            if not matching:
+                mt.verified_all.add(idx)
+                mt.tracker_ok = True
+                mt.resume_dirty = True
+                return
+            if idx not in matching[0].shared_pieces:
+                self._queue_disk_locked(mt, matching[0], idx, blocking=idx in mt.armed_pieces)
+                return
+            if all(idx in t.verified for t in matching):
+                return
+        self._request_piece(mt, idx)
+
+    def _on_read_piece(self, alert):
+        mt = self._find_by_alert(alert)
+        if not mt:
+            return
+        idx = int(alert.piece)
+        error_code = alert.error.value() if alert.error else 0
+        if error_code == errno.ECANCELED:
+            # A targeted deadline reset posts a cancelled read. A new seek
+            # may have already rearmed the same index by the time it arrives.
+            with mt.cond:
+                mt.pending_reads.discard(idx)
+            return
+        failed = bool(error_code)
+        with mt.cond:
+            mt.pending_reads.discard(idx)
+            if mt.removed or mt.stopping or idx in mt.pending_ram or not mt.targets_covering_piece_locked(idx):
+                return
+            if failed and idx not in mt.armed_pieces and not any(
+                idx in t.wait_buffers or (idx in t.shared_pieces and idx not in t.verified)
+                for t in mt.targets_covering_piece_locked(idx)
+            ):
+                return
+            mt.armed_pieces.discard(idx)
+            if all(idx in target.disk_verified for target in mt.targets_covering_piece_locked(idx)):
+                return
+            if not self._ram_slots.acquire(blocking=False):
+                # Bounded outstanding native buffers. Disk verification can
+                # proceed; a shared boundary still needs its own read.
+                for target in mt.targets_covering_piece_locked(idx):
+                    if idx in target.shared_pieces:
+                        self._spawn_bg(self._retry_read, mt, idx, name='lt-retry-rp')
+                        break
+                    self._queue_disk_locked(mt, target, idx)
+                return
+            mt.pending_ram.add(idx)
+        try:
+            # Native alert memory expires at the next pop_alerts().
+            data = None if failed else bytes(alert.buffer)
+            self._ram_workers.submit(self._verify_read_piece, mt, idx, data)
+        except Exception:
+            self._finish_ram_job(mt, idx)
+            raise
+
+    def _finish_ram_job(self, mt, idx):
+        with mt.cond:
+            mt.pending_ram.discard(idx)
+        self._ram_slots.release()
+
+    def _retry_read(self, mt, idx):
+        if not self.shutdown_ev.wait(0.05):
+            self._request_piece(mt, idx)
+
+    def _verify_read_piece(self, mt, idx, data):
+        retry = changed = completed = False
+        try:
+            with mt.cond:
+                if mt.removed or mt.stopping or mt.ti is None:
+                    return
+                ti = mt.ti
+                length = min(mt.piece_length, mt.total_size - idx * mt.piece_length)
+            valid = (data is not None and len(data) == length and length > 0
+                     and hashlib.sha1(data).digest() == bytes(ti.hash_for_piece(idx)))
+            with mt.cond:
+                if mt.removed or mt.stopping or mt.ti is not ti:
+                    return
+                matching = mt.targets_covering_piece_locked(idx)
+                if not valid:
+                    tries = mt.read_piece_retries.get(idx, 0) + 1
+                    mt.read_piece_retries[idx] = tries
+                    retry = tries <= 3 and any(idx in t.shared_pieces or idx in t.wait_buffers for t in matching)
+                    return
+                mt.read_piece_retries.pop(idx, None)
+                now = time.monotonic()
+                for target in matching:
+                    a, b = target.span(idx)
+                    offset = target.file_offset + a - idx * mt.piece_length
+                    view = memoryview(data)[offset:offset + b - a]
+                    if target.cache_enabled or target.intent == 'prebuffer':
+                        target.learn_container(a, view)
+                    if idx in target.shared_pieces:
+                        was_done = target.complete
+                        changed |= mt.record_verified_locked(idx, now, target=target)
+                        completed |= target.complete and not was_done
+                    elif idx not in mt.disk_failed:
+                        self._queue_disk_locked(mt, target, idx, blocking=True)
+                    if idx not in target.disk_verified:
+                        if target.cache_enabled and not target.complete:
+                            target.ram_verified.put(idx, data if len(view) == len(data) else view)
+                            changed |= idx in target.ram_verified
+                        # Oversized shared pieces or a fully pinned cache can still
+                        # supply immutable bytes directly to waiting responses.
+                        for slot in target.wait_buffers.get(idx, {}).values():
+                            if slot.data is None:
+                                cached = target.ram_verified.acquire(idx)
+                                slot.data = cached if cached is not None else view
+                                slot.pinned = cached is not None
+                        if target.complete:
+                            target.clear_cache()
+                        self._tail_ready_locked(mt, target, idx)
+                mt.cond.notify_all()
+        except Exception:
+            log.exception('Read verification failed for %s piece %d', mt.hash[:8], idx)
+        finally:
+            self._finish_ram_job(mt, idx)
+            if retry:
+                self._spawn_bg(self._retry_read, mt, idx, name='lt-retry-rp')
+        if changed:
+            self._apply_window(mt)
+        if completed:
+            self._on_permanent_complete(mt)
+
+    def _tail_ready_locked(self, mt, target, idx):
+        blocked = any(idx in pieces for pieces in target.tail_wait_pieces.values())
+        explicit = any(urgent and idx in (extras or target.tail_pieces(include_waits=False))
+                       for urgent, extras in target.tail_requests.values())
+        if not (blocked or explicit) or target.complete or len(target.readers) > 1:
+            return
+        target.expand_after = time.monotonic() + TAIL_GUARD_SECONDS
+        if mt.guard_timer is None:
+            self._schedule_expansion_locked(mt, TAIL_GUARD_SECONDS)
+
+    def _schedule_expansion_locked(self, mt, delay):
+        def expand():
+            with mt.cond:
+                mt.guard_timer = None
+                if mt.stopping or mt.removed or self.shutdown_ev.is_set():
+                    return
+                if not any(t.expand_after for t in mt.targets.values()):
+                    return
+                now = time.monotonic()
+                pending = []
+                for t in mt.targets.values():
+                    if t.expand_after > now:
+                        pending.append(t.expand_after - now)
+                    else:
+                        t.expand_after = 0.0
+                if pending:
+                    self._schedule_expansion_locked(mt, min(pending))
+            self._apply_window(mt)
+
+        mt.guard_timer = threading.Timer(delay, expand)
+        mt.guard_timer.daemon = True
+        mt.guard_timer.start()
+
+    def _on_tracker_reply(self, alert):
+        mt = self._find_by_alert(alert)
+        if not mt:
+            return
+        first_ok = False
+        with mt.cond:
+            if mt.stopping:
+                mt.stopped_reply.set()
+            else:
+                first_ok = not mt.tracker_ok
+                mt.tracker_ok = True
+                if mt.error:
+                    mt.error = ''
+                    mt.cond.notify_all()
+        if first_ok:
+            peers = getattr(alert, 'num_peers', 0)
+            log.info('Tracker accepted %s (peers=%s)', mt.hash[:8], peers)
+
+    def _on_tracker_error(self, alert):
+        mt = self._find_by_alert(alert)
+        if not mt:
+            return
+        failure_reason = ''
+        fn_fr = getattr(alert, 'failure_reason', None)
+        if callable(fn_fr):
+            try:
+                failure_reason = str(fn_fr() or '').strip()
+            except Exception:
+                failure_reason = ''
+        msg_parts = [failure_reason] if failure_reason else []
+        fn_em = getattr(alert, 'error_message', None)
+        if callable(fn_em):
+            try:
+                val = str(fn_em() or '').strip()
+                if val:
+                    msg_parts.append(val)
+            except Exception:
+                pass
+        err = getattr(alert, 'error', None)
+        if err and getattr(err, 'value', lambda: 0)():
+            msg_parts.append(str(err.message()))
+        full_msg = ' | '.join(dict.fromkeys(p for p in msg_parts if p)) or 'tracker error'
+        low_msg = full_msg.lower()
+        if 'skipping tracker announce (unreachable)' in low_msg or 'network is unreachable' in low_msg:
+            log.debug('Ignoring unreachable local endpoint announce for %s: %s', mt.hash[:8], full_msg[:160])
+            return
+        url = ''
+        try:
+            url = str(alert.tracker_url())
+        except Exception:
+            url = str(getattr(alert, 'url', '') or 'default')
+
+        client_rej = bool(failure_reason) and is_client_rejection(failure_reason)
+        all_failed = False
+        with mt.cond:
+            if mt.stopping:
+                mt.stopped_reply.set()
+                return
+            if not client_rej and (mt.tracker_ok or mt.adopted or mt.seeding or mt.verified_all):
+                return
+            if not client_rej:
+                mt.tracker_err_counts[url] = mt.tracker_err_counts.get(url, 0) + 1
+                times = mt.tracker_err_counts[url]
+                if failure_reason or times >= 2:
+                    mt.failed_trackers[url] = full_msg
+                all_failed = (
+                    not self.config.enable_dht
+                    and len(mt.failed_trackers) >= max(1, len(set(mt.tracker_urls)))
+                )
+
+        if client_rej or all_failed:
+            log.warning('Tracker rejected %s (%s): %s', mt.hash[:8], 'client' if client_rej else 'all', full_msg[:200])
+            if client_rej:
+                self.ledger.set_kill_switch(failure_reason, host=tracker_host(url))
+            if mt.intent == 'prebuffer':
+                self._queue_abandon(mt)
+            else:
+                with mt.cond:
+                    mt.error = 'Tracker rejected request: ' + full_msg[:160]
+                    mt.cond.notify_all()
+
+    def _on_cache_flushed(self, alert):
+        mt = self._find_by_alert(alert)
+        if mt:
+            mt.flushed.set()
+
+    def _verify_piece_disk(self, mt, target, idx):
+        """Verify non-shared piece directly via pread + SHA-1, retrying transient disk flush lags."""
+        with mt.cond:
+            ti = mt.ti
+        if ti is None or idx in target.shared_pieces or not (target.first_piece <= idx <= target.last_piece):
+            return False
+        expected = bytes(ti.hash_for_piece(idx))
+        a, b = target.span(idx)
+        length = b - a
+        for delay in VERIFY_RETRY_DELAYS:
+            if self.shutdown_ev.is_set():
+                return False
+            with mt.cond:
+                if mt.removed or mt.stopping or idx in target.disk_verified:
+                    return idx in target.disk_verified
+                file_path = target.file_path
+                save_path = target.save_path
+            if delay:
+                time.sleep(delay)
+            try:
+                if file_path.is_symlink():
+                    log.warning('Refusing symlink during disk verification for %s piece %d', mt.hash[:8], idx)
+                    return False
+                resolved_save = save_path.resolve(strict=True)
+                resolved_file = file_path.resolve(strict=True)
+                if resolved_save not in resolved_file.parents:
+                    log.warning('Target file escapes save_path during verification for %s piece %d', mt.hash[:8], idx)
+                    return False
+                fd = os.open(resolved_file, os.O_RDONLY | os.O_NOFOLLOW)
+            except OSError:
+                continue
+            try:
+                st = os.fstat(fd)
+                if st.st_size < b:
+                    continue
+                if delay != VERIFY_RETRY_DELAYS[-1] and hasattr(os, 'SEEK_HOLE'):
+                    try:
+                        if os.lseek(fd, a, os.SEEK_HOLE) < b:
+                            continue
+                    except OSError:
+                        pass
+                sha = hashlib.sha1()
+                header = None
+                pos = a
+                ok_read = True
+                while pos < b:
+                    chunk = os.pread(fd, min(1024 * 1024, b - pos), pos)
+                    if not chunk:
+                        ok_read = False
+                        break
+                    sha.update(chunk)
+                    # Keep only header bytes from this same hash pass.
+                    if pos < _matroska.OPENING_LIMIT:
+                        header = (pos, chunk[:_matroska.OPENING_LIMIT - pos])
+                    cue = target.cues_offset
+                    if cue is not None and pos <= cue + 11 and pos + len(chunk) > cue:
+                        off = max(pos, cue)
+                        header = (off, chunk[off - pos:cue + 12 - pos])
+                    pos += len(chunk)
+                if ok_read and pos == b and sha.digest() == expected:
+                    if header is not None:
+                        with mt.cond:
+                            if target.cache_enabled or target.intent == 'prebuffer':
+                                target.learn_container(*header)
+                    if hasattr(os, 'posix_fadvise') and hasattr(os, 'POSIX_FADV_DONTNEED'):
+                        with mt.cond:
+                            no_readers = not mt.all_readers
+                        if no_readers:
+                            try:
+                                os.posix_fadvise(fd, a, b - a, os.POSIX_FADV_DONTNEED)
+                            except OSError:
+                                pass
+                    return True
+            except OSError:
+                continue
+            finally:
+                os.close(fd)
+        log.warning('pread SHA-1 verification timed out for %s piece %d (len=%d)', mt.hash[:8], idx, length)
+        return False
+
+    def _verify_loop(self):
+        while not self.shutdown_ev.is_set():
+            try:
+                _prio, _seq, mt, target_idx, idx = self.verify_q.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            try:
+                with mt.cond:
+                    target = mt.targets.get(target_idx)
+                if target is None:
+                    continue
+                valid = self._verify_piece_disk(mt, target, idx)
+                with mt.cond:
+                    if mt.removed or mt.stopping or mt.targets.get(target_idx) is not target:
+                        continue
+                    if valid:
+                        mt.disk_failed.discard(idx)
+                        target.disk_verified.add(idx)
+                        cached = idx in target.ram_verified
+                        target.ram_verified.discard(idx)
+                        was_done = target.complete
+                        mt.record_verified_locked(idx, time.monotonic(), target=target)
+                        if target.complete:
+                            target.clear_cache()
+                        if not cached:
+                            self._tail_ready_locked(mt, target, idx)
+                        mt.cond.notify_all()
+                    else:
+                        mt.disk_failed.add(idx)
+                if valid:
+                    self._apply_window(mt)
+                    if target.complete and not was_done:
+                        self._on_permanent_complete(mt)
+                elif idx not in target.ram_verified:
+                    self._request_piece(mt, idx)
+            except Exception:
+                log.exception('Verification error for %s piece %d', mt.hash[:8], idx)
+            finally:
+                with mt.cond:
+                    mt.pending_disk.discard(idx)
+                self.verify_q.task_done()
+
+    def _queue_abandon(self, mt):
+        with mt.cond:
+            if mt.stopping or mt.removed:
+                return
+            mt.stopping = True
+        self.lifecycle_q.put((mt, 'abandon'))
+
+    def _lifecycle_loop(self):
+        while True:
+            item = self.lifecycle_q.get()
+            if item is None:
+                return
+            mt, reason = item
+            try:
+                if reason == 'abandon':
+                    self._execute_abandon(mt)
+            except Exception:
+                log.exception('Lifecycle transition failed for %s (%s)', mt.hash[:8], reason)
+
+    def _unregister(self, mt):
+        with self.lock:
+            if self.torrents.get(mt.hash) is mt:
+                del self.torrents[mt.hash]
+            for k in list(self.handle_map):
+                if self.handle_map[k] is mt:
+                    del self.handle_map[k]
+        with mt.cond:
+            mt.removed = True
+            mt.handle = None
+            if mt.guard_timer:
+                mt.guard_timer.cancel()
+            for target in mt.targets.values():
+                target.clear_cache()
+            mt.cond.notify_all()
+
+    def _execute_abandon(self, mt):
+        try:
+            row = self.ledger.transition(mt.hash, ('CLAIMED', 'LT_ACTIVE'), 'ABANDONING')
+        except ValueError:
+            row = None
+        if row is None:
+            cur = self.ledger.get_owner(mt.hash)
+            if cur is None:
+                try:
+                    if mt.handle is not None:
+                        self.session.remove_torrent(mt.handle)
+                except Exception:
+                    pass
+                self._unregister(mt)
+                return
+            if cur.get('intent') == 'play':
+                with mt.cond:
+                    mt.intent = 'play'
+                    mt.cap_bytes = 0
+                    mt.stopping = False
+                    fidx = int(cur.get('file_index') or mt.primary_file_index)
+                    if mt.ti is not None and 0 <= fidx < mt.num_files:
+                        mt.ensure_target_locked(fidx, intent='play', cap_bytes=0)
+                self._apply_window(mt)
+                return
+            with mt.cond:
+                mt.stopping = False
+            return
+        try:
+            mt.handle.pause()
+            mt.stopped_reply.wait(min(3.0, self.stop_announce_timeout))
+            self.session.remove_torrent(mt.handle, lt.session.delete_files)
+        except Exception:
+            try:
+                self.session.remove_torrent(mt.handle)
+            except Exception:
+                pass
+        self._unregister(mt)
+        self.abandon_fn(row)
+
+    def _supervise_loop(self):
+        while not self.shutdown_ev.wait(0.5):
+            try:
+                self._refresh_network()
+                self._expire_boost()
+            except Exception as exc:
+                log.warning('LT network update skipped: %s', exc)
+            now = time.monotonic()
+            items = self._iter_mts()
+            if any(mt.reader_file for mt in items):
+                try:
+                    self.session.post_session_stats()
+                except RuntimeError:
+                    self._disk_queue = None
+            for mt in items:
+                try:
+                    with mt.cond:
+                        if mt.stopping or mt.removed or mt.handle is None:
+                            continue
+                        readers_live = bool(mt.all_readers) or mt.active_waiters > 0
+                        if mt.seeding and not readers_live and (now - mt.last_status_poll) < SEED_STATUS_INTERVAL:
+                            continue
+                        handle = mt.handle
+                        was_paused = mt.paused
+                    st = handle.status()
+                    total_wanted = int(st.total_wanted)
+                    dl = {
+                        'speed': int(st.download_payload_rate),
+                        'peers': int(st.num_peers),
+                        'disk_queue': self._disk_queue,
+                        'seeders': int(st.num_seeds),
+                        'progress': float(st.progress),
+                        'state': _torrent_state(st, total_wanted),
+                        'eta': 0,
+                    }
+                    need_resume = False
+                    with mt.cond:
+                        mt.last_status_poll = now
+                        if mt.paused == was_paused:
+                            mt.paused = bool(st.paused)
+                        if mt.seeding and mt.seed_shrink_at > 0 and not mt.all_readers and now >= mt.seed_shrink_at:
+                            mt.seed_shrink_at = 0.0
+                        if mt.intent == 'prebuffer' or any(not t.complete for t in mt.targets.values()):
+                            if dl['progress'] >= 0.999:
+                                dl['progress'] = 0.998
+                            if dl['state'] in ('stalledUP', 'uploading'):
+                                dl['state'] = 'downloading'
+                            elif dl['state'] == 'stoppedUP':
+                                dl['state'] = 'stoppedDL'
+                        mt.dl = dl
+                        if dl['speed'] > 0:
+                            mt.advanced_at = now
+                            for t in mt.targets.values():
+                                if t.transfer_started_at is None:
+                                    t.transfer_started_at = now
+                        if mt.stopping or mt.removed:
+                            continue
+                        age = now - mt.created_at
+                        stall_s = now - mt.advanced_at
+                        readers_live = bool(mt.all_readers) or mt.active_waiters > 0
+                        if (
+                            self.opening_watchdog_seconds > 0
+                            and not mt.adopted
+                            and not mt.seeding
+                            and not mt.verified_all
+                            and dl['speed'] == 0
+                            and stall_s >= self.opening_watchdog_seconds
+                            and mt.intent == 'prebuffer'
+                        ):
+                            self._queue_abandon(mt)
+                        if not mt.stopping:
+                            if mt.intent == 'prebuffer' and not readers_live and age >= self.prebuffer_stale_seconds:
+                                self._queue_abandon(mt)
+                            elif mt.intent != 'prebuffer':
+                                elapsed_resume = now - mt.last_resume_save
+                                active_xfer = mt.resume_dirty or st.upload_payload_rate > 0 or st.download_payload_rate > 0
+                                if active_xfer and elapsed_resume >= RESUME_SAVE_INTERVAL:
+                                    need_resume = True
+                                elif mt.seeding and elapsed_resume >= IDLE_SEED_RESUME_INTERVAL:
+                                    need_resume = True
+                    if need_resume:
+                        self._request_resume_save(mt)
+                except Exception:
+                    continue
+
+            self._reconcile_download_limits()
+            if now - self._last_ledger_retry >= self.ledger_retry_interval:
+                self._last_ledger_retry = now
+                with self.lock:
+                    live_hashes = set(self.torrents.keys())
+                try:
+                    for row in self.ledger.list_owners(('ABANDONING',)):
+                        if row['hash'] in live_hashes:
+                            continue
+                        try:
+                            self.abandon_fn(row)
+                        except Exception as exc:
+                            log.warning('Retry ABANDONING failed for %s: %s', row['hash'][:8], exc)
+                except Exception:
+                    pass
+
+    def _maybe_reannounce(self, mt, handle, *, cooldown=30.0):
+        now = time.monotonic()
+        with mt.cond:
+            if now - mt.last_reannounce_at < cooldown:
+                return False
+            mt.last_reannounce_at = now
+        try:
+            handle.force_reannounce(0, -1, 1)
+            return True
+        except Exception:
+            return False
+
+    def _boost_throttle_if_idle(self):
+        """Only Wi-Fi needs a temporary change to its idle rate profile."""
+        if not self._wireless:
+            return
+        with self.lock:
+            if not self._wireless or any(mt.all_readers for mt in self.torrents.values() if not mt.removed):
+                return
+            cap = compute_stream_dl_limit(wireless=True, streaming=True, opening=True)
+            if self.config.idle_dl_limit:
+                cap = min(cap, self.config.idle_dl_limit)
+            settings = {'download_rate_limit': cap, 'upload_rate_limit': self.config.play_upload_limit}
+            for name, limit in getattr(self, '_explicit_rates', {}).items():
+                if limit > 0:
+                    settings[name] = min(limit, settings[name])
+            self.session.apply_settings(settings)
+            self._boost_until = time.monotonic() + OPENING_WATCHDOG_SECONDS
+
+    def _expire_boost(self):
+        with self.lock:
+            if not self._boost_until or time.monotonic() < self._boost_until:
+                return
+            self._boost_until = 0.0
+            settings = {'download_rate_limit': self.config.effective_idle_dl_limit(wireless=self._wireless),
+                        'upload_rate_limit': self.config.idle_upload_limit}
+            if any(mt.all_readers for mt in self.torrents.values() if not mt.removed):
+                settings['upload_rate_limit'] = self.config.play_upload_limit
+            settings.update(self._explicit_rates)
+            self.session.apply_settings(settings)
+
+    def _check_trackers(self, urls):
+        hosts = {tracker_host(url) for url in urls} - {''}
+        if self.ledger.kill_switch() or any(self.ledger.kill_switch(host=host) for host in sorted(hosts)):
+            raise RuntimeError('Tracker rejection kill switch is active')
+
+    def _apply_metadata_loader(self, mt, target, *, cues=False):
+        if self.metadata_loader is None:
+            return
+        try:
+            hints = self.metadata_loader(mt.hash, target.file_index, target.file_size, target.file_name, cues=cues)
+            if isinstance(hints, dict):
+                with mt.cond:
+                    target.set_playback_hints(
+                        playback_bps=hints.get('playback_bps'),
+                        seek_cues=hints.get('seek_cues'),
+                    )
+        except Exception:
+            log.debug('metadata_loader unavailable for %s', mt.hash[:8])
+
+    # --- Public streaming control API ---
+
+    def claim(
+        self,
+        raw_torrent=None,
+        *,
+        magnet='',
+        metadata_timeout=30.0,
+        file_index=0,
+        file_name='',
+        intent='play',
+        cap_bytes=0,
+        key=(),
+        meta=None,
+        already_claimed=False,
+    ):
+        """Claim a .torrent (or magnet URI) for instant-seek streaming."""
+        if not raw_torrent and not magnet:
+            raise ValueError('Either raw_torrent or magnet is required')
+        if raw_torrent:
+            self._check_trackers(torrent_id.trackers(raw_torrent))
+            return self._claim_torrent(
+                raw_torrent,
+                file_index=file_index,
+                file_name=file_name,
+                intent=intent,
+                cap_bytes=cap_bytes,
+                key=key,
+                meta=meta,
+                already_claimed=already_claimed,
+            )
+        return self._claim_magnet(
+            magnet,
+            metadata_timeout=metadata_timeout,
+            file_index=file_index,
+            file_name=file_name,
+            intent=intent,
+            cap_bytes=cap_bytes,
+            key=key,
+            meta=meta,
+        )
+
+    def _claim_torrent(
+        self,
+        raw_torrent,
+        *,
+        file_index=0,
+        file_name='',
+        intent='play',
+        cap_bytes=0,
+        key=(),
+        meta=None,
+        already_claimed=False,
+    ):
+        meta_info = torrent_id.inspect(raw_torrent)
+        if meta_info['pure_v2']:
+            raise ValueError('Pure BitTorrent v2 torrents without v1 piece hashes are not supported')
+        self._check_trackers(torrent_id.trackers(raw_torrent))
+        ids = meta_info['ids']
+        h = ids[0]
+        ti = lt.torrent_info(raw_torrent)
+        if self.config.private_only and not ti.priv():
+            raise ValueError('Non-private torrent rejected (SPECTRE_LT_PRIVATE_ONLY=true)')
+        ti_trackers = [t.url for t in ti.trackers() if getattr(t, 'url', '')]
+        if ti_trackers:
+            self._check_trackers(ti_trackers)
+
+        with self.lock:
+            existing = self.torrents.get(h)
+        if existing and not existing.stopping and not existing.removed:
+            self._check_trackers(existing.tracker_urls)
+            return self.select_file(
+                h,
+                file_index=file_index,
+                file_name=file_name,
+                intent=intent,
+                cap_bytes=cap_bytes,
+                key=key,
+            )
+
+        if intent != 'prebuffer':
+            save_path = self.ledger.safe_download_path(h)
+        else:
+            save_path = self.ledger.safe_tmp_path(h)
+        if already_claimed:
+            row_existing = self.ledger.get_owner(h)
+            if row_existing and row_existing.get('save_path'):
+                save_path = self.ledger.validate_save_path(row_existing['save_path'])
+
+        _validate_torrent_info(ti, save_path, private_only=self.config.private_only)
+        fs = ti.files()
+        file_index = _resolve_file_index(ti, file_index, file_name)
+        file_size = int(fs.file_size(file_index))
+        video_count = sum(1 for i in range(fs.num_files()) if torrent_id.is_video_name(fs.file_path(i)))
+        is_pack = video_count > 1
+
+        save_path.mkdir(parents=True, exist_ok=True)
+
+        if not already_claimed:
+            self.ledger.claim(
+                h,
+                ids,
+                raw_torrent,
+                intent=intent,
+                file_index=file_index,
+                cap_bytes=cap_bytes,
+                file_size=file_size,
+                key=key,
+                meta=meta,
+                save_path=save_path,
+                is_pack=is_pack,
+            )
+
+        row = self.ledger.transition(h, ('CLAIMED',), 'LT_ACTIVE')
+        if row is None:
+            raise RuntimeError('Failed CLAIMED -> LT_ACTIVE ledger transition')
+
+        if intent == 'play':
+            self._boost_throttle_if_idle()
+
+        params = lt.add_torrent_params()
+        params.ti = ti
+        params.save_path = str(save_path)
+        params.storage_mode = lt.storage_mode_t.storage_mode_sparse
+        # Add paused until mt is registered in self.torrents/handle_map so a fast loopback/LAN
+        # piece_finished_alert can never fire before _find_by_alert can locate mt.
+        params.flags = (
+            (params.flags | lt.torrent_flags.sequential_download | lt.torrent_flags.paused)
+            & ~lt.torrent_flags.auto_managed
+        )
+        if ti.priv():
+            params.flags |= _discovery_mask()
+        if fs.num_files() > 1:
+            fprios = [0] * fs.num_files()
+            fprios[file_index] = 1
+            params.file_priorities = fprios
+        mt = ManagedTorrent(h, ids, None, ti, save_path, file_index, intent=intent,
+                            cap_bytes=cap_bytes, key=key, meta=meta)
+        with mt.cond:
+            init_prios, _ = compute_window_locked(mt)
+        params.piece_priorities = init_prios
+
+        try:
+            handle = self.session.add_torrent(params)
+        except Exception:
+            self.ledger.delete_owner(h, allowed_states=('CLAIMED', 'LT_ACTIVE'))
+            raise
+
+        mt.handle = handle
+        mt.last_prios = init_prios
+        lt_hash = str(handle.info_hash()).lower()
+        with self.lock:
+            self.torrents[h] = mt
+            self.handle_map[lt_hash] = mt
+            for item_id in ids:
+                self.handle_map[item_id] = mt
+        self._reconcile_download_limits()
+        self._apply_window(mt)
+        try:
+            handle.resume()
+        except Exception:
+            pass
+        with mt.cond:
+            return mt.metadata_dict(file_index=file_index)
+
+    def _claim_magnet(
+        self,
+        magnet,
+        *,
+        metadata_timeout=30.0,
+        file_index=0,
+        file_name='',
+        intent='play',
+        cap_bytes=0,
+        key=(),
+        meta=None,
+    ):
+        ids = torrent_id.magnet_ids(magnet)
+        self._check_trackers(parse_qs(urlsplit(magnet).query).get('tr', ()))
+        h = ids[0]
+        with self.lock:
+            existing = self.torrents.get(h)
+        if existing and not existing.stopping and not existing.removed:
+            self._check_trackers(existing.tracker_urls)
+            if existing.ti is not None:
+                return self.select_file(
+                    h,
+                    file_index=file_index,
+                    file_name=file_name,
+                    intent=intent,
+                    cap_bytes=cap_bytes,
+                    key=key,
+                )
+            mt = existing
+        else:
+            params = lt.parse_magnet_uri(magnet)
+            native_trackers = list(getattr(params, 'trackers', ()))
+            if native_trackers:
+                self._check_trackers(native_trackers)
+            save_path = self.ledger.safe_tmp_path(h) if intent == 'prebuffer' else self.ledger.safe_download_path(h)
+            save_path.mkdir(parents=True, exist_ok=True)
+            self.ledger.claim(
+                h,
+                ids,
+                b'',
+                intent=intent,
+                file_index=file_index,
+                cap_bytes=cap_bytes,
+                file_size=0,
+                key=key,
+                meta=meta,
+                save_path=save_path,
+                is_pack=False,
+            )
+            self.ledger.transition(h, ('CLAIMED',), 'LT_ACTIVE')
+            params.save_path = str(save_path)
+            params.storage_mode = lt.storage_mode_t.storage_mode_sparse
+            params.flags = ((params.flags | lt.torrent_flags.sequential_download | _discovery_mask())
+                            & ~lt.torrent_flags.auto_managed & ~lt.torrent_flags.paused)
+            if intent == 'play':
+                self._boost_throttle_if_idle()
+            try:
+                handle = self.session.add_torrent(params)
+            except Exception:
+                self.ledger.delete_owner(h, allowed_states=('CLAIMED', 'LT_ACTIVE'))
+                raise
+            mt = ManagedTorrent(
+                h,
+                ids,
+                handle,
+                None,
+                save_path,
+                file_index,
+                intent=intent,
+                cap_bytes=cap_bytes,
+                key=key,
+                meta=meta,
+                name=params.name or h[:12],
+            )
+            mt.requested_file_name = file_name
+            mt.tracker_urls = native_trackers
+            lt_hash = str(handle.info_hash()).lower()
+            with self.lock:
+                self.torrents[h] = mt
+                self.handle_map[lt_hash] = mt
+                for item_id in ids:
+                    self.handle_map[item_id] = mt
+            self._reconcile_download_limits()
+            # Metadata may win the race with registration for an unpaused add.
+            if mt.ti is None:
+                self._accept_metadata(mt)
+
+        deadline = time.monotonic() + max(0.5, float(metadata_timeout))
+        with mt.cond:
+            while mt.ti is None and not mt.removed and not mt.error and not self.shutdown_ev.is_set():
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                mt.cond.wait(rem)
+            has_ti = mt.ti is not None
+            err = mt.error
+        if not has_ti:
+            if err:
+                if 'kill switch' in err.lower():
+                    raise RuntimeError(err)
+                raise ValueError(err)
+            raise TimeoutError(f'Timed out waiting for magnet metadata ({h[:8]})')
+        self._check_trackers(mt.tracker_urls)
+        if self.config.private_only and not mt.ti.priv():
+            self.remove_torrent([h], delete_files=True)
+            raise ValueError('Non-private torrent rejected (SPECTRE_LT_PRIVATE_ONLY=true)')
+        return self.select_file(
+            h,
+            file_index=file_index,
+            file_name=file_name,
+            intent=intent,
+            cap_bytes=cap_bytes,
+            key=key,
+        )
+
+    def select_file(
+        self,
+        infohash,
+        *,
+        file_index=0,
+        file_name='',
+        intent='play',
+        cap_bytes=0,
+        key=(),
+    ):
+        """Select, promote, or prefetch a file inside an already-active torrent."""
+        mt = self._lookup_mt(infohash)
+        if not mt:
+            return None
+        h = mt.hash
+        with mt.cond:
+            if mt.stopping or mt.removed or mt.ti is None:
+                return None
+            resolved = mt.resolve_file_index(file_index, file_name)
+            fsize = int(mt.ti.files().file_size(resolved))
+            was_prebuffer = mt.intent == 'prebuffer'
+            old_fidx = mt.primary_file_index
+        replace_prebuf = bool(was_prebuffer and intent == 'play' and resolved != old_fidx)
+        if intent in ('play', 'prefetch'):
+            row = self.ledger.record_selected_file(
+                h,
+                resolved,
+                intent='play' if intent == 'play' else 'prebuffer',
+                file_size=fsize,
+                key=key or None,
+                replace_prebuffer=replace_prebuf,
+            )
+            if row is None:
+                return None
+        with mt.cond:
+            if mt.stopping or mt.removed:
+                return None
+            was_seeding = mt.seeding
+            target, added = mt.ensure_target_locked(
+                resolved,
+                intent=intent,
+                cap_bytes=cap_bytes,
+                replace_prebuffer=replace_prebuf,
+            )
+            if mt.is_pack and intent == 'play':
+                for fidx, other in mt.targets.items():
+                    if fidx != resolved and other.intent == 'play' and not other.complete and not other.readers:
+                        other.intent = 'prefetch'
+            if not target.complete:
+                mt.seeding = False
+                mt.seed_shrink_at = 0.0
+            handle = mt.handle
+        try:
+            cur_fprios = list(handle.get_file_priorities()) if mt.num_files > 1 else None
+        except Exception:
+            cur_fprios = None
+        with mt.cond:
+            if mt.stopping or mt.removed or handle is not mt.handle:
+                return None
+            need_fprio = (
+                added or replace_prebuf or (cur_fprios is not None and cur_fprios[resolved] == 0)
+            ) and mt.num_files > 1
+            fprios = mt.file_priorities_list(None if replace_prebuf else cur_fprios) if need_fprio else None
+        if fprios is not None:
+            try:
+                handle.prioritize_files(fprios)
+                with mt.cond:
+                    mt.last_prios = None
+            except Exception as exc:
+                log.debug('prioritize_files skipped for %s: %s', h[:8], exc)
+        if intent == 'play' and not target.complete:
+            self._boost_throttle_if_idle()
+        self._apply_window(mt)
+        try:
+            st = handle.status()
+            if getattr(st, 'paused', False) and intent == 'play':
+                handle.resume()
+                with mt.cond:
+                    mt.paused = False
+            if not target.complete and (was_seeding or need_fprio or int(st.num_seeds) == 0):
+                self._maybe_reannounce(mt, handle)
+            log.info(
+                'LT select_file %s f=%d intent=%s complete=%s seeds=%d',
+                h[:8],
+                resolved,
+                intent,
+                target.complete,
+                int(st.num_seeds),
+            )
+        except Exception:
+            pass
+        self._reconcile_download_limits()
+        if intent == 'play':
+            self._request_resume_save(mt)
+        with mt.cond:
+            return target.metadata_dict(mt)
+
+    def promote(self, infohash, *, file_index=None):
+        mt = self._lookup_mt(infohash)
+        if not mt:
+            return None
+        h = mt.hash
+        with mt.cond:
+            if mt.stopping or mt.removed or mt.ti is None:
+                return None
+            fidx = int(file_index) if file_index is not None else mt.primary_file_index
+            fsize = int(mt.ti.files().file_size(fidx)) if 0 <= fidx < mt.num_files else 0
+            was_prebuffer = mt.intent == 'prebuffer'
+            old_fidx = mt.primary_file_index
+        replace_prebuf = bool(was_prebuffer and fidx != old_fidx)
+        row = self.ledger.promote_to_play(
+            h,
+            file_index=fidx,
+            file_size=fsize,
+            replace_prebuffer=replace_prebuf,
+        )
+        if row is None:
+            return None
+        now = time.monotonic()
+        with mt.cond:
+            if mt.stopping or mt.removed:
+                return None
+            target, added = mt.ensure_target_locked(
+                fidx,
+                intent='play',
+                cap_bytes=0,
+                replace_prebuffer=replace_prebuf,
+            )
+            if added or target.observed_rate <= 0:
+                target.reset_rate_locked(now)
+            mt.intent = 'play'
+            mt.cap_bytes = 0
+            if not target.complete:
+                mt.seeding = False
+                mt.seed_shrink_at = 0.0
+            handle = mt.handle
+        try:
+            cur_fprios = list(handle.get_file_priorities()) if mt.num_files > 1 else None
+        except Exception:
+            cur_fprios = None
+        with mt.cond:
+            if mt.stopping or mt.removed or handle is not mt.handle:
+                return None
+            need_fprio = (
+                added or replace_prebuf or (cur_fprios is not None and cur_fprios[fidx] == 0)
+            ) and mt.num_files > 1
+            fprios = mt.file_priorities_list(None if replace_prebuf else cur_fprios) if need_fprio else None
+        if fprios is not None:
+            try:
+                handle.prioritize_files(fprios)
+                with mt.cond:
+                    mt.last_prios = None
+            except Exception:
+                pass
+        try:
+            if getattr(handle.status(), 'paused', False):
+                handle.resume()
+                with mt.cond:
+                    mt.paused = False
+        except Exception:
+            pass
+        self._reconcile_download_limits()
+        self._apply_window(mt)
+        self._request_resume_save(mt)
+        with mt.cond:
+            return target.metadata_dict(mt)
+
+    def attach(self, infohash, reader_id, *, file_index=None):
+        mt = self._lookup_mt(infohash)
+        if not mt:
+            return None
+        h = mt.hash
+        rid = str(reader_id)
+        with mt.cond:
+            if mt.stopping or mt.removed or mt.ti is None:
+                return None
+            t_idx = int(file_index) if file_index is not None else mt.primary_file_index
+            if t_idx not in mt.targets and 0 <= t_idx < mt.num_files:
+                mt.ensure_target_locked(t_idx, intent='play', cap_bytes=0)
+            target = mt.target_for(file_index=t_idx)
+            if target is None:
+                return None
+            target.readers.add(rid)
+            target.cache_enabled = True
+            mt.reader_file[rid] = target.file_index
+            need_promote = mt.intent == 'prebuffer' or target.intent != 'play'
+            t_idx = target.file_index
+        self._reconcile_download_limits()
+        self._apply_metadata_loader(mt, target, cues=False)
+        if need_promote:
+            self.promote(h, file_index=t_idx)
+        elif not target.complete:
+            self._apply_window(mt)
+        with mt.cond:
+            target = mt.target_for(file_index=t_idx)
+            return target.metadata_dict(mt) if target is not None else None
+
+    def detach(self, infohash, reader_id):
+        mt = self._lookup_mt(infohash)
+        if not mt:
+            return {'ok': True}
+        rid = str(reader_id)
+        need_perm_finish = False
+        with mt.cond:
+            fidx = mt.reader_file.pop(rid, None)
+            mt.cond.notify_all()
+            targets = [mt.targets[fidx]] if fidx in mt.targets else list(mt.targets.values())
+            for t in targets:
+                t.readers.discard(rid)
+                t.reader_cursors.pop(rid, None)
+                t.reader_epochs.pop(rid, None)
+                t.landing_windows.pop(rid, None)
+                t.reader_offsets.pop(rid, None)
+                t.drop_tail(rid, all_requests=True)
+                t.expand_after = 0.0
+                if not t.readers:
+                    t.cache_enabled = False
+                    t.clear_cache()
+                    if mt.is_pack and t.intent == 'play' and not t.complete:
+                        t.intent = 'prefetch'
+            if not mt.all_readers and mt.intent == 'play' and not mt.stopping:
+                if mt.all_targets_complete():
+                    need_perm_finish = True
+        self._reconcile_download_limits()
+        self._apply_window(mt)
+        if need_perm_finish:
+            self._on_permanent_complete(mt)
+        return {'ok': True}
+
+    def set_playback_hints(self, infohash, *, file_index=None, playback_bps=None, seek_cues=None):
+        """Supply media bitrate and optional MKV Cues [(time_s, byte_offset), ...] for landing_window sizing."""
+        mt = self._lookup_mt(infohash)
+        if not mt:
+            return {'ok': False, 'error': 'absent'}
+        with mt.cond:
+            target = mt.target_for(file_index=file_index)
+            if target is None:
+                return {'ok': False, 'error': 'absent'}
+            target.set_playback_hints(playback_bps=playback_bps, seek_cues=seek_cues)
+        return {'ok': True}
+
+    def seek_hint(
+        self,
+        infohash,
+        reader_id,
+        byte_offset,
+        *,
+        file_index=None,
+        cursor_epoch=None,
+        playback_bps=None,
+        seek_cues=None,
+    ):
+        h = (infohash or '').lower()
+        mt = self._lookup_mt(h)
+        if not mt:
+            return {'ok': False, 'error': 'absent'}
+        rid = str(reader_id)
+        with mt.cond:
+            target = mt.target_for(file_index=file_index, reader_id=rid)
+        if target is not None:
+            self._apply_metadata_loader(mt, target, cues=True)
+        with mt.cond:
+            if mt.removed:
+                return {'ok': False, 'error': mt.error or 'removed'}
+            target = mt.target_for(file_index=file_index, reader_id=rid)
+            if target is None:
+                return {'ok': False, 'error': 'absent'}
+            if playback_bps is not None or seek_cues is not None:
+                target.set_playback_hints(playback_bps=playback_bps, seek_cues=seek_cues)
+            if cursor_epoch is not None:
+                ep = int(cursor_epoch)
+                if target.stale_reader(rid, ep):
+                    return {'ok': True, 'piece': target.reader_cursors.get(rid, target.frontier_piece), 'stale': True}
+                target.reader_epochs[rid] = ep
+            p = target.piece_at(byte_offset)
+            target.reader_cursors[rid] = p
+            target.reader_offsets[rid] = int(byte_offset)
+            target.expand_after = 0.0
+            target.drop_tail(rid, all_requests=True)
+            frontier = target.frontier_piece
+            target.landing_windows.pop(rid, None)
+            if p > frontier + 1:
+                window = target.landing_window(byte_offset)
+                if any(i not in target.verified for i in window):
+                    target.landing_windows[rid] = window
+            mt.cond.notify_all()
+            fidx = target.file_index
+        self._apply_window(mt)
+        log.info('LT seek_hint %s f=%d p=%d frontier=%d', h[:8], fidx, p, frontier)
+        return {'ok': True, 'piece': p}
+
+    def need_tail(self, infohash, reader_id, *, file_index=None, urgent=True, cursor_epoch=None,
+                  extra_pieces=None, request_id=None):
+        mt = self._lookup_mt(infohash)
+        if not mt:
+            return {'ok': False}
+        rid = str(reader_id)
+        with mt.cond:
+            target = mt.target_for(file_index=file_index, reader_id=rid)
+            if mt.removed or target is None:
+                return {'ok': False}
+            if urgent and cursor_epoch is not None:
+                if target.stale_reader(rid, cursor_epoch):
+                    return {'ok': True, 'stale': True}
+                target.reader_epochs[rid] = int(cursor_epoch)
+                mt.cond.notify_all()
+            extras = {int(p) for p in extra_pieces or () if target.first_piece <= int(p) <= target.last_piece}
+            token = str(request_id) if request_id is not None else None
+            target.tail_requests[rid, token] = (urgent, extras)
+            target.expand_after = 0.0
+        self._apply_window(mt)
+        return {'ok': True}
+
+    def release_tail(self, infohash, reader_id, *, file_index=None, request_id=None):
+        mt = self._lookup_mt(infohash)
+        if not mt:
+            return {'ok': True}
+        rid = str(reader_id)
+        with mt.cond:
+            target = mt.target_for(file_index=file_index, reader_id=rid)
+            if target is not None:
+                target.drop_tail(rid, str(request_id) if request_id is not None else None)
+                mt.cond.notify_all()
+        self._apply_window(mt)
+        return {'ok': True}
+
+    def wait_piece(
+        self, infohash, reader_id, piece_index, timeout=0.5, *, file_index=None,
+        track_cursor=True, cursor_epoch=None, request_id=None, seek_offset=None,
+        read_offset=None, read_size=None, accept_ram=True, probe=False,
+        raw_ram=False,
+    ):
+        mt = self._lookup_mt(infohash)
+        if not mt:
+            return {'ok': False, 'error': 'absent'}
+        idx, rid = int(piece_index), str(reader_id)
+        key = rid, str(request_id) if request_id is not None else None
+        stale = {'ok': True, 'stale': True, 'ready': False}
+        if seek_offset is not None and track_cursor:
+            hint = self.seek_hint(infohash, rid, int(seek_offset), file_index=file_index, cursor_epoch=cursor_epoch)
+            if hint.get('stale') or not hint.get('ok'):
+                return stale if hint.get('stale') else hint
+        with mt.cond:
+            target = mt.target_for(file_index=file_index, reader_id=rid)
+            if target is None or mt.removed or mt.stopping:
+                return {'ok': False, 'error': 'absent'}
+            if not target.first_piece <= idx <= target.last_piece:
+                return {'ok': False, 'error': 'out_of_range'}
+            if target.stale_reader(rid, cursor_epoch) or (request_id is not None and rid not in target.readers):
+                return stale
+            a, b = target.span(idx)
+            pos = a if read_offset is None else int(read_offset)
+            stop = b if read_size is None else min(b, pos + int(read_size))
+            if not a <= pos < stop <= b:
+                return {'ok': False, 'error': 'out_of_range'}
+            shared = idx in target.shared_pieces
+            disk = idx in target.disk_verified and not shared
+            buf = target.ram_verified.acquire(idx) if (shared or accept_ram) and not disk else None
+            missing = not disk and buf is None
+            is_tail = not probe and not track_cursor and (
+                request_id is not None or key in target.tail_requests
+                or b > tail_start(target.file_size, target.piece_length)
+                or idx in target.tail_pieces(include_waits=False)
+            )
+            reapply = bool(target.expand_after and not probe and missing)
+            if reapply:
+                target.expand_after = 0.0
+            if track_cursor:
+                reapply |= target.reader_cursors.get(rid) != idx
+                target.reader_cursors[rid] = idx
+                if read_offset is not None or not a <= target.reader_offsets.get(rid, -1) < b:
+                    last = target.reader_offsets.get(rid, a)
+                    reapply |= (b - last < SHORT_SLICE) != (b - pos < SHORT_SLICE)
+                    target.reader_offsets[rid] = pos
+            elif is_tail and missing:
+                reapply |= target.tail_wait_pieces.get(key) != {idx}
+                target.tail_wait_pieces[key] = {idx}
+            handle = mt.handle
+            known = idx in target.verified
+            if not shared and not disk and buf is not None and idx in mt.disk_failed:
+                # Long flush delays may outlast the first retry budget. Recheck
+                # on demand without delaying a verified response or busy-looping.
+                self._queue_disk_locked(mt, target, idx, blocking=True)
+            waiter = object()
+            slot = WaitingSlice(buf, pinned=buf is not None)
+            if missing and (shared or accept_ram):
+                target.wait_buffers.setdefault(idx, {})[waiter] = slot
+            mt.active_waiters += 1
+        try:
+            if reapply:
+                self._apply_window(mt)
+            if missing and handle is not None:
+                try:
+                    have = known or handle.have_piece(idx)
+                except Exception:
+                    have = False
+                if have:
+                    if shared:
+                        if slot.data is None:
+                            self._request_piece(mt, idx)
+                    else:
+                        with mt.cond:
+                            self._queue_disk_locked(mt, target, idx, blocking=True)
+            deadline = time.monotonic() + max(0.01, min(5.0, float(timeout)))
+            with mt.cond:
+                while True:
+                    if target.stale_reader(rid, cursor_epoch) or (
+                        is_tail and missing and key not in target.tail_wait_pieces
+                    ):
+                        return stale
+                    disk = idx in target.disk_verified and not shared
+                    buf = slot.data
+                    ready = disk or buf is not None
+                    rem = deadline - time.monotonic()
+                    if (ready or mt.error or mt.removed or mt.stopping or self._rpc_closing.is_set()
+                            or self.shutdown_ev.is_set() or rem <= 0):
+                        break
+                    mt.cond.wait(rem)
+                result = {
+                    'ok': True, 'ready': ready, 'piece': idx, 'disk_verified': disk,
+                    'prefix': target.prefix, 'complete': target.complete, 'dl': dict(mt.dl),
+                    'observed_rate': target.observed_rate, 'error': mt.error, 'removed': mt.removed,
+                    'shared_b64': None, 'cues_offset': target.cues_offset, 'cues_end': target.cues_end,
+                    'verified_lead': max(b - a, target.verified_lead_bytes_locked(a)) if ready else 0,
+                }
+            if not disk and buf is not None:
+                # Serialize only the requested slice. Encoding runs without mt.cond.
+                data = memoryview(buf)[pos - a:stop - a]
+                if len(data) != stop - pos:
+                    return {'ok': False, 'error': 'short verified slice'}
+                result['data_offset'] = pos
+                if raw_ram:
+                    result.pop('shared_b64', None)
+                    slice_bytes = buf if (isinstance(buf, bytes) and pos == a and stop == b) else bytes(data)
+                    result['shared_bytes' if shared else 'ram_bytes'] = slice_bytes
+                else:
+                    result['shared_b64' if shared else 'ram_b64'] = base64.b64encode(data).decode('ascii')
+            return result
+        finally:
+            with mt.cond:
+                if slot.pinned:
+                    target.ram_verified.release(idx)
+                slots = target.wait_buffers.get(idx)
+                if slots is not None:
+                    slots.pop(waiter, None)
+                    if not slots:
+                        del target.wait_buffers[idx]
+                mt.active_waiters -= 1
+
+    def status(self, infohash, *, lead_from_byte=None, file_index=None, compact=False):
+        h = (infohash or '').lower()
+        mt = self._lookup_mt(h)
+        if not mt:
+            return {'ok': False, 'error': 'absent'}
+        with mt.cond:
+            target = mt.target_for(file_index=file_index)
+            if target is None:
+                return {'ok': False, 'error': 'absent'}
+            res = {'ok': True, 'removed': mt.removed, **target.metadata_dict(mt, compact=compact)}
+            if lead_from_byte is not None:
+                res['lead_bytes'] = target.verified_lead_bytes_locked(int(lead_from_byte))
+            return res
+
+    def abandon(self, infohash):
+        h = (infohash or '').lower()
+        mt = self._lookup_mt(h)
+        if not mt:
+            row = self.ledger.get_owner(h)
+            if row and row['intent'] == 'prebuffer' and row['state'] in ('CLAIMED', 'ABANDONING'):
+                self.abandon_fn(row)
+                return {'ok': True, 'abandoned': True}
+            return {'ok': True, 'abandoned': False}
+        with mt.cond:
+            if mt.intent != 'prebuffer' or mt.stopping or mt.removed:
+                return {'ok': True, 'abandoned': False}
+            mt.stopping = True
+        self.lifecycle_q.put((mt, 'abandon'))
+        return {'ok': True, 'abandoned': True}
+
+    def set_throttle(self, download_bps, *, upload_bps=None, active_hashes=None, bg_limit=None):
+        dl = max(0, int(download_bps))
+        idle_cap = self.config.effective_idle_dl_limit(wireless=self._wireless)
+        if 0 < dl < 256 * 1024 and dl != idle_cap:
+            # Keep the playback floor without silently raising an explicitly configured idle cap.
+            dl = 256 * 1024
+        settings = {'download_rate_limit': dl}
+        if upload_bps is not None:
+            settings['upload_rate_limit'] = max(0, int(upload_bps))
+        with self.lock:
+            self._explicit_rates.update(settings)
+            self.session.apply_settings(settings)
+
+        if active_hashes is not None or bg_limit is not None:
+            self._reconcile_download_limits(bg_limit=bg_limit or BACKGROUND_DL_LIMIT)
+        return {
+            'ok': True,
+            'download_rate_limit': dl,
+            **({'upload_rate_limit': settings['upload_rate_limit']} if 'upload_rate_limit' in settings else {}),
+        }
+
+    # --- Management API ---
+
+    def _torrent_row(self, mt):
+        handle = mt.handle
+        st = handle.status()
+        save_path = st.save_path or str(mt.save_path)
+        ti = mt.ti or handle.torrent_file()
+        total_size = int(ti.total_size()) if ti is not None else int(st.total_wanted)
+        total_wanted = int(st.total_wanted)
+        total_wanted_done = int(st.total_wanted_done)
+        total_done = int(st.total_done)
+        if ti is not None:
+            fs = ti.files()
+            try:
+                fprios = list(handle.get_file_priorities())
+            except Exception:
+                fprios = []
+            if len(fprios) == fs.num_files():
+                wanted_sum = sum(int(fs.file_size(i)) for i, p in enumerate(fprios) if p > 0)
+                if wanted_sum > 0:
+                    total_wanted = wanted_sum
+                    try:
+                        fprog = list(handle.file_progress())
+                        total_wanted_done = sum(
+                            int(fprog[i]) for i, p in enumerate(fprios) if p > 0 and i < len(fprog)
+                        )
+                    except Exception:
+                        pass
+            elif mt.targets:
+                wanted_sum = sum(t.file_size for t in mt.targets.values())
+                if wanted_sum > 0:
+                    total_wanted = max(total_wanted, wanted_sum)
+        with mt.cond:
+            is_prebuffer = mt.intent == 'prebuffer'
+            has_incomplete_target = any(not t.complete for t in mt.targets.values())
+        incomplete_guard = is_prebuffer or has_incomplete_target
+        state = _torrent_state(st, total_wanted)
+        if incomplete_guard:
+            if state == 'stoppedUP':
+                state = 'stoppedDL'
+            elif state == 'checkingUP':
+                state = 'checkingDL'
+            elif state in ('stalledUP', 'uploading'):
+                state = 'downloading'
+        if total_wanted == 0:
+            progress = 0.0
+            amount_left = 0
+        elif not incomplete_guard and total_wanted_done >= total_wanted:
+            progress = 1.0
+            amount_left = 0
+        else:
+            cap_prog = 0.998 if incomplete_guard else 0.9999
+            progress = max(0.0, min(cap_prog, float(total_wanted_done) / float(total_wanted)))
+            amount_left = max(1 if incomplete_guard else 0, total_wanted - total_wanted_done)
+        content_path = save_path
+        if ti is not None:
+            fs = ti.files()
+            if fs.num_files() == 1:
+                content_path = str(Path(save_path) / fs.file_path(0))
+            elif fs.num_files() > 1:
+                content_path = str(Path(save_path) / ti.name())
+        uploaded = int(st.all_time_upload)
+        downloaded = int(st.all_time_download)
+        ratio = (
+            round(uploaded / downloaded, 4)
+            if downloaded > 0
+            else (round(uploaded / total_size, 4) if total_size > 0 else 0.0)
+        )
+        seeding_time = max(int(getattr(st, 'finished_time', 0) or 0), int(getattr(st, 'seeding_time', 0) or 0))
+        dlspeed = int(st.download_payload_rate)
+        eta = int(amount_left / dlspeed) if (amount_left > 0 and dlspeed > 0) else 8640000
+        dl_lim = int(handle.download_limit())
+        up_lim = int(handle.upload_limit())
+        return {
+            'hash': mt.hash,
+            'name': mt.name,
+            'size': total_wanted,
+            'total_size': total_size,
+            'progress': progress,
+            'completed': total_done,
+            'amount_left': amount_left,
+            'state': state,
+            'dlspeed': dlspeed,
+            'upspeed': int(st.upload_payload_rate),
+            'num_seeds': int(st.num_seeds),
+            'num_complete': max(0, int(st.num_complete)),
+            'num_leechs': max(0, int(st.num_peers) - int(st.num_seeds)),
+            'num_incomplete': max(0, int(st.num_incomplete)),
+            'ratio': ratio,
+            'seeding_time': seeding_time,
+            'added_on': int(st.added_time),
+            'completion_on': int(st.completed_time),
+            'uploaded': uploaded,
+            'downloaded': downloaded,
+            'save_path': save_path,
+            'content_path': content_path,
+            'dl_limit': 0 if dl_lim < 0 else dl_lim,
+            'up_limit': 0 if up_lim < 0 else up_lim,
+            'eta': eta,
+            'intent': mt.intent,
+        }
+
+    def list_torrents(self, *, hashes=None, filt=None):
+        want = {str(x).lower() for x in (hashes or ()) if x}
+        out = []
+        for mt in self._iter_mts():
+            if mt.removed or mt.handle is None:
+                continue
+            if want and not (want & ({mt.hash} | set(mt.ids))):
+                continue
+            try:
+                row = self._torrent_row(mt)
+            except Exception:
+                continue
+            if filt == 'downloading' and row['progress'] >= 1.0:
+                continue
+            if filt == 'seeding' and row['progress'] < 1.0:
+                continue
+            out.append(row)
+        return out
+
+    def torrent_files(self, infohash, *, indexes=None):
+        mt = self._lookup_mt(infohash)
+        if not mt or mt.removed or mt.handle is None:
+            return []
+        ti = mt.ti or mt.handle.torrent_file()
+        if ti is None:
+            return []
+        fs = ti.files()
+        prog_bytes = list(mt.handle.file_progress())
+        prios = list(mt.handle.get_file_priorities())
+        want_idx = {int(i) for i in indexes} if indexes is not None else None
+        plen = int(ti.piece_length())
+        out = []
+        for i in range(fs.num_files()):
+            if want_idx is not None and i not in want_idx:
+                continue
+            sz = int(fs.file_size(i))
+            done = int(prog_bytes[i]) if i < len(prog_bytes) else 0
+            off = int(fs.file_offset(i))
+            p0 = off // plen if plen > 0 else 0
+            p1 = (off + max(0, sz - 1)) // plen if plen > 0 else 0
+            out.append({
+                'index': i,
+                'name': fs.file_path(i),
+                'size': sz,
+                'progress': 1.0 if (sz <= 0 or done >= sz) else round(done / sz, 6),
+                'priority': int(prios[i]) if i < len(prios) else 1,
+                'piece_range': [p0, p1],
+            })
+        return out
+
+    def torrent_trackers(self, infohash):
+        mt = self._lookup_mt(infohash)
+        if not mt or mt.removed or mt.handle is None:
+            return []
+        out = []
+        for tr in mt.handle.trackers():
+            if not isinstance(tr, dict):
+                continue
+            err_val = int((tr.get('last_error') or {}).get('value') or 0)
+            msg = str(tr.get('message') or '')
+            if tr.get('verified') and err_val == 0 and int(tr.get('fails') or 0) == 0:
+                status = 2  # working
+            elif tr.get('updating'):
+                status = 3  # updating
+            elif err_val != 0 or int(tr.get('fails') or 0) > 0 or msg:
+                status = 4  # error
+            else:
+                status = 1  # not contacted yet
+            out.append({
+                'url': str(tr.get('url') or ''),
+                'status': status,
+                'msg': msg,
+                'num_peers': 0,
+                'num_seeds': max(0, int(tr.get('scrape_complete') or 0)),
+            })
+        return out
+
+    def torrent_properties(self, infohash):
+        mt = self._lookup_mt(infohash)
+        if not mt or mt.removed or mt.handle is None:
+            return None
+        row = self._torrent_row(mt)
+        ti = mt.ti or mt.handle.torrent_file()
+        return {
+            'piece_size': int(ti.piece_length()) if ti is not None else 0,
+            'total_size': row['total_size'],
+            'save_path': row['save_path'],
+            'seeding_time': row['seeding_time'],
+            'addition_date': row['added_on'],
+            'completion_date': row['completion_on'],
+            'dl_limit': row['dl_limit'],
+            'up_limit': row['up_limit'],
+        }
+
+    def remove_torrent(self, hashes, *, delete_files=False):
+        targets = []
+        seen = set()
+        for raw_h in hashes:
+            h = str(raw_h or '').lower()
+            if not h:
+                continue
+            mt = self._lookup_mt(h)
+            if mt is None:
+                self.ledger.delete_owner(h)
+                continue
+            if mt.hash in seen:
+                continue
+            seen.add(mt.hash)
+            with mt.cond:
+                handle = mt.handle
+                if mt.removed or handle is None:
+                    continue
+                mt.stopping = True
+                save_path = mt.save_path
+            already_paused = False
+            try:
+                st = handle.status()
+                already_paused = bool(getattr(st, 'paused', False) or (getattr(st, 'flags', 0) & lt.torrent_flags.paused))
+            except Exception:
+                pass
+            if not already_paused:
+                mt.stopped_reply.clear()
+                try:
+                    handle.pause()
+                except Exception as exc:
+                    log.warning('remove_torrent pause warning for %s: %s', mt.hash[:8], exc)
+                    already_paused = True
+            targets.append((mt, handle, save_path, already_paused))
+
+        self._reconcile_download_limits()
+        deadline = time.monotonic() + min(3.0, self.stop_announce_timeout)
+        for mt, _handle, _save_path, already_paused in targets:
+            if already_paused:
+                continue
+            rem = deadline - time.monotonic()
+            if rem > 0:
+                mt.stopped_reply.wait(rem)
+
+        removed = []
+        dl_root = self.ledger.downloads_root.resolve()
+        tmp_root = self.ledger.stream_tmp_root.resolve()
+        for mt, handle, save_path, _already_paused in targets:
+            try:
+                if delete_files:
+                    self.session.remove_torrent(handle, lt.session.delete_files)
+                else:
+                    self.session.remove_torrent(handle)
+            except Exception as exc:
+                log.warning('remove_torrent warning for %s: %s', mt.hash[:8], exc)
+            self._unregister(mt)
+            self.ledger.delete_owner(mt.hash)
+            if delete_files and save_path:
+                try:
+                    sp = Path(save_path).resolve()
+                    if (sp.parent == dl_root or sp.parent == tmp_root) and sp.name.lower() == mt.hash and sp.is_dir():
+                        try:
+                            sp.rmdir()
+                        except OSError:
+                            pass
+                except OSError:
+                    pass
+            removed.append(mt.hash)
+        return {'ok': True, 'removed': removed}
+
+    def pause_torrent(self, hashes):
+        for raw_h in hashes:
+            mt = self._lookup_mt(raw_h)
+            if mt and not mt.removed and mt.handle is not None:
+                try:
+                    mt.handle.pause()
+                    with mt.cond:
+                        mt.paused = True
+                    self._request_resume_save(mt)
+                except Exception:
+                    pass
+        self._reconcile_download_limits()
+        return {'ok': True}
+
+    def resume_torrent(self, hashes):
+        for raw_h in hashes:
+            mt = self._lookup_mt(raw_h)
+            if mt and not mt.removed and mt.handle is not None:
+                try:
+                    mt.handle.resume()
+                    with mt.cond:
+                        mt.paused = False
+                    self._request_resume_save(mt)
+                except Exception:
+                    pass
+        self._reconcile_download_limits()
+        return {'ok': True}
+
+    def reannounce(self, hashes):
+        for raw_h in hashes:
+            mt = self._lookup_mt(raw_h)
+            if mt and not mt.removed and mt.handle is not None:
+                try:
+                    mt.handle.force_reannounce(0, -1, 1)
+                except Exception:
+                    pass
+        return {'ok': True}
+
+    def set_torrent_limit(self, hashes, limit):
+        lim = max(0, min(int(limit), 2**31 - 1))
+        for raw_h in hashes:
+            mt = self._lookup_mt(raw_h)
+            if mt and not mt.removed and mt.handle is not None:
+                with mt.cond:
+                    mt.user_dl_limit = lim
+                self._request_resume_save(mt)
+        self._reconcile_download_limits()
+        return {'ok': True}
+
+    def file_prio(self, infohash, ids, priority):
+        prio = max(0, min(7, int(priority)))
+        mt = self._lookup_mt(infohash)
+        if not mt or mt.removed or mt.handle is None:
+            return {'ok': False, 'error': 'absent'}
+        ti = mt.ti or mt.handle.torrent_file()
+        if ti is None:
+            return {'ok': False, 'error': 'metadata_missing'}
+        fs = ti.files()
+        prios = list(mt.handle.get_file_priorities())
+        if len(prios) != fs.num_files():
+            prios = [1] * fs.num_files()
+        for raw_i in ids:
+            i = int(raw_i)
+            if 0 <= i < len(prios):
+                prios[i] = prio
+        mt.handle.prioritize_files(prios)
+        sel = [i for i, p in enumerate(prios) if p > 0]
+        sel_sizes = {i: int(fs.file_size(i)) for i in sel}
+        with mt.cond:
+            was_seeding = mt.seeding
+            mt.last_prios = None
+            if prio == 0:
+                for raw_i in ids:
+                    i = int(raw_i)
+                    t = mt.targets.get(i)
+                    if t is not None and not t.readers:
+                        mt.targets.pop(i).clear_cache()
+                if mt.primary_file_index not in mt.targets and mt.targets:
+                    mt.primary_file_index = next(iter(mt.targets))
+                if mt.targets and mt.all_targets_complete():
+                    mt.seeding = True
+                    mt.seed_shrink_at = time.monotonic() + 60.0
+            else:
+                mt.seeding = False
+                mt.seed_shrink_at = 0.0
+        self.ledger.set_selected_files(mt.hash, sel, selected_sizes=sel_sizes)
+        self._reconcile_download_limits()
+        if prio > 0:
+            try:
+                self.ledger.transition(mt.hash, ('LT_SEEDING', 'LT_ACTIVE'), 'LT_ACTIVE')
+                if was_seeding:
+                    self._maybe_reannounce(mt, mt.handle)
+            except Exception:
+                pass
+        self._request_resume_save(mt)
+        return {'ok': True}
+
+    def transfer_stats(self):
+        dl_tot = ul_tot = dl_spd = ul_spd = 0
+        for mt in self._iter_mts():
+            if mt.removed or mt.handle is None:
+                continue
+            try:
+                st = mt.handle.status()
+                dl_tot += int(st.all_time_download)
+                ul_tot += int(st.all_time_upload)
+                dl_spd += int(st.download_payload_rate)
+                ul_spd += int(st.upload_payload_rate)
+            except Exception:
+                continue
+        return {
+            'ok': True,
+            'server_state': {
+                'alltime_dl': dl_tot,
+                'alltime_ul': ul_tot,
+                'dl_info_speed': dl_spd,
+                'up_info_speed': ul_spd,
+            },
+        }
+
+    def add_manual(self, *, raw_torrent=None, magnet='', save_path=None, paused=False, key=(), meta=None):
+        """Add a .torrent or magnet link permanently to the engine."""
+        sp = Path(save_path) if save_path else self.ledger.downloads_root
+        sp = self.ledger.validate_save_path(sp)
+        if raw_torrent:
+            meta_info = torrent_id.inspect(raw_torrent)
+            if meta_info['pure_v2']:
+                raise ValueError('Pure BitTorrent v2 torrents without v1 piece hashes are not supported')
+            self._check_trackers(torrent_id.trackers(raw_torrent))
+            ids = meta_info['ids']
+            h = ids[0]
+            with self.lock:
+                if h in self.torrents:
+                    return {'ok': True, 'hash': h, 'duplicate': True}
+            ti = lt.torrent_info(raw_torrent)
+            _validate_torrent_info(ti, sp, private_only=self.config.private_only)
+            ti_trackers = [t.url for t in ti.trackers() if getattr(t, 'url', '')]
+            if ti_trackers:
+                self._check_trackers(ti_trackers)
+            sp.mkdir(parents=True, exist_ok=True)
+            fs = ti.files()
+            params = lt.add_torrent_params()
+            params.ti = ti
+            params.save_path = str(sp)
+            params.storage_mode = lt.storage_mode_t.storage_mode_sparse
+            flags = (params.flags | lt.torrent_flags.sequential_download) & ~lt.torrent_flags.auto_managed
+            if ti.priv():
+                flags |= _discovery_mask()
+            flags = (flags | lt.torrent_flags.paused) if paused else (flags & ~lt.torrent_flags.paused)
+            params.flags = flags
+            handle = self.session.add_torrent(params)
+            video_count = sum(1 for i in range(fs.num_files()) if torrent_id.is_video_name(fs.file_path(i)))
+            self.ledger.register_permanent(
+                h,
+                ids,
+                raw_torrent,
+                save_path=str(sp),
+                state='LT_ACTIVE',
+                intent='manual',
+                file_index=0,
+                selected_files=list(range(fs.num_files())),
+                file_size=int(ti.total_size()),
+                is_pack=video_count > 1,
+                key=key,
+                meta=meta,
+            )
+            mt = ManagedTorrent(h, ids, handle, ti, sp, 0, intent='manual', key=key, meta=meta)
+        elif magnet:
+            ids = torrent_id.magnet_ids(magnet)
+            self._check_trackers(parse_qs(urlsplit(magnet).query).get('tr', ()))
+            h = ids[0]
+            with self.lock:
+                if h in self.torrents:
+                    return {'ok': True, 'hash': h, 'duplicate': True}
+            params = lt.parse_magnet_uri(magnet)
+            native_trackers = list(getattr(params, 'trackers', ()))
+            if native_trackers:
+                self._check_trackers(native_trackers)
+            sp.mkdir(parents=True, exist_ok=True)
+            params.flags |= _discovery_mask()
+            params.save_path = str(sp)
+            params.storage_mode = lt.storage_mode_t.storage_mode_sparse
+            flags = (params.flags | lt.torrent_flags.sequential_download) & ~lt.torrent_flags.auto_managed
+            flags = (flags | lt.torrent_flags.paused) if paused else (flags & ~lt.torrent_flags.paused)
+            params.flags = flags
+            handle = self.session.add_torrent(params)
+            self.ledger.register_permanent(
+                h,
+                ids,
+                b'',
+                save_path=str(sp),
+                state='LT_ACTIVE',
+                intent='manual',
+                file_index=0,
+                selected_files=[0],
+                file_size=0,
+                is_pack=False,
+                key=key,
+                meta=meta,
+            )
+            mt = ManagedTorrent(
+                h,
+                ids,
+                handle,
+                None,
+                sp,
+                0,
+                intent='manual',
+                key=key,
+                meta=meta,
+                name=params.name or h[:12],
+            )
+            mt.tracker_urls = native_trackers
+        else:
+            raise ValueError('Either raw_torrent or magnet is required')
+        mt.paused = bool(paused)
+        lt_hash = str(handle.info_hash()).lower()
+        with self.lock:
+            self.torrents[h] = mt
+            self.handle_map[lt_hash] = mt
+            for item_id in ids:
+                self.handle_map[item_id] = mt
+        self._reconcile_download_limits()
+        self._request_resume_save(mt)
+        return {'ok': True, 'hash': h, 'duplicate': False}
+
+    def import_torrent(
+        self,
+        raw_torrent,
+        fastresume_bytes,
+        *,
+        save_path,
+        state='LT_SEEDING',
+        paused=True,
+        key=(),
+        meta=None,
+    ):
+        """Import an existing libtorrent .torrent + .fastresume pair with zero recheck or re-download."""
+        meta_info = torrent_id.inspect(raw_torrent)
+        if meta_info['pure_v2']:
+            raise ValueError('Pure BitTorrent v2 torrents without v1 piece hashes are not supported')
+        self._check_trackers(torrent_id.trackers(raw_torrent))
+        ids = meta_info['ids']
+        h = ids[0]
+        sp = self.ledger.validate_save_path(save_path)
+        if not isinstance(fastresume_bytes, (bytes, bytearray)) or len(fastresume_bytes) > 4 * 1024 * 1024:
+            raise ValueError('Fastresume payload is invalid or exceeds 4 MiB limit')
+        with self.lock:
+            existing = self.torrents.get(h)
+        if existing:
+            row = self._torrent_row(existing)
+            return {'ok': True, 'hash': h, 'already_loaded': True, 'progress': row['progress'], 'state': row['state']}
+        ti = lt.torrent_info(raw_torrent)
+        _validate_torrent_info(ti, sp, private_only=self.config.private_only)
+        ti_trackers = [t.url for t in ti.trackers() if getattr(t, 'url', '')]
+        if ti_trackers:
+            self._check_trackers(ti_trackers)
+        if hasattr(lt, 'bdecode'):
+            try:
+                fr_dict = lt.bdecode(bytes(fastresume_bytes))
+            except Exception as exc:
+                raise ValueError('Malformed fastresume payload') from exc
+            if isinstance(fr_dict, dict) and fr_dict.get(b'mapped_files'):
+                raise ValueError('Fastresume mapped_files are not allowed')
+        params = lt.read_resume_data(fastresume_bytes)
+        if getattr(params, 'renamed_files', None):
+            raise ValueError('Fastresume renamed_files are not allowed')
+        if hasattr(params, 'renamed_files'):
+            try:
+                params.renamed_files = {}
+            except Exception:
+                pass
+        resume_trackers = list(getattr(params, 'trackers', ()))
+        if resume_trackers:
+            self._check_trackers(resume_trackers)
+        params.ti = ti
+        params.save_path = str(sp)
+        flags = (params.flags | lt.torrent_flags.sequential_download) & ~lt.torrent_flags.auto_managed
+        if ti.priv():
+            flags |= _discovery_mask()
+        flags = (flags | lt.torrent_flags.paused) if paused else (flags & ~lt.torrent_flags.paused)
+        params.flags = flags
+        params.download_limit = -1
+        params.max_connections = MAX_CONNS_SEED if state == 'LT_SEEDING' else self._download_connections
+        handle = self.session.add_torrent(params)
+        chk_state = lt.torrent_status.states.checking_resume_data
+        st = handle.status(lt.torrent_handle.query_pieces)
+        chk_deadline = time.monotonic() + 3.0
+        while st.state == chk_state and time.monotonic() < chk_deadline:
+            time.sleep(0.015)
+            st = handle.status(lt.torrent_handle.query_pieces)
+        live_ti = handle.torrent_file() or ti
+        fs = live_ti.files()
+        fprios = list(handle.get_file_priorities())
+        sel = [i for i, p in enumerate(fprios) if p > 0] if len(fprios) == fs.num_files() else list(range(fs.num_files()))
+        if not sel and fs.num_files() > 0:
+            sel = [0]
+        sel_sizes = {i: int(fs.file_size(i)) for i in sel}
+        video_count = sum(1 for i in range(fs.num_files()) if torrent_id.is_video_name(fs.file_path(i)))
+        is_seeding = (state == 'LT_SEEDING') or bool(st.is_seeding or st.is_finished)
+        self.ledger.write_resume_atomic(h, fastresume_bytes)
+        self.ledger.register_permanent(
+            h,
+            ids,
+            raw_torrent,
+            save_path=str(sp),
+            state='LT_SEEDING' if is_seeding else 'LT_ACTIVE',
+            intent='play',
+            file_index=sel[0] if sel else 0,
+            selected_files=sel,
+            selected_sizes=sel_sizes,
+            file_size=sum(sel_sizes.values()),
+            is_pack=video_count > 1,
+            key=key,
+            meta=meta,
+        )
+        mt = ManagedTorrent(
+            h,
+            ids,
+            handle,
+            live_ti,
+            sp,
+            sel[0] if sel else 0,
+            intent='play',
+            key=key,
+            meta=meta,
+            adopted=True,
+            seeding=is_seeding,
+        )
+        mt.paused = bool(paused)
+        try:
+            live_trackers = [str(tr['url']) for tr in handle.trackers() if isinstance(tr, dict) and tr.get('url')]
+            if live_trackers:
+                mt.tracker_urls = live_trackers
+        except Exception:
+            pass
+        jitter_frac = (int(h[:8], 16) % 1000) / 1000.0 if len(h) >= 8 else 0.0
+        now_imp = time.monotonic()
+        mt.last_resume_save = now_imp - jitter_frac * (
+            IDLE_SEED_RESUME_INTERVAL if is_seeding else RESUME_SAVE_INTERVAL
+        )
+        mt.last_status_poll = now_imp - jitter_frac * SEED_STATUS_INTERVAL
+        with mt.cond:
+            mt.seed_from_have_bits_locked(list(st.pieces))
+        lt_hash = str(handle.info_hash()).lower()
+        with self.lock:
+            self.torrents[h] = mt
+            self.handle_map[lt_hash] = mt
+            for item_id in ids:
+                self.handle_map[item_id] = mt
+        self._reconcile_download_limits()
+        row = self._torrent_row(mt)
+        return {
+            'ok': True,
+            'hash': h,
+            'progress': row['progress'],
+            'state': row['state'],
+            'seeding_time': row['seeding_time'],
+            'selected_files': sel,
+        }
+
+    def health(self):
+        with self.lock:
+            hashes = list(self.torrents.keys())
+            active_play = [
+                h
+                for h, mt in self.torrents.items()
+                if mt.intent in ('play', 'manual') and not mt.seeding and not mt.removed
+            ]
+            seeding = [h for h, mt in self.torrents.items() if mt.seeding and not mt.removed]
+        bound_port = self.port
+        if self.session is not None:
+            try:
+                lp = int(self.session.listen_port())
+                if lp > 0:
+                    bound_port = lp
+            except Exception:
+                pass
+        return {
+            'ok': True,
+            'active': bool(hashes),
+            'count': len(hashes),
+            'hashes': hashes,
+            'active_play': active_play,
+            'seeding_count': len(seeding),
+            'port': bound_port,
+            'wireless': self._wireless,
+            'dht_enabled': self.config.enable_dht,
+            'boot_id': self.boot_id,
+            'kill_switch': self.ledger.kill_switch(),
+            'libtorrent': lt.__version__,
+        }
+
+    def _join_bg_threads(self):
+        with self._bg_lock:
+            bg = list(self._bg_threads)
+        for t in bg:
+            if t.is_alive() and t is not threading.current_thread():
+                t.join(timeout=2.0)
+
+    def shutdown(self):
+        """Gracefully shut down: abandon prebuffers, pause session, and save all fastresumes in parallel."""
+        self.wake_all()
+        items = self._iter_mts()
+        for mt in items:
+            if mt.intent == 'prebuffer' and not mt.removed:
+                self._queue_abandon(mt)
+        self.lifecycle_q.put(None)
+        self._lifecycle_thread.join(timeout=4.0)
+
+        self.shutdown_ev.set()
+        self._pump_thread.join(timeout=2.0)
+        self._verify_thread.join(timeout=2.0)
+        self._supervise_thread.join(timeout=2.0)
+        self._ram_workers.shutdown(wait=True)
+        self._resume_writer.shutdown(wait=True)
+        self._join_bg_threads()
+        for mt in items:
+            with mt.cond:
+                if mt.guard_timer:
+                    mt.guard_timer.cancel()
+                for target in mt.targets.values():
+                    target.clear_cache()
+        while True:
+            try:
+                self.verify_q.get_nowait()
+            except queue.Empty:
+                break
+
+        sess = self.session
+        if sess is not None:
+            pending_saves = set()
+            try:
+                sess.pause()
+            except Exception:
+                pass
+            for mt in items:
+                if mt.removed or mt.handle is None or mt.intent == 'prebuffer':
+                    continue
+                try:
+                    mt.handle.save_resume_data(
+                        lt.save_resume_flags_t.flush_disk_cache | lt.save_resume_flags_t.save_info_dict
+                    )
+                    pending_saves.add(mt.hash)
+                except Exception:
+                    pass
+            deadline = time.monotonic() + min(8.0, self.stop_announce_timeout)
+            while pending_saves and time.monotonic() < deadline:
+                try:
+                    alerts = sess.pop_alerts()
+                except Exception:
+                    break
+                if not alerts:
+                    time.sleep(0.02)
+                    continue
+                for a in alerts:
+                    if isinstance(a, lt.save_resume_data_alert):
+                        mt = self._find_by_alert(a)
+                        if mt:
+                            try:
+                                self.ledger.write_resume_atomic(mt.hash, self._resume_bytes(mt, a.params))
+                            except Exception:
+                                pass
+                            pending_saves.discard(mt.hash)
+                    elif isinstance(a, lt.save_resume_data_failed_alert):
+                        mt = self._find_by_alert(a)
+                        if mt:
+                            pending_saves.discard(mt.hash)
+            if pending_saves:
+                log.warning('Shutdown timed out waiting for %d fastresume saves', len(pending_saves))
+
+        items.clear()
+        del items
+        with self.lock:
+            for mt in self.torrents.values():
+                mt.handle = None
+            self.torrents.clear()
+            self.handle_map.clear()
+        self.session = None
+        if sess is not None:
+            del sess
+
+
+__all__ = [
+    'BACKGROUND_DL_LIMIT',
+    'DEADLINE_STEP_MS',
+    'DEADLINE_WINDOW',
+    'DEFAULT_PORT',
+    'FileTarget',
+    'IDLE_SEED_RESUME_INTERVAL',
+    'IDLE_UPLOAD_RATE_LIMIT',
+    'LANDING_STEP_MS',
+    'LtEngine',
+    'MAX_CONNS_BACKGROUND',
+    'MAX_CONNS_DOWNLOAD',
+    'MAX_CONNS_SEED',
+    'MAX_CONNS_WIFI',
+    'ManagedTorrent',
+    'OPENING_WATCHDOG_SECONDS',
+    'PLAY_BUFFER_DL_LIMIT',
+    'PLAY_DL_LIMIT',
+    'PLAY_UPLOAD_RATE_LIMIT',
+    'PREBUFFER_STALE_SECONDS',
+    'RESUME_SAVE_INTERVAL',
+    'SEEK_DEADLINE_STEP_MS',
+    'SHARED_CACHE_MAX',
+    'STOP_ANNOUNCE_TIMEOUT',
+    'TAIL_WARM_DEADLINE_MS',
+    'VERIFY_RETRY_DELAYS',
+    'build_settings',
+    'compute_window_locked',
+]
