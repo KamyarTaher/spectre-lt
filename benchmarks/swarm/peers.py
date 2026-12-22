@@ -6,11 +6,17 @@ import random
 import sys
 import threading
 import time
+from typing import TYPE_CHECKING
 
 import libtorrent as lt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bench_seek
+
+if __package__ or TYPE_CHECKING:
+    from . import real
+else:
+    import real
 
 MIB = 1 << 20
 
@@ -35,45 +41,75 @@ def make(root, profile):
         meta = probe(src)
         meta.update(profile=profile)
         (root / 'frames.json').write_text(json.dumps(meta))
-    for size in (1, 4, 16):
-        data, _ = bench_seek.make_torrent(src, 'http://10.99.0.1:7000/announce', size * MIB)
+    sizes = (0.25,) if profile == 'real' else (1, 4, 16)
+    for size in sizes:
+        data, _ = bench_seek.make_torrent(src, 'http://10.99.0.1:7000/announce', int(size * MIB))
         (root / f'{size}.torrent').write_bytes(data)
 
 
-def serve(root, seeds):
-    peers = [(line.split()[1], 6881) for line in Path(seeds).read_text().splitlines()]
-    directory = bench_seek.LocalTracker('10.99.0.1', peers, port=7000)
+def serve(root, seeds, profile):
+    links = {s.split()[0]: s.split()[1] for s in Path(seeds).read_text().splitlines()}
+    peers = [(ip, 6881) for ip in links.values()]
+    partial = len(real.PARTIAL) if profile == 'real' else 0
+    directory = bench_seek.LocalTracker('10.99.0.1', peers, port=7000, partial=partial)
     directory.start()
     # Share the hub's PID so the runner can sample its per-link counters
     # without adding traffic, timers or a profiling proxy to the player.
     hub = root / 'hub.json'
     hub.write_text(json.dumps(dict(pid=os.getpid(), links={
-        'p' + line.split()[0]: line.split()[1] for line in Path(seeds).read_text().splitlines()
+        'p' + name: ip for name, ip in links.items()
     })))
     (root / 'hub.ready').touch()
     threading.Event().wait()
 
 
-def seed(root, size, ip, transport):
+def open_peer(address, transport, raw, path, partial=None):
     # Shape the link in the kernel. Leave libtorrent's send buffers alone.
-    session = lt.session({
-        'listen_interfaces': f'{ip}:6881',
+    settings = {
+        'listen_interfaces': address,
         # Read from the shared fixture without mapping a whole file per process.
         'mmap_file_size_cutoff': 4 * 1024 * 1024,  # 16 KiB blocks, 64 GiB
         'aio_threads': 1, 'hashing_threads': 1,
         'enable_dht': False, 'enable_lsd': False, 'enable_natpmp': False, 'enable_upnp': False,
         'enable_incoming_utp': transport == 'both', 'enable_outgoing_utp': transport == 'both',
-    })
-    # Seeds need no peer list and should never connect to each other.
-    info = lt.bdecode((root.parent / f'{size}.torrent').read_bytes())[b'info']
+    }
+    if partial in real.CHOKE:
+        settings.update(ignore_limits_on_local_network=False, unchoke_interval=1)
+    if partial in real.JOIN:
+        settings.update(ignore_limits_on_local_network=False, tick_interval=50, rate_limit_ip_overhead=False,
+                        download_rate_limit=1)
+    session = lt.session(settings)
+    # Never announce the shared fixture or download into it.
+    info = lt.bdecode(raw)[b'info']
     p = lt.add_torrent_params()
     p.ti = lt.torrent_info({b'info': info})
-    p.save_path = str(source(root.parent).parent)
-    p.flags = (p.flags | lt.torrent_flags.seed_mode) & ~(lt.torrent_flags.auto_managed | lt.torrent_flags.paused)
+    p.save_path = str(path.parent)
+    p.flags &= ~(lt.torrent_flags.auto_managed | lt.torrent_flags.paused)
+    if partial:
+        p.flags |= lt.torrent_flags.upload_mode | lt.torrent_flags.no_verify_files
+        p.have_pieces = real.availability(partial, p.ti.num_pieces())
+    else:
+        p.flags |= lt.torrent_flags.seed_mode
     handle = session.add_torrent(p)
-    while not handle.status().is_seeding or session.listen_port() != 6881:
-        time.sleep(0.05)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        status = handle.status()
+        ready = list(status.pieces) == p.have_pieces if partial else status.is_seeding
+        if ready:
+            return session, handle
+        time.sleep(.05)
+    raise RuntimeError(f'Wrong availability at {address}')
+
+
+def seed(root, size, ip, transport, profile, name):
+    partial = name if profile == 'real' and name not in real.FULL else None
+    raw = (root.parent / f'{size}.torrent').read_bytes()
+    session, handle = open_peer(f'{ip}:6881', transport, raw, source(root.parent), partial)
+    while session.listen_port() != 6881:
+        time.sleep(.05)
     (root / f'{ip}.ready').touch()
+    if partial:
+        real.change_peers(root, name, session, handle, lt)
     threading.Event().wait()
 
 

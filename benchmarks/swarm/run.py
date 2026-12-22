@@ -9,12 +9,13 @@ import statistics
 import subprocess
 import sys
 import tempfile
+from typing import TYPE_CHECKING
 
 
-if __package__:
-    from . import pressure
+if __package__ or TYPE_CHECKING:
+    from . import pressure, real
 else:
-    import pressure
+    import pressure, real
 
 
 def seed_rx(root, size):
@@ -37,7 +38,9 @@ def run(root, size, index, rounds, binary, *engines):
     group = pressure.slice_dir()
     frames = root / 'frames.json'
     engines = list(engines)
-    seeks = len(json.loads(frames.read_text())['targets']) if frames.exists() else 5
+    metadata = json.loads(frames.read_text()) if frames.exists() else {}
+    mixed = metadata.get('profile') == 'real'
+    seeks = len(metadata['targets']) if frames.exists() else 5
     version = None
     if binary:
         engines.insert(1, 'TorrServer')
@@ -59,6 +62,8 @@ def run(root, size, index, rounds, binary, *engines):
             first = 0
             while first < seeks:
                 print(f'{size} MiB round {n+1}: {engine} (seek {first+1})', flush=True)
+                if mixed:
+                    real.prepare(root / size)
                 rx = seed_rx(root, size)
                 before = pressure.snapshot(group)
                 samples = viewing(root, size, engine, binary, first)
@@ -70,6 +75,8 @@ def run(root, size, index, rounds, binary, *engines):
                 deltas = {ip: count - rx[ip] for ip, count in seed_rx(root, size).items()}
                 trials.append(dict(engine=engine, round=n+1, samples=samples, host=host,
                                    hub_rx_bytes_by_seed=deltas))
+                if mixed:
+                    trials[-1]['peer_changes'] = real.observed(root / size)
                 print(size, engine, [s['seconds'] for s in samples], flush=True)
                 (root / f'{size}.json').write_text(json.dumps(dict(torrserver=version, trials=trials)))
                 first += len(samples) - 1
@@ -111,7 +118,7 @@ def report(root, out):
     results['infohashes'] = {}
     if (root / 'frames.json').exists():
         results.update(json.loads((root / 'frames.json').read_text()))
-    for size in (1, 4, 16):
+    for size in (0.25, 1, 4, 16):
         if not (root / f'{size}.json').exists():
             continue  # SIZES left it out
         data = json.loads((root / f'{size}.json').read_text())

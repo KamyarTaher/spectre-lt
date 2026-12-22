@@ -31,6 +31,8 @@ jobs:
       matrix:
         profile: [thin, busy, home]
         pieces: [1, 4, 16]
+        include:
+          - {profile: real, pieces: 0.25}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -208,8 +208,8 @@ if __name__ == '__main__':
     import pressure
 
     pressure.slice_dir()
-    root, size, engine, binary, first = sys.argv[1:]
-    root = Path(root)
+    directory, size, engine, binary, first = sys.argv[1:]
+    root = Path(directory)
     raw = (root / f'{size}.torrent').read_bytes()
     with ExitStack() as stack:
         if engine == 'sequential':
@@ -229,7 +229,12 @@ if __name__ == '__main__':
 
             targets = json.loads((root / f'order-{size}.json').read_text())
             counter = Path('/sys/class/net/v0/statistics/rx_bytes')
-            hashes = json.loads((root / 'frames.json').read_text())['reference_thumbnails']
+            meta = json.loads((root / 'frames.json').read_text())
+            hashes = meta['reference_thumbnails']
+            if meta['profile'] == 'real':
+                import real
+
+                real.begin(root / size)
             decode = partial(ffmpeg_decode_frame, references=hashes)
             samples = frames.measure(add, targets[int(first):], decode, counter)
         else:

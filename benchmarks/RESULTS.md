@@ -89,12 +89,19 @@ curl -fL https://github.com/YouROK/TorrServer/releases/download/MatriX.152/TorrS
 echo '0bb8209079ce8a4babe0ff07f3b92cea01bfe93c8741ecdc1b62d6e250e457bb  ../TorrServer' | sha256sum -c -
 chmod +x ../TorrServer
 TORRSERVER=../TorrServer ENGINES='verified unverified' SIZES='4' ROUNDS=5 OUT=thin.json bash benchmarks/swarm/run.sh thin
+TORRSERVER=../TorrServer ENGINES='verified unverified' ROUNDS=5 OUT=real.json bash benchmarks/swarm/run.sh real
 python3 benchmarks/swarm/run.py benchmarks/frames/thin-4.json   # prints the table of a saved run
 ```
 
+### The real profile
+
+The optional `real` profile simulates a changing swarm on the home line (40 Mbit/s, 100 ms of buffer, 256 KiB pieces). It uses the same fourteen links. Three peers have the whole film. The other eleven each advertise a repeatable selection of runs of one to eight pieces. They upload only, so their maps stay the same across viewings.
+
+The tracker lists all fourteen endpoints. Two peers hold off on the BitTorrent handshake until 1.1 and 2.3 seconds. Two disconnect after 1.6 and 3.2 seconds and stay offline until the next viewing. Three close their upload slots for two seconds out of every six. Times start just before add. The raw `peer_changes` rows record elapsed seconds, peer name and observed state, sampled every 50 ms. Libtorrent applies slot changes on its own clock and an engine may close a connection before the scheduled change. This profile uses synthetic media and isolated networks throughout.
+
 ## Limits
 
-- The swarms are simulated and every peer has the whole film. Real swarms have partial, choking and vanishing peers.
+- The tables above use simulated swarms in which every peer has the whole film. They predate the real profile.
 - FFmpeg is started afresh for every position. A player that stays open behaves differently, and so does a TV that wants several seconds of film before it starts.
 - Stalls during playback are not measured.
 - The samples are small. Differences below about 0.1 s changed sides from one series to the next.

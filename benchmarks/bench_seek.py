@@ -244,16 +244,17 @@ def make_torrent(media_path: Path, tracker_url: str, piece_size: int) -> tuple[b
 class LocalTracker:
     """Serve a fixed peer list on loopback or inside an isolated network namespace."""
 
-    def __init__(self, bind_ip: str, peers: list[tuple[str, int]], *, port: int = 0):
+    def __init__(self, bind_ip: str, peers: list[tuple[str, int]], *, port: int = 0, partial=0):
         self.bind_ip = bind_ip
         self.port = port or _pick_port(bind_ip)
         self.peers = list(peers)
+        self.partial = partial
         self.url = f'http://{bind_ip}:{self.port}/announce'
         self._srv = None
         self._thread = None
 
     def start(self):
-        peers_ref = self.peers
+        peers_ref, partial = self.peers, self.partial
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, fmt, *args):
@@ -267,8 +268,8 @@ class LocalTracker:
                 body = lt.bencode({
                     b'interval': 30,
                     b'min interval': 5,
-                    b'complete': len(peers_ref),
-                    b'incomplete': 1,
+                    b'complete': len(peers_ref) - partial,
+                    b'incomplete': 1 + partial,
                     b'peers': compact,
                 })
                 self.send_response(200)

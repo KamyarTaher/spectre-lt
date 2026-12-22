@@ -15,15 +15,19 @@ profile=${1:-bytes}
 seeds=$here/seeds.txt line=300mbit buffer=4000
 case $profile in
     bytes) out=${OUT:-swarm.json} ;;
-    thin|busy|home)
+    thin|busy|home|real)
         command -v ffmpeg >/dev/null
         command -v ffprobe >/dev/null
         out=${OUT:-frames-$profile.json}
+        if [[ $profile == real ]]; then
+            [[ ${SIZES:-0.25} == 0.25 ]] || { echo 'real uses 0.25 MiB pieces' >&2; exit 2; }
+            SIZES=0.25
+        fi
         if [[ $profile == thin ]]; then seeds=$here/thin.txt; fi
         # The fourteen seeds behind a home line they can fill, with 100 ms of buffer in the router.
-        if [[ $profile == home ]]; then line=40mbit; buffer=340; fi
+        if [[ $profile == home || $profile == real ]]; then line=40mbit; buffer=340; fi
         ;;
-    *) echo 'Usage: run.sh [bytes|busy|thin|home]' >&2; exit 2 ;;
+    *) echo 'Usage: run.sh [bytes|busy|thin|home|real]' >&2; exit 2 ;;
 esac
 binary=${TORRSERVER:-}
 if [[ -n $binary ]]; then
@@ -32,7 +36,7 @@ if [[ -n $binary ]]; then
 fi
 [[ $EUID != 0 ]] || { echo "Run as a regular user with sudo access" >&2; exit 1; }
 if [[ $STREAM_ONLY == 1 && ( -z $binary || $profile == bytes ) ]]; then
-    echo 'STREAM_ONLY=1 requires thin, busy or home and TORRSERVER' >&2
+    echo 'STREAM_ONLY=1 requires thin, busy, home or real and TORRSERVER' >&2
     exit 2
 fi
 sudo -n true
@@ -97,14 +101,14 @@ setup() {
         delay 4ms 2ms distribution normal loss 0.03% rate "$line" limit "$buffer"
     sudo -n ip netns exec "${prefix}client" tc qdisc add dev v0 root netem \
         delay 3ms 1ms distribution normal rate 300mbit limit 4000
-    inside "$hub" "$here/peers.py" serve "$dir" "$seeds" </dev/null &
+    inside "$hub" "$here/peers.py" serve "$dir" "$seeds" "$profile" </dev/null &
     local expected=1
     while read -r name ip rtt rate transport; do
         ((++expected))
         node "$name" "$ip"
         sudo -n ip netns exec "$prefix$name" tc qdisc add dev v0 root netem \
             delay "$((rtt - 7))ms" rate "${rate}mbit" limit 20000
-        inside "$prefix$name" "$here/peers.py" seed "$dir" "$1" "$ip" "$transport" </dev/null &
+        inside "$prefix$name" "$here/peers.py" seed "$dir" "$1" "$ip" "$transport" "$profile" "$name" </dev/null &
     done < "$seeds"
     for ((i=0; i<200; i++)); do
         ready=("$dir"/*.ready)
