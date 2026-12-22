@@ -492,10 +492,13 @@ class StreamingPaths(unittest.TestCase):
         self.assertFalse(held(blocks(True, True), None, swarm))
         self.assertFalse(held((), None, swarm))
         self.assertFalse(held(blocks(slow), None, peers(250, 100, 0)))  # Nobody is much faster.
+        self.assertFalse(held(blocks(slow), None, swarm, lambda peer: peer != fast))  # It lacks that piece.
 
         self.eng._apply_window(self.mt)
         self.handle.get_peer_info = lambda: [
-            SimpleNamespace(ip=ip, total_download=int(rate * (clock[0] - 100))) for ip, rate in swarm.items()]
+            SimpleNamespace(ip=ip, total_download=int(rate * (clock[0] - 100)), flags=flags, pieces=pieces)
+            for ip, rate in swarm.items()]
+        flags, pieces = engine.SEED, []
         reader = object()
         self.mt.waits[reader] = 0, 1
         self.handle.calls.clear()
@@ -508,16 +511,34 @@ class StreamingPaths(unittest.TestCase):
             self.mt.waits[reader] = 0, step
             self.handle.get_download_queue = lambda: [
                 {'piece_index': 0, 'blocks': blocks(*[True] * step, *[slow] * 5)}]
-            return clock[0] > 100.18
+            return clock[0] > end
 
-        with patch.object(engine.time, 'monotonic', side_effect=lambda: clock[0]), \
-                patch.object(self.eng, 'shutdown_ev', SimpleNamespace(wait=tick)):
-            self.eng._late_loop()
+        def run(until):
+            nonlocal end
+            end = until
+            with patch.object(engine.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    patch.object(self.eng, 'shutdown_ev', SimpleNamespace(wait=tick)):
+                self.eng._late_loop()
+
+        end = 0
+        run(100.18)
         calls = self.handle.calls
         self.assertEqual(calls[:4], [('clear_piece_deadlines',), ('set_piece_deadline', 39, 60_000),
                                      ('piece_priority', 39, 0), ('clear_piece_deadlines',)])
         self.assertIn(('set_piece_deadline', 0, 0), calls[4:])
         self.assertEqual(calls.count(('clear_piece_deadlines',)), 2)  # Once, then the new requests get their chance.
+
+        # Asking again does not help: less and less often, about once a second in the end.
+        calls.clear()
+        run(clock[0] + 10)
+        self.assertIn(calls.count(('set_piece_deadline', 39, 60_000)), range(10, 17))
+        # The fast peer does not serve us, or does not have the piece: leave its other requests alone.
+        calls.clear()
+        flags = engine.SEED | engine.REMOTE_CHOKED
+        run(clock[0] + 2)
+        flags, pieces = 0, [False] * 40
+        run(clock[0] + 2)
+        self.assertEqual(calls, [])
 
     def test_only_a_jump_cancels_what_is_in_flight(self):
         listed = set()
