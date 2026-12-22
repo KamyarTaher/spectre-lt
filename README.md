@@ -239,20 +239,36 @@ Every request and response is a single newline-delimited JSON object over `AF_UN
 
 ## Reproducible P2P random-seek benchmark
 
-### First picture on a simulated network
+### With real peers
 
-Seconds until FFmpeg has decoded one picture, **median start / median far seek**, from 10 starts and 50 seeks per cell. The four seeds upload at 1 to 60 Mbit/s, the fourteen at 1 to 100 Mbit/s, all behind 14 to 90 ms of round trip.
+The Ubuntu desktop image from its public swarm, behind a line of about 40 Mbit/s. Fifty jumps per engine, seconds until the data is here:
+
+| Engine | First MiB, median / 90th percentile | 4 MiB, median / 90th percentile | Received twice |
+| --- | ---: | ---: | ---: |
+| spectre-lt 0.3.1, unverified | 0.74 / 1.02 | 2.33 / 3.23 | 10 % |
+| spectre-lt 0.3.1 (default) | 0.85 / 1.47 | 2.58 / 4.61 | 12 % |
+| TorrServer MatriX.152 (default) | 1.19 / 1.87 | 2.17 / 3.49 | not measured |
+| spectre-lt 0.2.0 | 1.39 / 1.92 | 2.12 / 2.91 | 4 % |
+| spectre-lt 0.3.0 | 1.58 / 2.19 | 2.71 / 4.10 | 25 % |
+
+### On simulated networks
+
+Seconds until FFmpeg has decoded one picture, **median start / median far seek**, from 10 starts and 50 seeks per cell.
 
 | Swarm, pieces | spectre-lt | spectre-lt unverified | TorrServer | TorrServer verified |
 | --- | ---: | ---: | ---: | ---: |
-| 4 seeds, 1 MiB | 0.66 / 0.84 | 0.52 / 0.56 | 0.57 / 0.66 | 0.59 / 0.87 |
-| 4 seeds, 4 MiB | 1.28 / 1.39 | 0.52 / 0.86 | 0.58 / 0.87 | 0.95 / 1.35 |
-| 4 seeds, 16 MiB | 2.92 / 2.62 | 0.52 / 1.79 | 0.57 / 1.81 | 2.53 / 2.63 |
-| 14 seeds, 1 MiB | 0.55 / 0.72 | 0.43 / 0.49 | 0.41 / 0.44 | 0.52 / 0.57 |
-| 14 seeds, 4 MiB | 0.69 / 0.83 | 0.38 / 0.60 | 0.44 / 0.60 | 0.71 / 0.69 |
-| 14 seeds, 16 MiB | 1.37 / 1.13 | 0.34 / 0.87 | 0.41 / 0.81 | 1.11 / 1.02 |
+| home line, changing peers, 256 KiB | 0.84 / 0.84 | 0.79 / 0.75 | 0.51 / 1.08 | 0.57 / 1.25 |
+| home line, 14 seeds, 1 MiB | 0.68 / 1.06 | 0.61 / 0.88 | 0.54 / 1.07 | 0.55 / 1.59 |
+| home line, 14 seeds, 4 MiB | 1.21 / 2.24 | 0.59 / 1.86 | 0.49 / 1.47 | 1.68 / 2.24 |
+| home line, 14 seeds, 16 MiB | 4.49 / 5.56 | 0.57 / 4.07 | 0.49 / 3.04 | 3.93 / 4.44 |
+| 4 seeds, 1 MiB | 0.83 / 1.00 | 0.59 / 0.41 | 0.54 / 0.69 | 0.57 / 0.96 |
+| 4 seeds, 4 MiB | 1.29 / 1.36 | 0.54 / 0.87 | 0.53 / 0.90 | 0.97 / 1.28 |
+| 4 seeds, 16 MiB | 2.84 / 2.59 | 0.48 / 1.76 | 0.53 / 1.78 | 2.52 / 2.58 |
+| 14 seeds, 1 MiB | 0.58 / 0.63 | 0.44 / 0.48 | 0.44 / 0.45 | 0.44 / 0.61 |
+| 14 seeds, 4 MiB | 0.67 / 0.91 | 0.40 / 0.57 | 0.44 / 0.60 | 0.71 / 0.69 |
+| 14 seeds, 16 MiB | 1.40 / 1.18 | 0.37 / 0.88 | 0.44 / 0.86 | 1.14 / 1.05 |
 
-`spectre-lt` checks every piece before it serves it, unless a reader asks for [unverified reads](#4-unverified-reads-opt-in-faster-seeks). TorrServer MatriX.152 serves data before the check by default, so compare the middle two columns with each other, and the outer two. Unverified, the two are about level. Verified, TorrServer starts faster in most cases. With one 8 MiB/s seed and one at 150 KiB/s, it also starts faster (0.4 against 0.8 s). See the [90th percentiles, raw data, limits and two withdrawn results](benchmarks/RESULTS.md).
+`spectre-lt` checks every piece before it serves it, unless a reader asks for [unverified reads](#4-unverified-reads-opt-in-faster-seeks). TorrServer MatriX.152 serves data before the check by default, so compare the middle two columns with each other, and the outer two. TorrServer is ahead on a home line at the start and with pieces of 4 MiB and more. See the [90th percentiles, raw data, limits and withdrawn results](benchmarks/RESULTS.md).
 
 ### Loopback benchmark
 
