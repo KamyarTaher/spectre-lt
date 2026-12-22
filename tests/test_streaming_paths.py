@@ -508,7 +508,7 @@ class StreamingPaths(unittest.TestCase):
             for ip, rate in swarm.items()]
         reader = object()
         self.mt.waits[reader] = 0, 1
-        calls, asks = self.handle.calls, []
+        calls, asks, call_peers = self.handle.calls, [], Mock()
 
         def tick(seconds):
             clock[0] += seconds
@@ -526,6 +526,7 @@ class StreamingPaths(unittest.TestCase):
             calls.clear()
             asks.clear()
             ask = self.eng._ask_again
+            self.eng._call_peers = call_peers
             with patch.object(engine.time, 'monotonic', side_effect=lambda: clock[0]), \
                     patch.object(self.eng, '_ask_again', side_effect=lambda *a: asks.append(clock[0]) or ask(*a)), \
                     patch.object(self.eng, 'shutdown_ev', SimpleNamespace(wait=tick)):
@@ -538,6 +539,7 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual(calls[2:], [('prioritize_pieces', self.mt.last_prios), ('set_piece_deadline', 0, 0)])
         self.assertEqual(self.mt.active_deadlines, {0, 1})
         self.assertFalse(self.mt.window_dirty)
+        call_peers.assert_not_called()  # The torrent did not just wake up.
         self.assertEqual(len(asks), 1)  # Then the new requests get their chance.
 
         # Asking again does not help: less and less often, once a second in the end.

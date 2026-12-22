@@ -1557,7 +1557,8 @@ class LtEngine:
                  sum(1 for q in peers if int(q.flags) & UTP_SOCKET),
                  sum(1 for q in peers if q.payload_down_speed > 64 * 1024))
 
-    def _apply_window_serialized(self, mt, force=False):
+    def _apply_window_serialized(self, mt, force=False, full=False):
+        """force empties the deadline list first, full only sends every priority again."""
         with mt.cond:
             if mt.stopping or mt.removed or mt.ti is None or mt.intent == 'manual':
                 return
@@ -1590,7 +1591,7 @@ class LtEngine:
             now = time.monotonic()
             due = {p: min(mt.deadline_due.get(p, float('inf')), now + ms / 1000)
                    for p, ms in deadlines.items()}
-            full = force or mt.last_prios is None or len(mt.last_prios) != len(prios)
+            full = full or force or mt.last_prios is None or len(mt.last_prios) != len(prios)
             changed = set()
             if not full and prios != mt.last_prios:
                 changed = {p for p, (a, b) in enumerate(zip(mt.last_prios, prios)) if a != b}
@@ -1728,9 +1729,8 @@ class LtEngine:
                     mt.active_deadlines = {spare}
                     mt.deadline_due = {spare: time.monotonic() + NEXT_DEADLINE_MS / 1000}
                     mt.armed_pieces = set()
-                    mt.last_prios = None
                     mt.window_dirty = False
-            self._apply_window_serialized(mt, force=not kept)
+            self._apply_window_serialized(mt, force=not kept, full=True)
         log.info('LT asked again %s', mt.hash[:8])
         return True
 
