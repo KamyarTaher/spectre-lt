@@ -6,6 +6,7 @@ Run inside the provided Ubuntu Dockerfile to execute against real libtorrent 2.0
 import base64
 import contextlib
 import hashlib
+import logging
 from pathlib import Path
 import random
 import tempfile
@@ -256,6 +257,20 @@ class UnverifiedReadTests(unittest.TestCase):
             self.assertTrue(all(proven for _, _, proven in slices))
             self.assertIsNone(mt.blocks)
             self.assertFalse(eng._blocks_until)
+
+    def test_slow_peer_does_not_hold_up_the_first_piece(self):
+        # At 8 KiB/s the first two blocks alone keep it busy for four seconds.
+        slow, fast = self.seed(self.good, BLOCK // 2), self.seed(self.good, self.PIECE)
+        with self.daemon() as (eng, client):
+            mt, pf = self.reader(eng, client)
+            mt.handle.connect_peer(('127.0.0.1', slow.listen_port()))
+            while not any(block['state'] == 1 for piece in mt.handle.get_download_queue() for block in piece['blocks']):
+                time.sleep(0.02)
+            mt.handle.connect_peer(('127.0.0.1', fast.listen_port()))
+            with self.assertLogs('spectre_lt.engine', 'INFO') as logs:
+                self.assertEqual(pf.read(0, self.PIECE), self.payload[:self.PIECE])
+                logging.getLogger('spectre_lt.engine').info('read')
+            self.assertTrue(any('asked again' in line for line in logs.output), logs.output)
 
     @writes_blocks
     def test_corrupt_block_may_be_read_once_and_the_file_ends_up_right(self):

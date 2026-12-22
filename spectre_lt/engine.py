@@ -72,6 +72,8 @@ SHORT_SLICE = 256 * 1024
 BLOCK = 16 * 1024               # what libtorrent asks a peer for, and writes, at once
 BLOCK_LINGER = 2.0              # block alerts stay on this long after the last unverified wait
 BLOCK_ALERT_QUEUE = 20_000      # libtorrent drops alerts, piece_finished included, beyond its default 2,000
+LATE_POLL_SECONDS = 0.1         # how often a wait is checked for blocks held up by slow peers
+LATE_SECONDS = 0.15             # that long in the hands of slow peers alone, and they are asked again
 VERIFY_RETRY_DELAYS = (0.0, 0.005, 0.010, 0.020, 0.040, 0.080, 0.150)
 MAX_CONNS_DOWNLOAD = 48
 MAX_CONNS_WIFI = 40
@@ -687,7 +689,7 @@ class ManagedTorrent:
         self.pending_disk = set()
         self.disk_failed = set()
         self.blocks = None  # piece -> indices of its written blocks, None while nobody follows them
-        self.block_waits = {}  # waiter -> (piece, block) an unverified reader is stopped at
+        self.waits = {}  # waiter -> (piece, block) a reader is stopped at, block None when it needs them all
         self.proof_only = set()  # failed a hash or left half done by an earlier run: never served unverified
         self.guard_timer = None
         self.last_prios = None
@@ -1062,6 +1064,21 @@ def compute_window_locked(mt, file_prios=()):
     return prios, deadlines
 
 
+def held_by_slow_peers(blocks, block, peers):
+    """True when only slow peers hold what a reader waits for: one block, or all that are missing."""
+    missing, held = 0, []
+    for i, b in enumerate(blocks):
+        if b['state'] < 2 and block in (None, i):
+            missing += 1
+            if b['state'] == 1:
+                held.append(tuple(b['peer']))
+    if not held or len(held) < missing:
+        return False  # Written, or free for the next peer that has room.
+    rates = {tuple(p.ip): p.payload_down_speed for p in peers}
+    best = max(rates.values(), default=0)
+    return all(rates.get(peer, 0) * 3 < best for peer in held)
+
+
 class LtEngine:
     """Standalone libtorrent 2.0 streaming and seeding engine."""
 
@@ -1144,10 +1161,12 @@ class LtEngine:
         self._pump_thread = threading.Thread(target=self._pump_loop, name='lt-pump', daemon=True)
         self._verify_thread = threading.Thread(target=self._verify_loop, name='lt-verify', daemon=True)
         self._supervise_thread = threading.Thread(target=self._supervise_loop, name='lt-supervise', daemon=True)
+        self._late_thread = threading.Thread(target=self._late_loop, name='lt-late', daemon=True)
         self._lifecycle_thread = threading.Thread(target=self._lifecycle_loop, name='lt-lifecycle', daemon=True)
         self._pump_thread.start()
         self._verify_thread.start()
         self._supervise_thread.start()
+        self._late_thread.start()
         self._lifecycle_thread.start()
 
         if load_persistent:
@@ -1570,6 +1589,52 @@ class LtEngine:
             mt.window_dirty = False
         if idle:
             self._call_peers(mt, handle)
+
+    def _late_loop(self):
+        """Take back the blocks a reader waits for once only slow peers hold them.
+
+        libtorrent spreads an urgent piece over all peers, and asks for a late block again only after
+        an average piece time, or never before a first piece is complete. Meanwhile the fast peers
+        have nothing left to fetch in that piece and go on to the next one.
+        """
+        since = {}
+        while not self.shutdown_ev.wait(LATE_POLL_SECONDS):
+            now = time.monotonic()
+            late = {}
+            for mt in self._iter_mts():
+                with mt.cond:
+                    waits, handle = set(mt.waits.values()), mt.handle
+                if not waits or handle is None:
+                    continue
+                try:
+                    partial = {p['piece_index']: p['blocks'] for p in handle.get_download_queue()}
+                    peers = handle.get_peer_info()
+                    for idx, block in waits:
+                        if held_by_slow_peers(partial.get(idx, ()), block, peers):
+                            late[mt.hash, idx, block] = since.get((mt.hash, idx, block), now)
+                    if any(now - late.get((mt.hash, *wait), now) >= LATE_SECONDS for wait in waits):
+                        self._ask_again(mt, handle, partial)
+                        late = {key: now + LATE_SECONDS for key in late}  # Leave the new requests some time.
+                except Exception as exc:
+                    log.debug('Late blocks not checked for %s: %s', mt.hash[:8], type(exc).__name__)
+            since = late
+
+    def _ask_again(self, mt, handle, partial):
+        """Cancel every request of a torrent, then ask again for what its window wants."""
+        with mt.window_lock:
+            with mt.cond:
+                spare = next((p for p in reversed(range(mt.num_pieces))
+                              if p not in partial and p not in mt.deadline_due and p not in mt.verified_all), None)
+            if spare is None:
+                return
+            # A deadline that enters an empty list cancels the requests of all other pieces, a moment
+            # later. The first round trip sees it posted, the second one sees it done.
+            handle.clear_piece_deadlines()
+            handle.set_piece_deadline(spare, 60_000)
+            handle.have_piece(spare)
+            handle.have_piece(spare)
+            self._apply_window_serialized(mt, force=True)
+        log.info('LT asked again %s', mt.hash[:8])
 
     def _request_resume_save(self, mt, *, flush=False):
         try:
@@ -2011,7 +2076,7 @@ class LtEngine:
             if mt.blocks is None:
                 return
             mt.blocks.setdefault(idx, set()).add(block)
-            if (idx, block) in mt.block_waits.values():
+            if (idx, block) in mt.waits.values():
                 mt.cond.notify_all()
 
     def _on_hash_failed(self, alert):
@@ -3399,9 +3464,9 @@ class LtEngine:
             if missing and early:
                 self._watch_blocks(mt, timeout)
             with mt.cond:
-                if missing and early:
+                if missing and not probe:
                     block = (pos - idx * mt.piece_length + target.file_offset) // min(BLOCK, mt.piece_length)
-                    mt.block_waits[waiter] = idx, block
+                    mt.waits[waiter] = idx, block if early and idx not in mt.proof_only else None
                 while True:
                     if target.stale_reader(rid, cursor_epoch) or (
                         is_tail and missing and key not in target.tail_wait_pieces
@@ -3446,7 +3511,7 @@ class LtEngine:
             with mt.cond:
                 if slot.pinned:
                     target.ram_verified.release(idx)
-                mt.block_waits.pop(waiter, None)
+                mt.waits.pop(waiter, None)
                 slots = target.wait_buffers.get(idx)
                 if slots is not None:
                     slots.pop(waiter, None)
@@ -4186,6 +4251,7 @@ class LtEngine:
         self._pump_thread.join(timeout=2.0)
         self._verify_thread.join(timeout=2.0)
         self._supervise_thread.join(timeout=2.0)
+        self._late_thread.join(timeout=2.0)
         self._ram_workers.shutdown(wait=True)
         self._resume_writer.shutdown(wait=True)
         self._join_bg_threads()

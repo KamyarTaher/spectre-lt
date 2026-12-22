@@ -375,7 +375,7 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual(wait(a + 5, read_size=10)['ram_bytes'], b'b' * 10)
         for pos in (a + 32768, a + 3 * 16384 - 1, a + 4 * 16384):
             self.assertFalse(wait(pos)['ready'])
-        self.assertFalse(self.mt.block_waits)
+        self.assertFalse(self.mt.waits)
         self.assertNotIn(2, self.t.verified)
 
         with self.t.file_path.open('rb') as f:
@@ -394,7 +394,7 @@ class StreamingPaths(unittest.TestCase):
         with ThreadPoolExecutor(1) as pool:
             read = pool.submit(pf.read, 3 * MIB + 7, 40000)
             limit = time.monotonic() + 2
-            while (3, 1) not in self.mt.block_waits.values() and time.monotonic() < limit:
+            while (3, 1) not in self.mt.waits.values() and time.monotonic() < limit:
                 time.sleep(0.001)
             self.assertFalse(read.done())
             self.write_blocks(3, [2, 1])
@@ -470,6 +470,48 @@ class StreamingPaths(unittest.TestCase):
         self.eng._blocks_until = float('inf')
         self.eng._watch_blocks(self.mt, 0)
         self.assertIsNone(self.mt.blocks)
+
+    def test_blocks_in_the_hands_of_slow_peers_are_asked_again(self):
+        fast, slow, other = ('10.0.0.1', 1), ('10.0.0.1', 2), ('10.0.0.3', 1)
+
+        def peers(**rates):
+            return [SimpleNamespace(ip=ip, payload_down_speed=rate) for ip, rate in zip((fast, slow, other), rates.values())]
+
+        def blocks(*owners):
+            # A peer that holds the block, None when it is free, True once it is written.
+            return [{'state': 3 if o is True else 1 if o else 0, 'peer': o if isinstance(o, tuple) else ('', 0)}
+                    for o in owners]
+
+        held = engine.held_by_slow_peers
+        swarm = peers(a=6000, b=100, c=300)
+        self.assertTrue(held(blocks(True, slow, True, other), None, swarm))
+        self.assertTrue(held(blocks(True, slow, fast, None), 1, swarm))  # An unverified reader needs that one.
+        self.assertFalse(held(blocks(True, slow, fast), None, swarm))    # The fast peer is still at work.
+        self.assertFalse(held(blocks(True, slow, None), None, swarm))    # It has something left to ask for.
+        self.assertFalse(held(blocks(slow, True), 1, swarm))
+        self.assertFalse(held(blocks(True, True), None, swarm))
+        self.assertFalse(held((), None, swarm))
+        self.assertFalse(held(blocks(slow), None, peers(a=250, b=100, c=0)))  # Nobody is much faster.
+
+        self.eng._apply_window(self.mt)
+        self.handle.get_download_queue = lambda: [{'piece_index': 0, 'blocks': blocks(True, slow)}]
+        self.handle.get_peer_info = lambda: swarm
+        self.mt.waits[object()] = 0, None
+        self.handle.calls.clear()
+        clock = [100.0]
+
+        def tick(seconds):
+            clock[0] += seconds
+            return clock[0] > 100.45
+
+        with patch.object(engine.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(self.eng, 'shutdown_ev', SimpleNamespace(wait=tick)):
+            self.eng._late_loop()
+        calls = self.handle.calls
+        self.assertEqual(calls[:2], [('clear_piece_deadlines',), ('set_piece_deadline', 39, 60_000)])
+        self.assertEqual(calls[2], ('clear_piece_deadlines',))
+        self.assertIn(('set_piece_deadline', 0, 0), calls[3:])
+        self.assertEqual(calls.count(('clear_piece_deadlines',)), 2)  # Once, then the new requests get their chance.
 
     def test_piece_left_early_stays_wanted_until_verified(self):
         self.install(16 * MIB)
