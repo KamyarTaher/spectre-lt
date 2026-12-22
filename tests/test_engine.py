@@ -248,7 +248,7 @@ class EngineUnitTests(unittest.TestCase):
         t = mt.primary
         t.readers.add('r1')
 
-        # Cold open: the first piece is urgent and all that the first image needs (6 MiB) is asked with it.
+        # A cold open can queue the full 6 MiB with the urgent first piece before we know the line speed.
         # The rest is filtered so libtorrent never floods its request queue with unrelated pieces.
         with mt.cond:
             prios, deadlines = compute_window_locked(mt)

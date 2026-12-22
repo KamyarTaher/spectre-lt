@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import queue
 import socket
+import struct
 import tempfile
 import threading
 import time
@@ -133,10 +134,47 @@ class StreamingPaths(unittest.TestCase):
         with self.mt.cond:
             return compute_window_locked(self.mt)
 
+    def test_blocked_reader_bounds_requests_by_speed_not_landing_reservation(self):
+        w = MIB // 4
+        self.install(w)
+        self.eng.seek_hint(HASH, 'r', 10 * w)
+        self.mt.rate_until = time.monotonic() + 4.0
+        for speed, count in ((MIB, 4), (4 * MIB, 4), (7.5 * MIB, 6), (40 * MIB, 24)):
+            with self.subTest(speed=speed):
+                self.mt.line_rate = speed
+                prios, deadlines = self.window()
+                self.assertEqual([i for i, p in enumerate(prios) if p], list(range(10, 10 + count)))
+                self.assertEqual(deadlines, {10: 0, 11: NEXT})
+                self.assertEqual(self.t.landing_windows['r'], tuple(range(10, 34)))
+
+    def test_pace_only_after_measuring_delivery_and_reopen_on_a_burst(self):
+        peer = SimpleNamespace(ip=('127.0.0.1', 1), total_download=0)
+        self.handle.get_peer_info = lambda: [peer]
+        stall = engine.Stall(10)
+        with patch.object(engine.time, 'monotonic', return_value=10.0) as clock:
+            self.eng._apply_window(self.mt)
+            self.assertEqual(sum(map(bool, self.mt.last_prios or ())), 6)
+            self.eng._check_late(self.mt, self.handle, {(0, None)}, stall, 10.0)
+            for n in range(1, 7):
+                peer.total_download += MIB // 4
+                clock.return_value = 10.0 + n * 0.05
+                self.eng._check_late(self.mt, self.handle, {(0, None)}, stall, clock.return_value)
+            self.assertEqual(sum(map(bool, self.mt.last_prios or ())), 2)
+            peer.total_download += 2 * MIB
+            clock.return_value = 10.35
+            self.eng._check_late(self.mt, self.handle, {(0, None)}, stall, 10.35)
+            self.assertEqual(sum(map(bool, self.mt.last_prios or ())), 6)
+            self.assertFalse(self.t.verified)
+            clock.return_value = 11.0
+            self.eng.seek_hint(HASH, 'r', 10 * MIB)
+            self.assertEqual(sum(map(bool, self.window()[0])), 6)
+            clock.return_value = 20
+            self.assertEqual(sum(map(bool, self.window()[0])), 6)
+
     def test_small_piece_landing_promotion_and_unselected_pack(self):
         w = MIB // 2
         self.install(w, [('first.mkv', w * 8), ('second.mkv', w * 40), ('last.mkv', w * 8)], 1)
-        # The first image takes 6 MiB, thirteen of these pieces. A short first slice brings the next piece along.
+        # Before measuring the line, allow 6 MiB, thirteen of these pieces. Promote a short first slice's successor.
         for left, expected in [(256 * 1024, [7] + [2] * 12), (256 * 1024 - 1, [7, 7] + [2] * 11)]:
             self.eng.seek_hint(HASH, 'r', 11 * w - left)
             p = 18
@@ -211,6 +249,40 @@ class StreamingPaths(unittest.TestCase):
         self.assertTrue(self.eng._verify_piece_disk(self.mt, self.t, 0))
         self.assertEqual(self.t.cues_offset, 65535)
         self.assertEqual(self.t.tail_pieces(), [15, 16])
+
+    def test_verified_bitrate_sets_one_second_floor_unless_player_supplies_it(self):
+        self.install(MIB // 4)
+        opening = seek_head(65535)
+
+        def info(duration, scale=b'', fmt='d'):
+            size = struct.calcsize(fmt)
+            fields = b'\x44\x89' + bytes([128 + size]) + struct.pack('>' + fmt, duration) + scale
+            return bytes.fromhex('1549a966') + bytes([128 + len(fields)]) + fields
+
+        def count():
+            return sum(map(bool, self.window()[0]))
+
+        header = opening + info(4000)
+        piece = header.ljust(self.mt.piece_length, b'\0')
+        self.mt.ti.hash_for_piece = lambda i: hashlib.sha1(piece).digest()
+        self.alert(0, piece[:-1] + b'?')
+        self.drain_ram()
+        self.mt.line_rate, self.mt.rate_until = 4 * MIB, time.monotonic() + 4.0
+        self.assertEqual(count(), 4)
+        self.t.learn_container(0, opening)
+        self.t.learn_container(len(opening), info(4000))
+        self.assertEqual(self.t.first_cuts_end(0), 6 * MIB - 1)
+        self.assertEqual(count(), 10)  # 10 MiB in 4 s
+        self.t.set_playback_hints(playback_bps=2 * MIB)
+        self.assertEqual(count(), 8)
+        self.t.set_playback_hints(playback_bps=0)
+        self.assertEqual(count(), 10)
+        scale = bytes.fromhex('2ad7b1 83 1e8480')  # 2 ms per tick, after Duration
+        self.assertEqual(_matroska.byte_rate(opening + info(2000, scale, 'f'), 40 * MIB), 10 * MIB)
+        for bad in (header[:-1], b'ftyp' + header, opening + info(0), opening + info(-1),
+                    opening + info(float('inf')), opening + info(float('nan')),
+                    opening + info(4000, bytes.fromhex('2ad7b1 81 00'))):
+            self.assertEqual(_matroska.byte_rate(bad, 40 * MIB), 0)
 
     def test_tail_waiters_are_request_scoped_and_guard_is_cancellable(self):
         w = 128 * 1024
@@ -1100,7 +1172,7 @@ class StreamingPaths(unittest.TestCase):
             self.mt.record_verified_locked(0, now)
             self.mt.record_verified_locked(1, now + 0.1)
 
-        # Blocked on a missing cursor piece -> all that the first image needs (6 MiB) is asked at once.
+        # An unmeasured line can request the whole 6 MiB reservation while blocked.
         self.eng.seek_hint(HASH, 'r', 10 * 2 * MIB)
         prios, deadlines = self.window()
         self.assertEqual(deadlines, {10: 0, 11: NEXT})

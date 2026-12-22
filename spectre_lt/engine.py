@@ -62,7 +62,10 @@ IDLE_SEED_RESUME_INTERVAL = 3600.0
 SEED_STATUS_INTERVAL = 15.0
 DEADLINE_WINDOW = 4
 DEADLINE_STEP_MS = 1000
-FIRST_CUTS_BYTES = 6 * 1024**2  # what a cold open or a seek reads before its first frame, at least
+FIRST_CUTS_BYTES = 6 * 1024**2  # reserve the landing across clusters, even on a slow line
+MIN_READ_AHEAD = 1024**2
+READ_AHEAD_SECONDS = 0.2
+FAST_RATE = 2 * MIN_READ_AHEAD / READ_AHEAD_SECONDS
 NEXT_DEADLINE_MS = 1500
 AIM_SECONDS = 2.5               # how long an aimed position stays wanted without a new sign
 ALONE_SECONDS = 2.0             # without a single peer before uTP is tried as well
@@ -384,6 +387,7 @@ class FileTarget:
         self.early_pieces = set()  # handed to an unverified reader and not verified yet
         self.landings = {}  # reader -> (piece, time, session bytes): a wait to report once it is over
         self.playback_bps = 0.0
+        self.container_bps = 0
         self.seek_cues = None  # optional sorted list of (time_seconds, byte_offset) tuples
         self.expand_after = 0.0
         self.created_at = time.monotonic()
@@ -421,12 +425,16 @@ class FileTarget:
 
     def learn_container(self, a, data):
         """Consume only bytes from a successfully hashed piece, in file coordinates."""
-        if self.cues_offset is None and a <= len(self._opening) < _matroska.OPENING_LIMIT:
+        if (self.cues_offset is None or not self.container_bps) and a <= len(self._opening) < _matroska.OPENING_LIMIT:
             if not a and bytes(data[:4]) != b'\x1aE\xdf\xa3'[:len(data)]:
                 return
             self._opening += bytes(data[len(self._opening) - a:_matroska.OPENING_LIMIT - a])
-            self.cues_offset = _matroska.cues_offset(self._opening, self.file_size)
-            if self.cues_offset is not None or len(self._opening) >= min(self.file_size, _matroska.OPENING_LIMIT):
+            if self.cues_offset is None:
+                self.cues_offset = _matroska.cues_offset(self._opening, self.file_size)
+            if not self.container_bps:
+                self.container_bps = _matroska.byte_rate(self._opening, self.file_size)
+            if ((self.cues_offset is not None and self.container_bps)
+                    or len(self._opening) >= min(self.file_size, _matroska.OPENING_LIMIT)):
                 self._opening = b''
         if self.cues_offset is not None and self.cues_end is None:
             pos = self.cues_offset + len(self._cues_header)
@@ -511,8 +519,11 @@ class FileTarget:
             self.seek_cues = normalized or None
 
     def first_cuts_end(self, byte_offset):
-        """The last byte a player needs before its first frame, at the bitrate of the media."""
-        size = min(16 * 1024**2, max(FIRST_CUTS_BYTES, int(8 * self.playback_bps)))
+        """Upper bound for the first few cuts, at the bitrate of the media."""
+        # An average from file size is a floor for the first second. Only an
+        # explicit playback hint should extend the whole eight-second reservation.
+        media = 8 * self.playback_bps if self.playback_bps else self.container_bps
+        size = int(min(16 * 1024**2, max(FIRST_CUTS_BYTES, media)))
         return min(self.file_size, byte_offset + size) - 1
 
     def landing_window(self, byte_offset):
@@ -690,6 +701,8 @@ class ManagedTorrent:
         self.read_piece_retries = {}
         self.active_deadlines = set()
         self.urgent = set()  # the pieces among them that a reader needs at once
+        self.line_rate = 0.0
+        self.rate_until = 0.0
         self.deadline_due = {}
         self.armed_pieces = set()
         self.pending_reads = set()
@@ -930,6 +943,8 @@ def compute_window_locked(mt, file_prios=()):
                 offer(p, 1)
                 return
 
+    now = time.monotonic()
+
     def focus(t, start, offset, *, blocked):
         p = start
         while p <= t.last_piece and t.available(p):
@@ -944,11 +959,17 @@ def compute_window_locked(mt, file_prios=()):
             if not t.available(hi):
                 offer(hi, 7, 0)
         if blocked:
-            # Everything the first frame needs travels at once: one small piece at a time leaves most
-            # peers idle. A large piece holds it alone and gets a single low-priority successor, so
-            # that a fast peer can rescue its straggling blocks in endgame.
-            needed = t.piece_at(t.first_cuts_end(t.span(p)[0] if offset is None else offset))
-            ahead = max(1, needed - hi)
+            # Reserve enough pieces to stay at the landing, but don't queue that entire
+            # reservation. A player can need only a MiB before it asks for the index or
+            # jumps again. Allow 200 ms of traffic on a faster line to keep peers busy.
+            pos = t.span(p)[0] if offset is None else offset
+            needed = t.piece_at(t.first_cuts_end(pos))
+            last = needed
+            if now < mt.rate_until and mt.line_rate < FAST_RATE:
+                budget = max(MIN_READ_AHEAD, int(t.playback_bps or t.container_bps),
+                             int(mt.line_rate * READ_AHEAD_SECONDS))
+                last = min(needed, t.piece_at(pos + budget - 1))
+            ahead = max(1, last - hi)
         else:
             needed, ahead = hi + 6, 6
         follow = [q for q in range(hi + 1, min(hi + ahead, t.last_piece) + 1) if not t.available(q)]
@@ -970,7 +991,6 @@ def compute_window_locked(mt, file_prios=()):
             else:
                 prios[t.first_piece:t.last_piece + 1] = [1] * (t.last_piece - t.first_piece + 1)
 
-    now = time.monotonic()
     for t in active or play:
         if not active and t.intent == 'play' and not t.available(t.first_piece):
             continue
@@ -1105,6 +1125,7 @@ class Stall:
     pieces: set = field(default_factory=set)  # asked again and still waited for
     tries: int = 0  # for these pieces
     asked_at: float = float('-inf')
+    flowing_since: float | None = None
 
     def rested(self, now):
         """Requests need some time to bear fruit, and more each time they did not free the piece."""
@@ -1672,7 +1693,25 @@ class LtEngine:
 
     def _check_late(self, mt, handle, waits, stall, now):
         peers = {tuple(peer.ip): peer for peer in handle.get_peer_info()}
+        if now - stall.seen >= 1:
+            stall.flowing_since = None
         rates = stall.pace(peers, now)
+        # Wait for a sustained sample before narrowing. A fast peer may take
+        # several round trips to start, and verification counts straggler time.
+        rate = sum(rates.values())
+        if rate < LATE_MIN_RATE:
+            stall.flowing_since = None
+        elif stall.flowing_since is None:
+            stall.flowing_since = now
+        if rate >= FAST_RATE or (stall.flowing_since is not None and now - stall.flowing_since >= 0.15):
+            with mt.cond:
+                narrow = 0 < mt.line_rate < FAST_RATE
+                expired = now >= mt.rate_until
+                if expired or rate >= mt.line_rate:
+                    mt.line_rate, mt.rate_until = rate, now + 4.0
+                changed = narrow != (mt.line_rate < FAST_RATE) or (expired and narrow)
+            if changed:
+                self._apply_window(mt)
         stall.pieces &= {idx for idx, _ in waits}
         if not stall.pieces:
             stall.tries = 0
