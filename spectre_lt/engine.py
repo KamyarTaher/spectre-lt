@@ -15,6 +15,7 @@ Engineering highlights:
 import base64
 from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 import errno
 import hashlib
 import itertools
@@ -66,8 +67,8 @@ NEXT_DEADLINE_MS = 1500
 AIM_SECONDS = 2.5               # how long an aimed position stays wanted without a new sign
 ALONE_SECONDS = 2.0             # without a single peer before uTP is tried as well
 UTP_SOCKET = 1 << 17            # libtorrent's peer_info::utp_socket, absent from the Python binding
-REMOTE_CHOKED = 1 << 3          # peer_info::remote_choked: the peer does not serve us for now
 SEED = 1 << 10                  # peer_info::seed
+IDLE_PEER = 1 << 3 | 1 << 9 | 1 << 12  # peer_info::remote_choked, on_parole, snubbed: gets no urgent block
 TAIL_WARM_DEADLINE_MS = 350
 TAIL_GUARD_SECONDS = 0.050
 SHORT_SLICE = 256 * 1024
@@ -76,7 +77,10 @@ BLOCK_LINGER = 2.0              # block alerts stay on this long after the last 
 BLOCK_ALERT_QUEUE = 20_000      # libtorrent drops alerts, piece_finished included, beyond its default 2,000
 LATE_POLL_SECONDS = 0.05        # how often a wait is checked for blocks held up by slow peers
 LATE_SECONDS = 0.04             # held by slow peers alone that long, so two checks in a row: ask again
-LATE_PAUSE_LIMIT = 1.0          # the pause doubles each time the same piece is asked again, up to this
+LATE_PAUSE = 0.1                # a torrent is left alone that long afterwards, twice as long each time
+LATE_PAUSE_LIMIT = 1.0          # that a piece stays held, up to this
+LATE_RTT_LIMIT = 0.2            # a peer that has sent nothing yet gets one round trip, up to this
+LATE_MIN_RATE = 64 * 1024       # a peer slower than that is no help to anybody
 VERIFY_RETRY_DELAYS = (0.0, 0.005, 0.010, 0.020, 0.040, 0.080, 0.150)
 MAX_CONNS_DOWNLOAD = 48
 MAX_CONNS_WIFI = 40
@@ -685,6 +689,7 @@ class ManagedTorrent:
         self.tracker_err_counts = {}
         self.read_piece_retries = {}
         self.active_deadlines = set()
+        self.urgent = set()  # the pieces among them that a reader needs at once
         self.deadline_due = {}
         self.armed_pieces = set()
         self.pending_reads = set()
@@ -1069,25 +1074,49 @@ def compute_window_locked(mt, file_prios=()):
 
 def can_send(peer, idx):
     flags = int(peer.flags)
-    return not flags & REMOTE_CHOKED and bool(flags & SEED or (idx < len(have := peer.pieces) and have[idx]))
+    return not flags & IDLE_PEER and bool(flags & SEED or (idx < len(have := peer.pieces) and have[idx]))
 
 
-def held_by_slow_peers(blocks, block, rates, available=lambda peer: True):
-    """True when only slow peers hold what a reader waits for: one block, or all that are missing.
+def slow_holders(blocks, block, rates, available=lambda peer: True):
+    """The peers that hold what a reader waits for, if all of them are slow, else nothing.
 
-    A faster peer only counts when it could send that piece now. Asking again would change nothing
-    otherwise, and would cancel what it is sending for other pieces.
+    That is one block, or all the missing ones when block is None. A faster peer only counts when it
+    could send that piece now: asking again would change nothing otherwise, and would cancel what
+    it is sending for other pieces.
     """
     missing, held = 0, []
     for i, b in enumerate(blocks):
         if b['state'] < 2 and block in (None, i):
             missing += 1
-            if b['state'] == 1:
+            if b['state'] == 1 and b['num_peers'] < 2:  # Two: another peer was asked for it already.
                 held.append(tuple(b['peer']))
     if not held or len(held) < missing:
-        return False  # Written, or free for the next peer that has room.
-    slow = 3 * max(rates.get(peer, 0) for peer in held)
-    return any(rate > slow and available(peer) for peer, rate in rates.items())
+        return ()  # Written, on its way twice, or free for the next peer that has room.
+    enough = max(LATE_MIN_RATE, 3 * max(rates.get(peer, 0) for peer in held))
+    return tuple(set(held)) if any(rate > enough and available(peer) for peer, rate in rates.items()) else ()
+
+
+@dataclass
+class Stall:
+    """What _late_loop remembers of a torrent from one check to the next."""
+    seen: float
+    paces: dict = field(default_factory=dict)  # peer -> (bytes, time, rate)
+    since: dict = field(default_factory=dict)  # piece -> when only slow peers were first seen to hold it
+    pieces: set = field(default_factory=set)  # asked again and still waited for
+    tries: int = 0
+    not_before: float = 0.0
+
+    def pace(self, peers, now):
+        """libtorrent refreshes its own rates once a second, too late for a start."""
+        fresh = now - self.seen < 1
+        paces = {}
+        for key, peer in peers.items():
+            before, then, rate = self.paces.get(key, (peer.total_download, now, 0.0)) if fresh else (0, now, 0.0)
+            if now > then:
+                rate = (rate + (peer.total_download - before) / (now - then)) / 2
+            paces[key] = peer.total_download, now, rate
+        self.paces, self.seen = paces, now
+        return {key: rate for key, (_, _, rate) in paces.items()}
 
 
 class LtEngine:
@@ -1548,8 +1577,11 @@ class LtEngine:
             # A reader that jumps leaves requests behind, up to two seconds of them at the fastest peer,
             # and its new piece waits its turn there. libtorrent only cancels them when an urgent
             # piece enters an empty list: empty it when a deadline would stay, as the index often does.
-            force |= 0 in deadlines.values() and len(stale) < len(mt.active_deadlines) and any(
+            # Only for a piece that becomes urgent, not when a reader merely drops the index.
+            urgent = {p for p, ms in deadlines.items() if ms == 0}
+            force |= bool(urgent - mt.urgent) and len(stale) < len(mt.active_deadlines) and any(
                 prios[p] < 2 and not any(t.available(p) for t in mt.targets_covering_piece_locked(p)) for p in stale)
+            mt.urgent = urgent
             now = time.monotonic()
             due = {p: min(mt.deadline_due.get(p, float('inf')), now + ms / 1000)
                    for p, ms in deadlines.items()}
@@ -1614,63 +1646,66 @@ class LtEngine:
         an average piece time, or never before a first piece is complete. Meanwhile the fast peers
         have nothing left to fetch in that piece and go on to the next one.
         """
-        since, paces, asked = {}, {}, {}
+        stalls = {}
         while not self.shutdown_ev.wait(LATE_POLL_SECONDS):
             now = time.monotonic()
-            late, measured, repeats = {}, {}, {}
             for mt in self._iter_mts():
                 with mt.cond:
                     waits, handle = set(mt.waits.values()), mt.handle
                 if not waits or handle is None:
                     continue
+                stall = stalls.setdefault(mt.hash, Stall(now))
                 try:
-                    partial = {p['piece_index']: p['blocks'] for p in self._partial_pieces(handle)}
-                    # libtorrent refreshes its own rates once a second, too late for a start.
-                    pace = measured[mt.hash] = {}
-                    peers = {tuple(peer.ip): peer for peer in handle.get_peer_info()}
-                    for key, peer in peers.items():
-                        total = peer.total_download
-                        before, then, rate = paces.get(mt.hash, {}).get(key, (total, now, 0.0))
-                        if now > then:
-                            rate = (rate + (total - before) / (now - then)) / 2
-                        pace[key] = total, now, rate
-                    rates = {key: rate for key, (_, _, rate) in pace.items()}
-                    own = {}
-                    for idx, block in waits:
-                        repeats[mt.hash, idx] = asked.get((mt.hash, idx), 0)
-                        if held_by_slow_peers(partial.get(idx, ()), block, rates,
-                                              lambda key, idx=idx: can_send(peers[key], idx)):
-                            # By piece: a slow peer can let a reader through one block at a time.
-                            own[mt.hash, idx] = since.get((mt.hash, idx), now)
-                    if any(now - start >= LATE_SECONDS for start in own.values()):
-                        self._ask_again(mt, handle, partial)
-                        # Leave the new requests some time, and more each time it did not help.
-                        for key in own:
-                            own[key] = now + min(LATE_PAUSE_LIMIT, LATE_SECONDS * 2 ** repeats[key])
-                            repeats[key] += 1
-                    late.update(own)
+                    self._check_late(mt, handle, waits, stall, now)
                 except Exception as exc:
                     log.debug('Late blocks not checked for %s: %s', mt.hash[:8], type(exc).__name__)
-            since, paces, asked = late, measured, repeats
+            stalls = {h: stall for h, stall in stalls.items() if now - stall.seen < 60}
 
-    def _ask_again(self, mt, handle, partial):
-        """Cancel every request of a torrent, then ask again for what its window wants."""
+    def _check_late(self, mt, handle, waits, stall, now):
+        partial = {p['piece_index']: p['blocks'] for p in self._partial_pieces(handle)}
+        peers = {tuple(peer.ip): peer for peer in handle.get_peer_info()}
+        rates = stall.pace(peers, now)
+        stall.pieces &= {idx for idx, _ in waits}
+        if not stall.pieces:
+            stall.tries = 0
+        late, since = set(), {}
+        for idx, block in waits:
+            holders = slow_holders(partial.get(idx, ()), block, rates, lambda key, idx=idx: can_send(peers[key], idx))
+            if holders:
+                # By piece: a slow peer can let a reader through one block at a time.
+                since[idx] = stall.since.get(idx, now)
+                silent = max((peers[key].rtt for key in holders if key in peers and not rates.get(key)), default=0)
+                if now - since[idx] >= LATE_SECONDS + min(LATE_RTT_LIMIT, silent / 1000):
+                    late.add(idx)
+        stall.since = since
+        if late and now >= stall.not_before and self._ask_again(mt, handle, late):
+            stall.not_before = now + min(LATE_PAUSE_LIMIT, LATE_PAUSE * 2 ** stall.tries)
+            stall.tries += 1
+            stall.pieces |= late
+            stall.since = {}
+
+    def _ask_again(self, mt, handle, late):
+        """Cancel the requests of a torrent, then ask again for what its window wants."""
         with mt.window_lock:
             with mt.cond:
-                spare = next((p for p in reversed(range(mt.num_pieces))
-                              if p not in partial and p not in mt.deadline_due and p not in mt.verified_all), None)
+                waited = {idx for idx, _ in mt.waits.values()}
+                if mt.handle is not handle or mt.stopping or mt.removed or not late & waited:
+                    return False
+                # The next piece, usually. It keeps its own requests.
+                spare = min((p for p, prio in enumerate(mt.last_prios or ())
+                             if prio and p not in waited and p not in mt.verified_all),
+                            key=lambda p: (mt.deadline_due.get(p, float('inf')), p), default=None)
             if spare is None:
-                return
+                return False
             # A deadline that enters an empty list cancels the requests of all other pieces, a moment
-            # later. The first round trip sees it posted, the second one sees it done. Priority 0 takes
-            # the spare piece off the list again, before peers with room to spare are asked for it.
+            # later. The first round trip sees it posted, the second one sees it done.
             handle.clear_piece_deadlines()
-            handle.set_piece_deadline(spare, 60_000)
-            handle.piece_priority(spare, 0)
+            handle.set_piece_deadline(spare, NEXT_DEADLINE_MS)
             handle.have_piece(spare)
             handle.have_piece(spare)
             self._apply_window_serialized(mt, force=True)
         log.info('LT asked again %s', mt.hash[:8])
+        return True
 
     def _request_resume_save(self, mt, *, flush=False):
         try:

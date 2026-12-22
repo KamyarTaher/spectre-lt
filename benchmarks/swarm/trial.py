@@ -3,6 +3,7 @@ import base64
 from contextlib import ExitStack
 from http.client import HTTPException
 import json
+import logging
 import os
 from pathlib import Path
 import signal
@@ -47,6 +48,19 @@ def spectre(stack, root, version, raw, **mode):
 
         return f'http://127.0.0.1:{bridge.server_address[1]}/stream/{h}/0', cached
 
+    asked = []
+    handler = logging.Handler()
+    handler.emit = lambda record: asked.append(1) if 'asked again' in str(record.msg) else None
+    logger = logging.getLogger('spectre_lt')
+    logger.setLevel(logging.INFO)
+    logger.addHandler(handler)
+
+    def waste():
+        status = next(iter(daemon.engine._iter_mts())).handle.status()
+        return dict(asked_again=len(asked), redundant_bytes=status.total_redundant_bytes,
+                    payload_bytes=status.total_payload_download)
+
+    add.waste = waste
     return add
 
 
@@ -188,4 +202,6 @@ if __name__ == '__main__':
         else:
             with (root / 'sample.mkv').open('rb') as src:
                 samples = measure(add, src)
+        if hasattr(add, 'waste'):
+            samples[-1].update(add.waste())
         print(json.dumps(samples), flush=True)

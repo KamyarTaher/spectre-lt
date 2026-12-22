@@ -481,11 +481,11 @@ class StreamingPaths(unittest.TestCase):
 
         def blocks(*owners):
             # A peer that holds the block, None when it is free, True once it is written.
-            return [{'state': 3 if o is True else 1 if o else 0, 'peer': o if isinstance(o, tuple) else ('', 0)}
-                    for o in owners]
+            return [{'state': 3 if o is True else 1 if o else 0, 'peer': o if isinstance(o, tuple) else ('', 0),
+                     'num_peers': 1 if o else 0} for o in owners]
 
-        held = engine.held_by_slow_peers
-        swarm = peers(6000, 100, 300)
+        held = engine.slow_holders
+        swarm = peers(6_000_000, 100_000, 300_000)
         self.assertTrue(held(blocks(True, slow, True, other), None, swarm))
         self.assertTrue(held(blocks(True, slow, fast, None), 1, swarm))  # An unverified reader needs that one.
         self.assertFalse(held(blocks(True, slow, fast), None, swarm))    # The fast peer is still at work.
@@ -493,53 +493,76 @@ class StreamingPaths(unittest.TestCase):
         self.assertFalse(held(blocks(slow, True), 1, swarm))
         self.assertFalse(held(blocks(True, True), None, swarm))
         self.assertFalse(held((), None, swarm))
-        self.assertFalse(held(blocks(slow), None, peers(250, 100, 0)))  # Nobody is much faster.
+        self.assertFalse(held(blocks(slow), None, peers(250_000, 100_000, 0)))  # Nobody is much faster.
+        self.assertFalse(held(blocks(slow), None, peers(50_000, 0, 0)))  # Nor worth the trouble.
+        self.assertFalse(held([dict(b, num_peers=2) for b in blocks(slow)], None, swarm))  # On its way twice.
         self.assertFalse(held(blocks(slow), None, swarm, lambda peer: peer != fast))  # It lacks that piece.
 
         self.eng._apply_window(self.mt)
+        flags, pieces, rtt, clock, stuck, end = engine.SEED, [], 0, [100.0], True, 0
         self.handle.get_peer_info = lambda: [
-            SimpleNamespace(ip=ip, total_download=int(rate * (clock[0] - 100)), flags=flags, pieces=pieces)
+            SimpleNamespace(ip=ip, total_download=int(rate * (clock[0] - 100)), flags=flags, pieces=pieces, rtt=rtt)
             for ip, rate in swarm.items()]
-        flags, pieces = engine.SEED, []
         reader = object()
         self.mt.waits[reader] = 0, 1
-        self.handle.calls.clear()
-        clock = [100.0]
+        calls, asks = self.handle.calls, []
 
         def tick(seconds):
             clock[0] += seconds
             # The slow peer lets the reader through, one block at a time.
             step = self.mt.waits[reader][1] % 4 + 1
             self.mt.waits[reader] = 0, step
+            holder = slow if stuck or round(clock[0] * 20) % 4 else fast
             self.handle.get_download_queue = lambda: [
-                {'piece_index': 0, 'blocks': blocks(*[True] * step, *[slow] * 5)}]
+                {'piece_index': 0, 'blocks': blocks(*[True] * step, *[holder] * 5)}]
             return clock[0] > end
 
-        def run(until):
+        def run(seconds):
             nonlocal end
-            end = until
+            end = clock[0] + seconds
+            calls.clear()
+            asks.clear()
+            ask = self.eng._ask_again
             with patch.object(engine.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    patch.object(self.eng, '_ask_again', side_effect=lambda *a: asks.append(clock[0]) or ask(*a)), \
                     patch.object(self.eng, 'shutdown_ev', SimpleNamespace(wait=tick)):
                 self.eng._late_loop()
 
-        end = 0
-        run(100.18)
-        calls = self.handle.calls
-        self.assertEqual(calls[:4], [('clear_piece_deadlines',), ('set_piece_deadline', 39, 60_000),
-                                     ('piece_priority', 39, 0), ('clear_piece_deadlines',)])
-        self.assertIn(('set_piece_deadline', 0, 0), calls[4:])
-        self.assertEqual(calls.count(('clear_piece_deadlines',)), 2)  # Once, then the new requests get their chance.
+        run(0.18)
+        # The next piece of the window, wanted anyway, is what makes libtorrent cancel the rest.
+        self.assertEqual(calls[:3], [('clear_piece_deadlines',), ('set_piece_deadline', 1, NEXT),
+                                     ('clear_piece_deadlines',)])
+        self.assertIn(('set_piece_deadline', 0, 0), calls[3:])
+        self.assertEqual(len(asks), 1)  # Then the new requests get their chance.
 
-        # Asking again does not help: less and less often, about once a second in the end.
-        calls.clear()
-        run(clock[0] + 10)
-        self.assertIn(calls.count(('set_piece_deadline', 39, 60_000)), range(10, 17))
+        # Asking again does not help: less and less often, once a second in the end.
+        run(10)
+        self.assertIn(len(asks), range(10, 15))
+        self.assertGreater(min(b - a for a, b in zip(asks[5:], asks[6:])), 0.99)
+        # Not more often when the block changes hands in between.
+        stuck = False
+        run(10)
+        self.assertIn(len(asks), range(5, 15))
+        self.assertGreater(min(b - a for a, b in zip(asks[5:], asks[6:])), 0.99)
+        stuck = True
+
+        # A peer that has sent nothing yet may only be far away.
+        swarm[slow], rtt = 0, 150
+        run(0.18)
+        self.assertEqual(asks, [])
+        run(0.3)
+        self.assertEqual(len(asks), 1)
+
         # The fast peer does not serve us, or does not have the piece: leave its other requests alone.
-        calls.clear()
-        flags = engine.SEED | engine.REMOTE_CHOKED
-        run(clock[0] + 2)
+        flags = engine.SEED | 1 << 3
+        run(2)
+        self.assertEqual(asks + calls, [])
         flags, pieces = 0, [False] * 40
-        run(clock[0] + 2)
+        run(2)
+        self.assertEqual(asks + calls, [])
+
+        # The piece arrived while the check was under way: nothing to cancel.
+        self.assertFalse(self.eng._ask_again(self.mt, self.handle, {7}))
         self.assertEqual(calls, [])
 
     def test_two_threads_never_read_the_download_queue_at_once(self):
@@ -595,6 +618,14 @@ class StreamingPaths(unittest.TestCase):
         self.assertIn(39, listed)
         self.eng.need_tail(HASH, 'r')  # Already listed, and pieces 3 and 4 are on their way.
         self.assertTrue(cancels())
+        self.eng.attach(HASH, 'second')
+        cancels()
+        with self.mt.cond:
+            self.t.drop_tail('r', all_requests=True)  # A reader that only drops the index leaves the other alone.
+        self.eng._apply_window(self.mt)
+        self.assertFalse(cancels())
+        self.eng.detach(HASH, 'second')
+        cancels()
         self.eng.seek_hint(HASH, 'r', 20 * MIB)
         self.assertTrue(cancels())
         # An unverified reader goes on while the piece behind it still lacks blocks.
