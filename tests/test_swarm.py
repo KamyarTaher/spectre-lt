@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 from benchmarks.swarm import frames, preflight, pressure, run, trial
 
@@ -90,9 +90,15 @@ class FrameTests(unittest.TestCase):
 
 
 class PressureTests(unittest.TestCase):
+    @staticmethod
+    def path(name):
+        # /proc/stat does not exist on macOS.
+        return Mock(read_text=Mock(return_value='cpu  1 2 3 4 5 6 7 8 0 0\n'))
+
     def test_cpu_stall_is_the_difference_of_totals(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(pressure.os, 'getloadavg', return_value=(8, 5, 3)), \
-                patch.object(pressure.time, 'monotonic_ns', side_effect=[0, 2_000_000_000]):
+                patch.object(pressure.time, 'monotonic_ns', side_effect=[0, 2_000_000_000, 0]), \
+                patch.object(pressure, 'Path', self.path):
             group = Path(tmp)
             (group / 'cpu.stat').write_text('throttled_usec 500\n')
             (group / 'memory.current').write_text('128000000\n')
@@ -101,6 +107,11 @@ class PressureTests(unittest.TestCase):
             before = pressure.snapshot(group)
             path.write_text('some avg10=6.60 avg60=4.52 avg300=1.30 total=500000\nfull avg10=2.25 total=32500\n')
             after = pressure.snapshot(group)
+            path.unlink()
+            without = pressure.snapshot(group)
+        self.assertEqual(pressure.interval(without, dict(without, time_us=1, total_ticks=without['total_ticks'] + 200,
+                                                         steal_ticks=without['steal_ticks'] + 5)),
+                         dict(before=without, after=ANY, stall_pct={}, steal_pct=2.5))
         self.assertEqual(before['loadavg'], [8, 5, 3])
         self.assertEqual(after['cpu_pressure']['some']['avg60'], 4.52)
         self.assertEqual(pressure.interval(before, after)['stall_pct'], {'some': 20.0, 'full': 1.0})
