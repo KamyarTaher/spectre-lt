@@ -13,7 +13,7 @@ def slice_dir():
 
 def snapshot(group):
     psi = {}
-    path = group / 'cpu.pressure'  # absent from kernels that leave PSI off, as on GitHub's machines
+    path = group / 'cpu.pressure'  # absent from kernels that leave PSI off
     for line in path.read_text().splitlines() if path.exists() else ():
         kind, *fields = line.split()
         values = dict(field.split('=') for field in fields)
