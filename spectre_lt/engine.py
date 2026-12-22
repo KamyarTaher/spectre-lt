@@ -72,8 +72,8 @@ SHORT_SLICE = 256 * 1024
 BLOCK = 16 * 1024               # what libtorrent asks a peer for, and writes, at once
 BLOCK_LINGER = 2.0              # block alerts stay on this long after the last unverified wait
 BLOCK_ALERT_QUEUE = 20_000      # libtorrent drops alerts, piece_finished included, beyond its default 2,000
-LATE_POLL_SECONDS = 0.1         # how often a wait is checked for blocks held up by slow peers
-LATE_SECONDS = 0.15             # that long in the hands of slow peers alone, and they are asked again
+LATE_POLL_SECONDS = 0.05        # how often a wait is checked for blocks held up by slow peers
+LATE_SECONDS = 0.1              # that long in the hands of slow peers alone, and they are asked again
 VERIFY_RETRY_DELAYS = (0.0, 0.005, 0.010, 0.020, 0.040, 0.080, 0.150)
 MAX_CONNS_DOWNLOAD = 48
 MAX_CONNS_WIFI = 40
@@ -1064,7 +1064,7 @@ def compute_window_locked(mt, file_prios=()):
     return prios, deadlines
 
 
-def held_by_slow_peers(blocks, block, peers):
+def held_by_slow_peers(blocks, block, rates):
     """True when only slow peers hold what a reader waits for: one block, or all that are missing."""
     missing, held = 0, []
     for i, b in enumerate(blocks):
@@ -1074,7 +1074,6 @@ def held_by_slow_peers(blocks, block, peers):
                 held.append(tuple(b['peer']))
     if not held or len(held) < missing:
         return False  # Written, or free for the next peer that has room.
-    rates = {tuple(p.ip): p.payload_down_speed for p in peers}
     best = max(rates.values(), default=0)
     return all(rates.get(peer, 0) * 3 < best for peer in held)
 
@@ -1602,10 +1601,10 @@ class LtEngine:
         an average piece time, or never before a first piece is complete. Meanwhile the fast peers
         have nothing left to fetch in that piece and go on to the next one.
         """
-        since = {}
+        since, paces = {}, {}
         while not self.shutdown_ev.wait(LATE_POLL_SECONDS):
             now = time.monotonic()
-            late = {}
+            late, measured = {}, {}
             for mt in self._iter_mts():
                 with mt.cond:
                     waits, handle = set(mt.waits.values()), mt.handle
@@ -1613,16 +1612,25 @@ class LtEngine:
                     continue
                 try:
                     partial = {p['piece_index']: p['blocks'] for p in handle.get_download_queue()}
-                    peers = handle.get_peer_info()
+                    # libtorrent refreshes its own rates once a second, too late for a start.
+                    pace = measured[mt.hash] = {}
+                    for peer in handle.get_peer_info():
+                        total, key = peer.total_download, tuple(peer.ip)
+                        before, then, rate = paces.get(mt.hash, {}).get(key, (total, now, 0.0))
+                        if now > then:
+                            rate = (rate + (total - before) / (now - then)) / 2
+                        pace[key] = total, now, rate
+                    rates = {key: rate for key, (_, _, rate) in pace.items()}
                     for idx, block in waits:
-                        if held_by_slow_peers(partial.get(idx, ()), block, peers):
-                            late[mt.hash, idx, block] = since.get((mt.hash, idx, block), now)
-                    if any(now - late.get((mt.hash, *wait), now) >= LATE_SECONDS for wait in waits):
+                        if held_by_slow_peers(partial.get(idx, ()), block, rates):
+                            # By piece: a slow peer can let a reader through one block at a time.
+                            late[mt.hash, idx] = since.get((mt.hash, idx), now)
+                    if any(now - late.get((mt.hash, idx), now) >= LATE_SECONDS for idx, _ in waits):
                         self._ask_again(mt, handle, partial)
                         late = {key: now + LATE_SECONDS for key in late}  # Leave the new requests some time.
                 except Exception as exc:
                     log.debug('Late blocks not checked for %s: %s', mt.hash[:8], type(exc).__name__)
-            since = late
+            since, paces = late, measured
 
     def _ask_again(self, mt, handle, partial):
         """Cancel every request of a torrent, then ask again for what its window wants."""

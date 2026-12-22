@@ -474,8 +474,8 @@ class StreamingPaths(unittest.TestCase):
     def test_blocks_in_the_hands_of_slow_peers_are_asked_again(self):
         fast, slow, other = ('10.0.0.1', 1), ('10.0.0.1', 2), ('10.0.0.3', 1)
 
-        def peers(**rates):
-            return [SimpleNamespace(ip=ip, payload_down_speed=rate) for ip, rate in zip((fast, slow, other), rates.values())]
+        def peers(*rates):
+            return dict(zip((fast, slow, other), rates))
 
         def blocks(*owners):
             # A peer that holds the block, None when it is free, True once it is written.
@@ -483,7 +483,7 @@ class StreamingPaths(unittest.TestCase):
                     for o in owners]
 
         held = engine.held_by_slow_peers
-        swarm = peers(a=6000, b=100, c=300)
+        swarm = peers(6000, 100, 300)
         self.assertTrue(held(blocks(True, slow, True, other), None, swarm))
         self.assertTrue(held(blocks(True, slow, fast, None), 1, swarm))  # An unverified reader needs that one.
         self.assertFalse(held(blocks(True, slow, fast), None, swarm))    # The fast peer is still at work.
@@ -491,18 +491,24 @@ class StreamingPaths(unittest.TestCase):
         self.assertFalse(held(blocks(slow, True), 1, swarm))
         self.assertFalse(held(blocks(True, True), None, swarm))
         self.assertFalse(held((), None, swarm))
-        self.assertFalse(held(blocks(slow), None, peers(a=250, b=100, c=0)))  # Nobody is much faster.
+        self.assertFalse(held(blocks(slow), None, peers(250, 100, 0)))  # Nobody is much faster.
 
         self.eng._apply_window(self.mt)
-        self.handle.get_download_queue = lambda: [{'piece_index': 0, 'blocks': blocks(True, slow)}]
-        self.handle.get_peer_info = lambda: swarm
-        self.mt.waits[object()] = 0, None
+        self.handle.get_peer_info = lambda: [
+            SimpleNamespace(ip=ip, total_download=int(rate * (clock[0] - 100))) for ip, rate in swarm.items()]
+        reader = object()
+        self.mt.waits[reader] = 0, 1
         self.handle.calls.clear()
         clock = [100.0]
 
         def tick(seconds):
             clock[0] += seconds
-            return clock[0] > 100.45
+            # The slow peer lets the reader through, one block at a time.
+            step = self.mt.waits[reader][1] % 4 + 1
+            self.mt.waits[reader] = 0, step
+            self.handle.get_download_queue = lambda: [
+                {'piece_index': 0, 'blocks': blocks(*[True] * step, *[slow] * 5)}]
+            return clock[0] > 100.27
 
         with patch.object(engine.time, 'monotonic', side_effect=lambda: clock[0]), \
                 patch.object(self.eng, 'shutdown_ev', SimpleNamespace(wait=tick)):
