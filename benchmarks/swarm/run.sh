@@ -10,18 +10,20 @@ shift
 grep -qF "0::/$SWARM_SLICE/" /proc/self/cgroup
 [[ $(<"/sys/fs/cgroup/$SWARM_SLICE/memory.max") == 8589934592 ]]
 [[ $(<"/sys/fs/cgroup/$SWARM_SLICE/memory.swap.max") == 0 ]]
-# bytes (default) measures ranges. thin and busy measure a decoded frame.
+# bytes (default) measures ranges. The others measure a decoded frame.
 profile=${1:-bytes}
-seeds=$here/seeds.txt
+seeds=$here/seeds.txt line=300mbit buffer=4000
 case $profile in
     bytes) out=${OUT:-swarm.json} ;;
-    thin|busy)
+    thin|busy|home)
         command -v ffmpeg >/dev/null
         command -v ffprobe >/dev/null
         out=${OUT:-frames-$profile.json}
         if [[ $profile == thin ]]; then seeds=$here/thin.txt; fi
+        # The fourteen seeds behind a home line they can fill, with 100 ms of buffer in the router.
+        if [[ $profile == home ]]; then line=40mbit; buffer=340; fi
         ;;
-    *) echo 'Usage: run.sh [bytes|busy|thin]' >&2; exit 2 ;;
+    *) echo 'Usage: run.sh [bytes|busy|thin|home]' >&2; exit 2 ;;
 esac
 binary=${TORRSERVER:-}
 if [[ -n $binary ]]; then
@@ -30,7 +32,7 @@ if [[ -n $binary ]]; then
 fi
 [[ $EUID != 0 ]] || { echo "Run as a regular user with sudo access" >&2; exit 1; }
 if [[ $STREAM_ONLY == 1 && ( -z $binary || $profile == bytes ) ]]; then
-    echo 'STREAM_ONLY=1 requires thin or busy and TORRSERVER' >&2
+    echo 'STREAM_ONLY=1 requires thin, busy or home and TORRSERVER' >&2
     exit 2
 fi
 sudo -n true
@@ -92,7 +94,7 @@ setup() {
     sudo -n ip -n "$hub" link set br0 up
     node client 10.99.0.2
     sudo -n ip netns exec "$hub" tc qdisc add dev pclient root netem \
-        delay 4ms 2ms distribution normal loss 0.03% rate 300mbit limit 4000
+        delay 4ms 2ms distribution normal loss 0.03% rate "$line" limit "$buffer"
     sudo -n ip netns exec "${prefix}client" tc qdisc add dev v0 root netem \
         delay 3ms 1ms distribution normal rate 300mbit limit 4000
     inside "$hub" "$here/peers.py" serve "$dir" "$seeds" </dev/null &

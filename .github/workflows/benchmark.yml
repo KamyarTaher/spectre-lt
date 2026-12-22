@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [thin, busy]
+        profile: [thin, busy, home]
         pieces: [1, 4, 16]
     steps:
       - name: Checkout repository
