@@ -31,6 +31,11 @@ from spectre_lt.ledger import RpcClient
 
 log = logging.getLogger('spectre_lt.stream')
 
+ENGINE_PATIENCE = 20.0
+VERIFIED_ONLY_SECONDS = 600.0
+_verified_only = {}
+_verified_lock = threading.Lock()
+
 _RANGE_RE = re.compile(r'^bytes=(\d*)-(\d*)$')
 _STREAM_PATH_RE = re.compile(r'^/stream/([a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?)(?:/(\d+))?$')
 _LOOPBACK_HOSTS = frozenset({'127.0.0.1', 'localhost', '::1'})
@@ -231,6 +236,8 @@ class LtPieceFile:
         self._last_hint_piece = -1
         self._last_hint = None
         self._early = -1, 0  # piece last served before its hash, and the end of what was served of it
+        self.early = False
+        self.handed = (0, 0)
         self._cursor_epoch = 0
         self._resume_after_tail = False
         self._evict_cursor = 0
@@ -239,12 +246,64 @@ class LtPieceFile:
         self.playing = threading.Event()
         self.thread = None
         self._attached = False
+        self._lost = False
+        self._attach_lock = threading.Lock()
         with self.changed:
             self._apply_meta_locked(init_meta)
 
     def __enter__(self):
         self.start()
         return self
+
+    def _rpc(self, cmd, **kwargs):
+        """A restarted daemon has no readers. Register once even if status and playback both retry."""
+        if self._lost:
+            with self._attach_lock:
+                if self._lost and not self.done.is_set():
+                    res = self._attach(timeout=2.0)
+                    if not res.get('ok'):
+                        raise OSError('cannot reattach reader')
+                    with self.changed:
+                        if not self.done.is_set():
+                            self._apply_meta_locked(res)
+                            self._lost = False
+                    if self.done.is_set():
+                        self.rpc_client.call('detach', timeout=2.0, hash=self.h, reader_id=self.reader_id)
+                        raise InterruptedError()
+        if self.done.is_set():
+            raise InterruptedError()
+        try:
+            return self.rpc_client.call(cmd, hash=self.h, file_index=self.file_index, **kwargs)
+        except Exception:
+            with self.changed:
+                if self._attached:
+                    self._lost = True
+                    self.disk_verified.clear()
+                    if self.fd is not None:
+                        os.close(self.fd)
+                        self.fd = None
+            raise
+
+    def _failed_lately(self):
+        with _verified_lock:
+            return _verified_only.get((self.h, self.file_index), 0) > time.monotonic()
+
+    def blocks_allowed(self):
+        """Whether a player can opt into early blocks for this file. Plain reads stay verified."""
+        return not self._failed_lately()
+
+    def distrust(self):
+        """After a failed early read, require verified bytes for this file for ten minutes."""
+        with self.changed, _verified_lock:
+            if not self.early:
+                return False
+            key = self.h, self.file_index
+            _verified_only.pop(key, None)
+            _verified_only[key] = time.monotonic() + VERIFIED_ONLY_SECONDS
+            if len(_verified_only) > 64:
+                del _verified_only[next(iter(_verified_only))]
+            self.early = False
+            return True
 
     def __exit__(self, exc_type, exc, tb):
         self.close()
@@ -331,16 +390,14 @@ class LtPieceFile:
         if target.is_file():
             self.fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
 
+    def _attach(self, timeout):
+        return self.rpc_client.call('attach', timeout=timeout, hash=self.h, reader_id=self.reader_id,
+                                    file_index=self.file_index)
+
     def start(self):
         """Attach to the spectre-lt daemon and start background status polling."""
         try:
-            res = self.rpc_client.call(
-                'attach',
-                timeout=5.0,
-                hash=self.h,
-                reader_id=self.reader_id,
-                file_index=self.file_index,
-            )
+            res = self._attach(timeout=5.0)
         except Exception as exc:
             with self.changed:
                 self.error = f'spectre-lt unavailable: {exc}'
@@ -381,23 +438,20 @@ class LtPieceFile:
         failures = 0
         while not self.done.is_set():
             try:
-                res = self.rpc_client.call(
-                    'status',
-                    timeout=2.0,
-                    hash=self.h,
-                    file_index=self.file_index,
-                    compact=True,
-                )
+                res = self._rpc('status', timeout=2.0, compact=True)
                 failures = 0
             except Exception:
+                now = time.monotonic()
+                if not failures:
+                    lost_at = now
                 failures += 1
-                if failures >= 4:
+                if now - lost_at >= ENGINE_PATIENCE:
                     with self.changed:
                         if not self.complete and not self.error:
                             self.error = 'download unavailable'
                         self.changed.notify_all()
                     return
-                self.done.wait(0.25 * failures)
+                self.done.wait(min(0.5, 0.25 * failures))
                 continue
             with self.changed:
                 if self.done.is_set():
@@ -440,6 +494,16 @@ class LtPieceFile:
                 p += 1
             return max(0, end - pos)
 
+    def jumps(self):
+        """A new value invalidates work started beside an earlier playback position."""
+        return self._cursor_epoch
+
+    def handed_bytes(self, start_byte):
+        """Contiguous bytes already consumed by the picture reader, including early blocks."""
+        with self.changed:
+            a, b = self.handed
+            return max(0, b - int(start_byte)) if a <= start_byte else 0
+
     def begin_selection(self):
         """Advance the cursor epoch so in-flight waits from an older seek terminate immediately."""
         with self.changed:
@@ -447,6 +511,7 @@ class LtPieceFile:
             self._last_hint = None
             self._last_hint_piece = -1
             self._early = -1, 0
+            self.early, self.handed = False, (0, 0)
             self.last_read_byte = 0
             self.changed.notify_all()
 
@@ -589,13 +654,13 @@ class LtPieceFile:
         return bytes(result)
 
     def _wait_piece(self, idx, cancelled, start, stop, *, track_cursor=True, cursor_epoch=None,
-                    request_id=None, seek_offset=None, probe=False):
+                    request_id=None, seek_offset=None, probe=False, verified=None):
         """Return an owned verified slice, or None for an independently verified disk piece.
 
         An unverified reader may get a slice shorter than asked, holding the blocks written so far.
         """
         rpc_failures = 0
-        verified = self.verified or probe
+        verified = probe or (self.verified if verified is None else verified)
         a, b = self.span(idx)
         while not self.done.is_set() and not cancelled():
             with self.changed:
@@ -621,8 +686,7 @@ class LtPieceFile:
                         return None
             try:
                 wait_kwargs = {
-                    'hash': self.h, 'reader_id': self.reader_id,
-                    'file_index': self.file_index, 'piece_index': idx,
+                    'reader_id': self.reader_id, 'piece_index': idx,
                     'wait_timeout': 0.35 if probe else (0.08 if request_id is not None else 0.4),
                     'track_cursor': bool(track_cursor), 'cursor_epoch': cursor_epoch, 'request_id': request_id,
                     'seek_offset': seek_offset, 'read_offset': start, 'read_size': stop - start,
@@ -630,17 +694,23 @@ class LtPieceFile:
                 }
                 if getattr(self.rpc_client, 'supports_binary_ram', False):
                     wait_kwargs['binary_ram'] = True
-                if not verified:
+                if not verified and self.blocks_allowed():
                     wait_kwargs['verified'] = False
-                res = self.rpc_client.call('wait_piece', timeout=2.0, **wait_kwargs)
+                res = self._rpc('wait_piece', timeout=2.0, **wait_kwargs)
                 seek_offset = None
                 rpc_failures = 0
             except Exception as exc:
                 if probe:
                     raise ValueError('unverified span') from exc
+                now = time.monotonic()
+                if not rpc_failures:
+                    lost_at = now
                 rpc_failures += 1
-                if rpc_failures >= 15:
-                    raise InterruptedError('download unavailable') from exc
+                if now - lost_at >= ENGINE_PATIENCE:
+                    with self.changed:
+                        self.error = 'download unavailable'
+                        self.changed.notify_all()
+                    raise InterruptedError(self.error) from exc
                 self.done.wait(min(0.5, 0.15 * rpc_failures))
                 continue
             with self.changed:
@@ -651,6 +721,7 @@ class LtPieceFile:
                 if not res.get('ok') or res.get('error') or res.get('removed'):
                     if not probe:
                         self.error = str(res.get('error') or 'download unavailable')
+                        self.changed.notify_all()
                     raise InterruptedError(self.error)
                 self._apply_meta_locked(res)
                 if not res.get('ready'):
@@ -660,7 +731,7 @@ class LtPieceFile:
                 if res.get('piece', idx) != idx:
                     raise InterruptedError('wrong verified piece')
                 early = bool(res.get('unverified'))
-                if early and verified:
+                if early and (wait_kwargs.get('verified', True) or not self.blocks_allowed() or idx in self.shared):
                     raise InterruptedError('unverified bytes')
                 if not early:
                     self.ready.add(idx)
@@ -673,7 +744,7 @@ class LtPieceFile:
                     raw_bin = res.get('shared_bytes')
                 raw_b64 = None if raw_bin is not None else (res.get('ram_b64') or res.get('shared_b64'))
                 if raw_bin is None and raw_b64 is None:
-                    if idx in self.shared or not res.get('disk_verified'):
+                    if early or idx in self.shared or not res.get('disk_verified'):
                         raise InterruptedError('missing verified bytes')
                     self.disk_verified.add(idx)
                     try:
@@ -699,20 +770,23 @@ class LtPieceFile:
             if 'data_offset' in res:
                 if res['data_offset'] != start or not (1 if early else stop - start) <= len(buf) <= stop - start:
                     raise InterruptedError('invalid verified slice')
-                if early and track_cursor:
+                if early:
                     with self.changed:
                         if cursor_epoch is None or cursor_epoch == self._cursor_epoch:
-                            self._early = idx, max(start + len(buf), self._early[1] if self._early[0] == idx else 0)
+                            self.early = True
+                            if track_cursor:
+                                self._early = idx, max(start + len(buf), self._early[1] if self._early[0] == idx else 0)
                 return memoryview(buf)
             if early or len(buf) != b - a:
                 raise InterruptedError('short verified piece')
             return memoryview(buf)[start - a:stop - a]
         raise InterruptedError(self.error)
 
-    def chunks(self, start, end, cancelled=lambda: False, *, track_cursor=True):
+    def chunks(self, start, end, cancelled=lambda: False, *, track_cursor=True, verified=None):
         """Yield verified (memoryview_or_fd, a, b) chunks covering [start, end), unless verified=False."""
         if not 0 <= start <= end <= self.size or not self.width:
             raise ValueError('invalid span')
+        verified = self.verified if verified is None else verified
         head_only = False
         seek_offset = None
         request_id = None
@@ -748,6 +822,8 @@ class LtPieceFile:
                 i = self.piece(start)
                 with self.changed:
                     tail = self._is_tail(start)
+                    if not tail and epoch != self._cursor_epoch:
+                        raise InterruptedError()
                     current = track_cursor and not head_only and not tail
                     if current:
                         self.last_read_byte = start
@@ -758,7 +834,7 @@ class LtPieceFile:
                 # or inherit the pooled playback reader's seek epoch.
                 view = self._wait_piece(
                     i, cancelled, start, stop, track_cursor=current, cursor_epoch=None if tail else epoch,
-                    request_id=request_id if tail else None, seek_offset=seek_offset,
+                    request_id=request_id if tail else None, seek_offset=seek_offset, verified=verified,
                 )
                 seek_offset = None
                 with self.changed:
@@ -795,17 +871,23 @@ class LtPieceFile:
                                 self._evict_cursor = evict_end
                     finally:
                         os.close(fd)
+                if current and not verified:
+                    # Reaching here means the consumer asked for more and has accepted the last slice.
+                    with self.changed:
+                        if epoch == self._cursor_epoch:
+                            a, b = self.handed
+                            self.handed = (a, max(b, stop)) if a <= start <= b else (start, stop)
                 start = stop
         finally:
             if request_id is not None:
                 self.release_tail(request_id)
 
-    def read(self, start, size, *, cancelled=lambda: False, track_cursor=True):
+    def read(self, start, size, *, cancelled=lambda: False, track_cursor=True, verified=None):
         """Read up to size bytes from byte offset start, all of them verified unless verified=False."""
         result = bytearray()
         end = min(self.size, int(start) + max(0, int(size)))
         with contextlib.closing(
-            self.chunks(int(start), end, cancelled=cancelled, track_cursor=track_cursor)
+            self.chunks(int(start), end, cancelled=cancelled, track_cursor=track_cursor, verified=verified)
         ) as stream:
             for src, a, b in stream:
                 if isinstance(src, (bytes, bytearray, memoryview)):

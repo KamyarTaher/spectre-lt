@@ -6,9 +6,11 @@ import socket
 import tempfile
 import threading
 import unittest
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from spectre_lt import stream
 from spectre_lt.stream import HttpRangeBridge, LtPieceFile, _ReaderPool, parse_byte_range
 
 
@@ -131,6 +133,88 @@ class StreamTests(unittest.TestCase):
 
     def tearDown(self):
         self._tmp.cleanup()
+
+    def test_block_failure_affects_only_that_file_and_expires(self):
+        rpc = Mock()
+        rpc.call.return_value = dict(ok=True, ready=True, unverified=True, data_offset=0, ram_bytes=b'x')
+        meta = dict(file_size=32, piece_length=8, last_piece=3, disk_ranges=[])
+        pf = LtPieceFile(self.infohash, meta=meta, rpc_client=rpc)
+        self.addCleanup(pf.close)
+        self.addCleanup(stream._verified_only.clear)
+        self.assertFalse(pf.distrust())
+        with self.assertRaises(InterruptedError):
+            pf.read(0, 1)
+        self.assertFalse(pf.early)
+        self.assertEqual(pf.read(0, 1, verified=False), b'x')
+        self.assertTrue(pf.early)
+        self.assertFalse(pf.ready or pf.disk_verified)
+        with patch.object(stream.time, 'monotonic', return_value=100) as clock:
+            self.assertTrue(pf.distrust())
+            self.assertFalse(pf.distrust())
+            again = LtPieceFile(self.infohash, meta=meta, rpc_client=rpc, verified=False)
+            self.addCleanup(again.close)
+            clock.return_value += 590
+            self.assertFalse(again.blocks_allowed())
+            self.assertTrue(LtPieceFile(self.infohash, file_index=1).blocks_allowed())
+            with self.assertRaises(InterruptedError):
+                again.read(0, 1, verified=False)
+            self.assertTrue(rpc.call.call_args.kwargs.get('verified', True))
+            clock.return_value += 20
+            self.assertTrue(again.blocks_allowed())
+            self.assertEqual(again.read(0, 1), b'x')
+            with self.assertRaises(InterruptedError):
+                again.read(0, 1, verified=True)
+
+    def test_contiguous_handoff_counts_consumed_picture_bytes_only(self):
+        rpc = Mock()
+        def reply(cmd, **kw):
+            return dict(ok=True, ready=True, unverified=True, data_offset=kw['read_offset'],
+                        ram_bytes=b'b' * min(3, kw['read_size']))
+        rpc.call.side_effect = reply
+        pf = LtPieceFile(self.infohash, rpc_client=rpc,
+                         meta=dict(file_size=64, piece_length=8, last_piece=7, disk_ranges=[]))
+        self.addCleanup(pf.close)
+        chunks = pf.chunks(10, 16, verified=False)
+        next(chunks)
+        self.assertEqual(pf.handed_bytes(10), 0)
+        mark = pf.jumps()
+        next(chunks)
+        self.assertEqual(pf.handed_bytes(11), 2)
+        self.assertEqual(pf.handed_bytes(9), 0)
+        self.assertEqual(pf.jumps(), mark)
+        chunks.close()
+        pf.read(29, 1, verified=False, track_cursor=False)
+        self.assertEqual(pf.handed, (10, 13))
+        pf.read(32, 5, verified=False)
+        self.assertEqual(pf.handed, (32, 37))
+        self.assertGreater(pf.jumps(), mark)
+        pf.begin_selection()
+        self.assertFalse(pf.early or pf.handed_bytes(32))
+
+    def test_reader_registers_again_after_restart_and_drops_old_disk_permissions(self):
+        rpc = Mock()
+        rpc.call.side_effect = [ConnectionResetError(), dict(ok=True, disk_ranges=[]),
+                                dict(ok=True, ready=True, ram_bytes=b'new', data_offset=8)]
+        pf = LtPieceFile(self.infohash, meta=dict(file_size=64, piece_length=8, last_piece=7,
+                         disk_ranges=[[0, 0]]), rpc_client=rpc, reader_id='r')
+        pf._attached = True
+        self.addCleanup(pf.close)
+        with patch.object(pf.done, 'wait'):
+            self.assertEqual(pf.read(8, 3), b'new')
+        self.assertEqual([c.args[0] for c in rpc.call.call_args_list], ['wait_piece', 'attach', 'wait_piece'])
+        self.assertEqual(rpc.call.call_args_list[1].kwargs['reader_id'], 'r')
+        self.assertFalse(pf.disk_verified)
+
+    def test_status_waits_for_restart_but_stops_after_twenty_seconds(self):
+        rpc = Mock()
+        pf = LtPieceFile(self.infohash, rpc_client=rpc)
+        pf._attached = True
+        self.addCleanup(pf.close)
+        rpc.call.side_effect = ConnectionRefusedError
+        with patch.object(stream.time, 'monotonic', side_effect=[0, 1, 2, 3, 10, 20]), patch.object(pf.done, 'wait'):
+            pf.run()
+        self.assertEqual(rpc.call.call_count, 6)
+        self.assertEqual(pf.error, 'download unavailable')
 
     def test_parse_byte_range(self):
         self.assertIsNone(parse_byte_range(None, 1000))
