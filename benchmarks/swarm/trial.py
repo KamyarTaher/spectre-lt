@@ -1,0 +1,173 @@
+"""One new client, one add, one opening range and five distant ranges."""
+import base64
+from contextlib import ExitStack
+from http.client import HTTPException
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import threading
+import time
+from urllib.request import Request, urlopen
+
+
+MIB = 1 << 20
+LIMIT = 8
+IP = '10.99.0.2'
+OFFSETS = [0] + [n * MIB + 700_000 for n in (769, 1158, 1027, 1533, 1401)]
+
+
+def spectre(stack, root, version, raw):
+    sys.path.insert(0, str(root / version))
+    from spectre_lt import Config, HttpRangeBridge, RpcClient, __version__
+    from spectre_lt.daemon import LtDaemon
+
+    if __version__ != version:
+        raise RuntimeError(f'Expected {version}, imported {__version__}')
+    cfg = Config(state_dir=Path.cwd() / 'state', data_dir=Path.cwd() / 'data',
+                 stream_tmp_dir=Path.cwd() / 'tmp', sock_path=Path.cwd() / 'ctl.sock',
+                 listen_interfaces=f'{IP}:6881', enable_dht=False)
+    daemon = LtDaemon(config=cfg)
+    daemon.start()
+    stack.callback(daemon.stop)
+    rpc = RpcClient(sock_path=cfg.sock_path)
+    bridge = HttpRangeBridge(port=0, rpc_client=rpc)
+    for server in (daemon, bridge):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    stack.callback(bridge.shutdown)
+
+    def add():
+        result = rpc.call('claim', torrent_b64=base64.b64encode(raw).decode(), file_index=0, intent='play')
+        h = result['hash']
+
+        def cached(offset):
+            return rpc.call('status', hash=h, file_index=0, lead_from_byte=offset, compact=True)['lead_bytes'] > 0
+
+        return f'http://127.0.0.1:{bridge.server_address[1]}/stream/{h}/0', cached
+
+    return add
+
+
+def sequential(stack, raw):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from bench_seek import SequentialBaselineServer
+
+    def add():
+        server = SequentialBaselineServer(raw, Path.cwd(), peer_ip=IP)
+        stack.callback(server.close)
+        return server.url, lambda offset: server.handle.have_piece(offset // server.piece_len)
+
+    return add
+
+
+def torrserver(stack, binary, raw):
+    base = 'http://127.0.0.1:8090'
+    log = stack.enter_context(open('server.log', 'wb'))
+    proc = subprocess.Popen([binary, '--ip', '127.0.0.1', '--path', os.getcwd()],
+                            stdout=log, stderr=subprocess.STDOUT)
+
+    def stop():
+        proc.terminate()
+        try:
+            proc.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+    stack.callback(stop)
+    for _ in range(100):
+        try:
+            with urlopen(base + '/echo', timeout=1):
+                break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        raise RuntimeError('TorrServer failed to start')
+
+    def add():
+        body = (b'--swarm\r\nContent-Disposition: form-data; name="save"\r\n\r\ntrue\r\n'
+                b'--swarm\r\nContent-Disposition: form-data; name="file"; filename="sample.torrent"\r\n'
+                b'Content-Type: application/x-bittorrent\r\n\r\n' + raw + b'\r\n--swarm--\r\n')
+        req = Request(base + '/torrent/upload', body, {'Content-Type': 'multipart/form-data; boundary=swarm'})
+        with urlopen(req, timeout=LIMIT) as response:
+            h = json.load(response)['hash']
+
+        def cached(offset):
+            data = json.dumps({'action': 'get', 'hash': h}).encode()
+            with urlopen(Request(base + '/cache', data, {'Content-Type': 'application/json'}), timeout=3) as response:
+                state = json.load(response)
+            return str(offset // state['PiecesLength']) in state['Pieces']
+
+        return f'{base}/stream/sample.mkv?link={h}&index=1&play', cached
+
+    return add
+
+
+def timeout(*_):
+    raise TimeoutError('deadline')
+
+
+def read(url, src, offset, length, started):
+    end = offset + length - 1
+    req = Request(url, headers={'Range': f'bytes={offset}-{end}'})
+    with urlopen(req, timeout=LIMIT) as response:
+        if response.status != 206 or response.headers['Content-Range'] != f'bytes {offset}-{end}/{os.fstat(src.fileno()).st_size}':
+            raise OSError('invalid HTTP range')
+        data = response.read(length + 1)
+    elapsed = time.monotonic() - started
+    src.seek(offset)
+    if len(data) != length or data != src.read(length):
+        raise OSError('incorrect bytes')
+    return round(elapsed, 6)
+
+
+def measure(add, src):
+    signal.signal(signal.SIGALRM, timeout)
+    samples = []
+    url = cached = None
+    counter = Path('/sys/class/net/v0/statistics/rx_bytes')
+    initial = int(counter.read_text())
+    for offset in OFFSETS:
+        if offset and url is None:
+            samples.append({'offset': offset, 'seconds': None, 'error': 'add failed'})
+            continue
+        if offset and cached(offset):
+            raise RuntimeError(f'Already buffered at {offset}')
+        start = time.monotonic()
+        signal.alarm(LIMIT)
+        try:
+            if not offset:
+                url, cached = add()
+            seconds = read(url, src, offset, 4 * MIB, start)
+            sample = {'offset': offset, 'seconds': seconds}
+        except (OSError, HTTPException) as exc:
+            sample = {'offset': offset, 'seconds': None, 'error': type(exc).__name__ + ': ' + str(exc)}
+        finally:
+            signal.alarm(0)
+        sample['received_bytes'] = int(counter.read_text()) - initial
+        samples.append(sample)
+        if offset != OFFSETS[-1] and sample['seconds'] is not None:
+            signal.alarm(LIMIT)
+            try:
+                read(url, src, offset + 4 * MIB, 4 * MIB, time.monotonic())
+            except (OSError, HTTPException) as exc:
+                sample['continuation_error'] = str(exc)
+            finally:
+                signal.alarm(0)
+    return samples
+
+
+if __name__ == '__main__':
+    root, size, engine, binary = sys.argv[1:]
+    root = Path(root)
+    raw = (root / f'{size}.torrent').read_bytes()
+    with ExitStack() as stack, (root / 'sample.mkv').open('rb') as src:
+        if engine == 'sequential':
+            add = sequential(stack, raw)
+        elif engine == 'TorrServer':
+            add = torrserver(stack, binary, raw)
+        else:
+            add = spectre(stack, root, engine, raw)
+        print(json.dumps(measure(add, src)), flush=True)

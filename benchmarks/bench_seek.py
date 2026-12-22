@@ -549,7 +549,7 @@ def _measure_url(
 class SequentialBaselineServer:
     """Baseline sequential libtorrent 2.0 + HTTP Range bridge (first/last piece priority, no deadlines)."""
 
-    def __init__(self, raw_torrent: bytes, tmp_dir: Path, bind_ip: str = '127.0.0.1'):
+    def __init__(self, raw_torrent: bytes, tmp_dir: Path, bind_ip: str = '127.0.0.1', *, peer_ip: str = '127.0.0.1'):
         self.tmp_dir = tmp_dir
         self.ti = lt.torrent_info(raw_torrent)
         self.piece_len = self.ti.piece_length()
@@ -558,7 +558,7 @@ class SequentialBaselineServer:
         self.port = _pick_port(bind_ip)
         self.stop_ev = threading.Event()
         self.sess = lt.session({
-            'listen_interfaces': f'127.0.0.1:{_pick_port("127.0.0.1")}',
+            'listen_interfaces': f'{peer_ip}:{_pick_port(peer_ip)}',
             'enable_dht': False,
             'enable_lsd': False,
             'enable_upnp': False,

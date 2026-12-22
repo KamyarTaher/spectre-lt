@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Run as a regular user. Only namespace and link management use sudo.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+out=${OUT:-swarm.json}
+binary=${TORRSERVER:-}
+if [[ -n $binary ]]; then
+    binary=$(realpath "$binary")
+    test -x "$binary"
+fi
+[[ $EUID != 0 ]] || { echo "Run as a regular user with sudo access" >&2; exit 1; }
+sudo -n true
+work=$(mktemp -d "${TMPDIR:-/tmp}/slt.XXXXXXXX")
+names=()
+workers=()
+cleanup() {
+    trap - EXIT INT TERM HUP
+    set +e
+    for pid in "${workers[@]}"; do kill "$pid" 2>/dev/null; done
+    for ns in "${names[@]}"; do
+        sudo -n ip netns pids "$ns" | xargs -r kill -KILL 2>/dev/null
+        sudo -n ip netns del "$ns"
+    done
+    wait
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+new_ns() {
+    sudo -n ip netns add "$1"
+    names+=("$1")
+    sudo -n ip -n "$1" link set lo up
+}
+inside() {
+    local ns=$1
+    shift
+    sudo -n ip netns exec "$ns" setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+        env HOME="$work" TMPDIR="$work" nice -n 10 python3 -B "$@"
+}
+node() {
+    local ns=$prefix$1
+    new_ns "$ns"
+    sudo -n ip link add v0 netns "$ns" type veth peer name "p$1" netns "$hub"
+    sudo -n ip -n "$ns" addr add "$2/24" dev v0
+    sudo -n ip -n "$ns" link set v0 up
+    sudo -n ip -n "$hub" link set "p$1" master br0 up
+}
+setup() {
+    local prefix="${work##*/}-$1-" dir=$work/$1
+    local hub=${prefix}hub
+    mkdir "$dir"
+    new_ns "$hub"
+    sudo -n ip -n "$hub" link add br0 type bridge
+    sudo -n ip -n "$hub" addr add 10.99.0.1/24 dev br0
+    sudo -n ip -n "$hub" link set br0 up
+    node client 10.99.0.2
+    sudo -n ip netns exec "$hub" tc qdisc add dev pclient root netem \
+        delay 4ms 2ms distribution normal loss 0.03% rate 300mbit limit 4000
+    sudo -n ip netns exec "${prefix}client" tc qdisc add dev v0 root netem \
+        delay 3ms 1ms distribution normal rate 300mbit limit 4000
+    inside "$hub" "$here/peers.py" serve "$dir" </dev/null &
+    while read -r name ip rtt rate transport; do
+        node "$name" "$ip"
+        sudo -n ip netns exec "$prefix$name" tc qdisc add dev v0 root netem \
+            delay "$((rtt - 7))ms" rate "${rate}mbit" limit 20000
+        inside "$prefix$name" "$here/peers.py" seed "$dir" "$1" "$ip" "$transport" </dev/null &
+    done < "$here/seeds.txt"
+    for ((i=0; i<200; i++)); do
+        ready=("$dir"/*.ready)
+        if (( ${#ready[@]} == 15 )); then return; fi
+        sleep 0.1
+    done
+    echo "Peers failed to start" >&2
+    exit 1
+}
+
+for version in 0.1.0:356d0c7 0.2.0:e96a016; do
+    mkdir "$work/${version%:*}"
+    git -C "$here/../.." archive "${version#*:}" spectre_lt | tar -x -C "$work/${version%:*}"
+done
+nice -n 10 python3 -B "$here/peers.py" make "$work"
+sizes=(1 4 16)
+for size in "${sizes[@]}"; do setup "$size"; done
+for index in "${!sizes[@]}"; do
+    size=${sizes[index]}
+    inside "${work##*/}-$size-client" "$here/run.py" "$work" "$size" "$index" "${ROUNDS:-4}" "$binary" &
+    workers+=("$!")
+done
+for pid in "${workers[@]}"; do wait "$pid"; done
+workers=()
+python3 -B "$here/run.py" report "$work" "$out"
