@@ -1,5 +1,5 @@
 """Process-wide byte accounting for immutable, independently verified file slices."""
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 import threading
 import weakref
@@ -28,12 +28,13 @@ class VerifiedRAM:
     _lock = threading.Lock()
     _lru = OrderedDict()
     _total = 0
+    _dead = deque()  # entries of collected streams, still counted in _total
 
     def __init__(self):
         self._entries = OrderedDict()
         self._token = object()
         # The global index contains the entries, never the stream or torrent.
-        weakref.finalize(self, self._clear, self._token, self._entries)
+        weakref.finalize(self, self._collect, self._token, self._entries)
 
     @classmethod
     def _discard(cls, token, entries, idx):
@@ -49,6 +50,23 @@ class VerifiedRAM:
     @classmethod
     def _clear(cls, token, entries):
         with cls._lock:
+            for idx in list(entries):
+                cls._discard(token, entries, idx)
+
+    @classmethod
+    def _collect(cls, token, entries):
+        # A garbage collection can start inside put(), in the very thread that holds the lock.
+        cls._dead.append((token, entries))
+        if cls._lock.acquire(blocking=False):
+            try:
+                cls._bury()
+            finally:
+                cls._lock.release()
+
+    @classmethod
+    def _bury(cls):
+        while cls._dead:
+            token, entries = cls._dead.popleft()
             for idx in list(entries):
                 cls._discard(token, entries, idx)
 
@@ -85,6 +103,7 @@ class VerifiedRAM:
         if not size or size > min(STREAM_LIMIT, GLOBAL_LIMIT):
             return
         with self._lock:
+            self._bury()
             if idx in self._entries:
                 return  # Same piece hash, even if a second alert arrived.
             used = sum(len(e.data) for e in self._entries.values())

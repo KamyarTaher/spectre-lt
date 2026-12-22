@@ -360,6 +360,24 @@ class StreamingPaths(unittest.TestCase):
             caches[0].release(1)
             self.assertEqual(_ram.VerifiedRAM._total, 0)
 
+    def test_stream_collected_while_the_cache_lock_is_held(self):
+        before = _ram.VerifiedRAM._total
+        cache, other = _ram.VerifiedRAM(), _ram.VerifiedRAM()
+        cache.put(1, b'a' * 8)
+
+        def collect():
+            nonlocal cache
+            with _ram.VerifiedRAM._lock:
+                cache = None  # As a garbage collection started by put() would.
+
+        thread = threading.Thread(target=collect, daemon=True)
+        thread.start()
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        other.put(1, b'b' * 4)
+        self.assertEqual(_ram.VerifiedRAM._total, before + 4)
+        other.clear()
+
     def test_blocking_handle_calls_outside_condition(self):
         self.install(MIB, [('first.mkv', 20 * MIB), ('last.mkv', 20 * MIB)])
 
