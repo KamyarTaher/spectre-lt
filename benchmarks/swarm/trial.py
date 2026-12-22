@@ -20,6 +20,19 @@ IP = '10.99.0.2'
 OFFSETS = [0] + [n * MIB + 700_000 for n in (769, 1158, 1027, 1533, 1401)]
 
 
+def buffered(handle, idx, engine=None):
+    # Match TorrServer /cache, where a single written block counts. First
+    # inspect partial pieces, then completed ones in case a hash just passed.
+    if engine is not None and hasattr(engine, '_partial_pieces'):
+        queue = engine._partial_pieces(handle)
+    elif engine is not None and hasattr(engine, '_watch_blocks'):
+        raise RuntimeError('Block reader lacks serialized queue snapshots')
+    else:
+        queue = handle.get_download_queue()  # Single caller on 0.1, 0.2 and sequential.
+    return any(row['piece_index'] == idx and any(b['state'] >= 2 for b in row['blocks'])
+               for row in queue) or handle.have_piece(idx)
+
+
 def spectre(stack, root, version, raw, **mode):
     sys.path.insert(0, str(root / version))
     from spectre_lt import Config, HttpRangeBridge, RpcClient, __version__
@@ -44,7 +57,8 @@ def spectre(stack, root, version, raw, **mode):
         h = result['hash']
 
         def cached(offset):
-            return rpc.call('status', hash=h, file_index=0, lead_from_byte=offset, compact=True)['lead_bytes'] > 0
+            mt = daemon.engine._lookup_mt(h)
+            return buffered(mt.handle, offset // mt.piece_length, daemon.engine)
 
         return f'http://127.0.0.1:{bridge.server_address[1]}/stream/{h}/0', cached
 
@@ -71,12 +85,12 @@ def sequential(stack, raw):
     def add():
         server = SequentialBaselineServer(raw, Path.cwd(), peer_ip=IP)
         stack.callback(server.close)
-        return server.url, lambda offset: server.handle.have_piece(offset // server.piece_len)
+        return server.url, lambda offset: buffered(server.handle, offset // server.piece_len)
 
     return add
 
 
-def torrserver(stack, binary, raw):
+def torrserver(stack, binary, raw, *, verified=False):
     base = 'http://127.0.0.1:8090'
     log = stack.enter_context(open('server.log', 'wb'))
     proc = subprocess.Popen([binary, '--ip', '127.0.0.1', '--path', os.getcwd()],
@@ -99,6 +113,22 @@ def torrserver(stack, binary, raw):
             time.sleep(0.1)
     else:
         raise RuntimeError('TorrServer failed to start')
+
+    def settings(action, **kwargs):
+        req = Request(base + '/settings', json.dumps(dict(action=action, **kwargs)).encode(),
+                      {'Content-Type': 'application/json'})
+        with urlopen(req, timeout=8) as response:
+            return json.load(response) if action == 'get' else response.read()
+
+    # Keep the default comparison. For the other arm change just the
+    # reader mode before adding a torrent, then check what the server kept.
+    current = settings('get')
+    if current.get('ResponsiveMode') is not True:
+        raise RuntimeError('Unexpected TorrServer default read mode')
+    if verified:
+        settings('set', sets={**current, 'ResponsiveMode': False})
+        if settings('get').get('ResponsiveMode') is not False:
+            raise RuntimeError('TorrServer did not disable ResponsiveMode')
 
     def add():
         body = (b'--swarm\r\nContent-Disposition: form-data; name="save"\r\n\r\ntrue\r\n'
@@ -183,8 +213,8 @@ if __name__ == '__main__':
     with ExitStack() as stack:
         if engine == 'sequential':
             add = sequential(stack, raw)
-        elif engine == 'TorrServer':
-            add = torrserver(stack, binary, raw)
+        elif engine in ('TorrServer', 'TorrServer/verified'):
+            add = torrserver(stack, binary, raw, verified=engine == 'TorrServer/verified')
         elif engine.endswith('verified'):
             tree, _, mode = engine.rpartition('/')
             add = spectre(stack, root, tree or 'head', raw, verified=mode == 'verified')
@@ -196,7 +226,7 @@ if __name__ == '__main__':
             sys.path.append(str(Path(__file__).resolve().parents[1]))
             from bench_seek import ffmpeg_decode_frame
 
-            targets = json.loads((root / 'frames.json').read_text())['targets']
+            targets = json.loads((root / f'order-{size}.json').read_text())
             counter = Path('/sys/class/net/v0/statistics/rx_bytes')
             samples = frames.measure(add, targets[int(first):], ffmpeg_decode_frame, counter)
         else:

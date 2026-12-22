@@ -506,6 +506,7 @@ def ffmpeg_continuous_decode(
 def _measure_url(
     url: str,
     *,
+    started: float,
     use_ffmpeg: bool,
     ffmpeg_bin: str | None,
     src_path: Path,
@@ -513,11 +514,20 @@ def _measure_url(
     seek_targets_s: list[float],
     timeout_s: float,
 ) -> dict:
-    res = {}
+    add_s = time.monotonic() - started
+    remaining = max(0.0, timeout_s - add_s)
+    if not remaining:
+        dt0, ok0, err0 = 0.0, False, 'add exceeded start deadline'
+    elif use_ffmpeg:
+        dt0, ok0, err0 = ffmpeg_decode_frame(ffmpeg_bin, url, seek_s=None, timeout_s=remaining)
+    else:
+        dt0, ok0, err0 = probe_synthetic_open(url, src_path, file_size, remaining)
+    duration = time.monotonic() - started
+    if duration >= timeout_s:
+        ok0, err0 = False, f'timeout>{timeout_s}s'
+    res = dict(add_s=round(add_s, 6), after_add_s=round(dt0, 6) if ok0 else None,
+               start_s=round(duration, 3) if ok0 else None, start_err=err0)
     if use_ffmpeg:
-        dt0, ok0, err0 = ffmpeg_decode_frame(ffmpeg_bin, url, seek_s=None, timeout_s=timeout_s)
-        res['start_s'] = round(dt0, 3) if ok0 else None
-        res['start_err'] = err0
         for idx, t_s in enumerate(seek_targets_s):
             dt, ok, err = ffmpeg_decode_frame(ffmpeg_bin, url, seek_s=t_s, timeout_s=timeout_s)
             res[f'seek_{idx}_s'] = round(dt, 3) if ok else None
@@ -528,9 +538,6 @@ def _measure_url(
         res['cont_s'] = round(dt_c, 3) if ok_c else None
         res['cont_err'] = err_c
     else:
-        dt0, ok0, err0 = probe_synthetic_open(url, src_path, file_size, timeout_s)
-        res['start_s'] = round(dt0, 3) if ok0 else None
-        res['start_err'] = err0
         seek_len = min(512 * 1024, max(64 * 1024, file_size // 32))
         offsets = [int(file_size * 0.50), int(file_size * 0.75)]
         for idx, off in enumerate(offsets):
@@ -705,6 +712,11 @@ def run_spectre_lt_trial(
     bridge_thread = None
     try:
         rpc = RpcClient(sock_path=cfg.sock_path)
+        bridge = HttpRangeBridge(host='127.0.0.1', port=0, rpc_client=rpc, verified=verified)
+        http_port = bridge.server_address[1]
+        bridge_thread = threading.Thread(target=bridge.serve_forever, daemon=True)
+        bridge_thread.start()
+        started = time.monotonic()
         claim_res = rpc.call(
             'claim',
             torrent_b64=base64.b64encode(raw_torrent).decode('ascii'),
@@ -713,12 +725,8 @@ def run_spectre_lt_trial(
         )
         if not claim_res.get('ok'):
             raise RuntimeError(f'spectre-lt claim failed: {claim_res}')
-        bridge = HttpRangeBridge(host='127.0.0.1', port=0, rpc_client=rpc, verified=verified)
-        http_port = bridge.server_address[1]
-        bridge_thread = threading.Thread(target=bridge.serve_forever, daemon=True)
-        bridge_thread.start()
         url = f'http://127.0.0.1:{http_port}/stream/{infohash}/0'
-        return _measure_url(url, **measure_kwargs)
+        return _measure_url(url, started=started, **measure_kwargs)
     finally:
         if bridge:
             try:
@@ -732,9 +740,10 @@ def run_spectre_lt_trial(
 
 
 def run_sequential_trial(raw_torrent: bytes, tmp_dir: Path, *, measure_kwargs: dict) -> dict:
+    started = time.monotonic()
     srv = SequentialBaselineServer(raw_torrent, tmp_dir)
     try:
-        return _measure_url(srv.url, **measure_kwargs)
+        return _measure_url(srv.url, started=started, **measure_kwargs)
     finally:
         srv.close()
 
@@ -795,6 +804,9 @@ def run_torrserver_trial(
             headers={'Content-Type': 'application/json'},
         )
         urllib.request.urlopen(req_set, timeout=5).read()
+        with urllib.request.urlopen(req_get, timeout=5) as r:
+            if json.load(r).get('ResponsiveMode') is not bool(responsive_mode):
+                raise RuntimeError('TorrServer read mode did not take effect')
 
         boundary = '----SpectreBenchBoundary7MA4YWxkTrZu0gW'
         body = (
@@ -809,11 +821,12 @@ def run_torrserver_trial(
             data=body,
             headers={'Content-Type': f'multipart/form-data; boundary={boundary}'},
         )
+        started = time.monotonic()
         with urllib.request.urlopen(up_req, timeout=15) as r:
             up_resp = json.loads(r.read().decode())
         h = up_resp.get('hash') or infohash
         url = f'{base}/stream/sample.mkv?link={h}&index=1&play'
-        return _measure_url(url, **measure_kwargs)
+        return _measure_url(url, started=started, **measure_kwargs)
     finally:
         proc.terminate()
         try:
@@ -1069,8 +1082,8 @@ def main(argv=None):
                     'libtorrent': getattr(lt, '__version__', 'unknown'),
                 },
                 'methodology_notes': (
-                    'Each engine begins fetching when claimed/added and is timed across '
-                    'start -> seek@50% -> seek@75% -> post-seek decode in alternating run order. '
+                    'Start includes claim, upload or sequential server creation, then first decode or open. '
+                    'add_s and after_add_s expose both phases. Each seek reopens the URL. '
                     'SequentialBaselineServer polls have_piece() at 20 ms intervals.'
                 ),
                 'media': {

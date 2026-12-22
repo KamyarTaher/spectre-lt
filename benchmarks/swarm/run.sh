@@ -120,8 +120,11 @@ default="0.2.0 unverified sequential"
 read -ra engines <<< "${ENGINES:-$default}"
 for version in 0.1.0:356d0c7 0.2.0:e96a016 head:HEAD ${REFS:-}; do
     mkdir "$work/${version%:*}"
-    git -C "$here/../.." archive "${version#*:}" spectre_lt | tar -x -C "$work/${version%:*}"
+    revision=$(git -C "$here/../.." rev-parse --verify "${version#*:}^{commit}")
+    printf '%s\n' "$revision" > "$work/${version%:*}/revision.txt"
+    git -C "$here/../.." archive "$revision" spectre_lt | tar -x -C "$work/${version%:*}"
 done
+cp "$seeds" "$work/peers.txt"
 if [[ $profile != bytes ]]; then
     if [[ -n ${FRAME_MEDIA:-} ]]; then
         # All full seeds use the same existing fixture. No copy per seed or profile.

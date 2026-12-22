@@ -24,8 +24,8 @@ defaults:
 jobs:
   first-frame:
     name: First frame (${{ matrix.profile }}, ${{ matrix.pieces }} MiB pieces)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    runs-on: ubuntu-26.04
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -55,7 +55,7 @@ jobs:
         env:
           SIZES: ${{ matrix.pieces }}
           ENGINES: 0.2.0 verified unverified
-          ROUNDS: 4
+          ROUNDS: 5  # as many as there are targets, so that each comes first once
         run: |
           mkdir "$RUNNER_TEMP/work"
           for _ in $(seq 60); do
@@ -78,7 +78,7 @@ jobs:
 
   loopback:
     name: Loopback, slow seed on ${{ matrix.slow_ip }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -102,7 +102,7 @@ jobs:
         run: |
           python3 benchmarks/bench_seek.py --runs 3 --fast-mibps 8 --slow-kibps 150 \
             --slow-ip ${{ matrix.slow_ip }} --torrserver-bin "$RUNNER_TEMP/TorrServer" \
-            --engines 'spectre-lt,TorrServer (Responsive),TorrServer (SHA-1 verified)' \
+            --engines 'spectre-lt,spectre-lt (unverified),TorrServer (Responsive),TorrServer (SHA-1 verified)' \
             --out-json loopback.json | tee run.log
           { echo '```'; tail -20 run.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 

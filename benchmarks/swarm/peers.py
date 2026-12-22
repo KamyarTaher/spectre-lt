@@ -1,5 +1,6 @@
 """Synthetic fixture and isolated peers. Run via run.sh."""
 import json
+import os
 from pathlib import Path
 import random
 import sys
@@ -43,6 +44,12 @@ def serve(root, seeds):
     peers = [(line.split()[1], 6881) for line in Path(seeds).read_text().splitlines()]
     directory = bench_seek.LocalTracker('10.99.0.1', peers, port=7000)
     directory.start()
+    # Share the hub's PID so the runner can sample its per-link counters
+    # without adding traffic, timers or a profiling proxy to the player.
+    hub = root / 'hub.json'
+    hub.write_text(json.dumps(dict(pid=os.getpid(), links={
+        'p' + line.split()[0]: line.split()[1] for line in Path(seeds).read_text().splitlines()
+    })))
     (root / 'hub.ready').touch()
     threading.Event().wait()
 

@@ -11,6 +11,15 @@ from benchmarks.swarm import frames, preflight, pressure, run, trial
 
 
 class SwarmTests(unittest.TestCase):
+    def test_tracker_addresses_remain_distinct_after_bep40_mask(self):
+        # A wildcard listener in an isolated namespace can be outside the seeds' /16.
+        # tsynik/torrent v1.2.34 keys pending peers solely by their BEP 40 priority.
+        for profile in ('thin', 'seeds'):
+            lines = Path(run.__file__).with_name(profile + '.txt').read_text().splitlines()
+            addresses = [line.split()[1] for line in lines]
+            self.assertEqual(len({int(ip.rsplit('.', 1)[1]) & 0x55 for ip in addresses}), len(lines))
+            self.assertFalse({'10.99.0.1', '10.99.0.2'}.intersection(addresses))
+
     def test_failures_keep_their_ranks(self):
         def stats(times):
             return run.stats([{'seconds': x} for x in times]).split()
@@ -18,6 +27,16 @@ class SwarmTests(unittest.TestCase):
         self.assertEqual(stats([1, 2, 3, None]), ['2.500', 'FAIL', '4', '1'])
         self.assertEqual(stats([*range(1, 19), None, None]), ['10.500', '18.000', '20', '2'])
         self.assertEqual(stats([None] * 20), ['FAIL', 'FAIL', '20', '20'])
+
+    def test_hub_counters_exclude_the_client_and_use_rx(self):
+        hub = {'pid': 123, 'links': {'ps1': '10.99.0.4'}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(run, 'Path') as proc:
+            root = Path(tmp)
+            (root / '1').mkdir()
+            (root / '1' / 'hub.json').write_text(json.dumps(hub))
+            proc.return_value.read_text.return_value = 'a\nb\n ps1: 103 2 3\n pclient: 999 2 3\n'
+            self.assertEqual(run.seed_rx(root, '1'), {'10.99.0.4': 103})
+            proc.assert_called_once_with('/proc/123/net/dev')
 
     def test_requires_matching_http_range_and_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -44,6 +63,17 @@ class SwarmTests(unittest.TestCase):
 
 
 class FrameTests(unittest.TestCase):
+    def test_partial_landing_counts_even_when_it_has_not_hashed(self):
+        handle, engine = Mock(), Mock()
+        handle.have_piece.return_value = False
+        for state in (0, 1, 2, 3):
+            engine._partial_pieces.return_value = [dict(piece_index=9, blocks=[dict(state=state)])]
+            self.assertEqual(trial.buffered(handle, 9, engine), state >= 2)
+            self.assertFalse(trial.buffered(handle, 8, engine))
+        handle.get_download_queue.assert_not_called()
+        handle.have_piece.return_value = True
+        self.assertTrue(trial.buffered(handle, 8, engine))
+
     def test_seek_checks_keyframe_before_target(self):
         packets = [
             dict(flags='K__', pts_time='2.021', pos='100'),
@@ -71,6 +101,23 @@ class FrameTests(unittest.TestCase):
             call('ffmpeg', 'url', seek_s=2.5, timeout_s=20),
         ])
 
+    def test_first_target_rotates_in_step_for_every_engine(self):
+        seen = []
+
+        def viewing(root, size, engine, binary, first):
+            order = json.loads((root / f'order-{size}.json').read_text())
+            seen.append((engine, order[0]))
+            return [{'seconds': 1}] * 6
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(run, 'viewing', viewing), patch('builtins.print'):
+            root = Path(tmp)
+            (root / 'frames.json').write_text(json.dumps({'targets': [1, 2, 3, 4, 5]}))
+            with patch.object(run, 'pressure') as metrics, patch.object(run, 'seed_rx', create=True, return_value={}):
+                metrics.interval.return_value = {}
+                run.run(root, '16', 0, 5, '', 'verified', 'unverified')
+        for mode in ('verified', 'unverified'):
+            self.assertEqual([target for engine, target in seen if engine == mode], [1, 2, 3, 4, 5])
+
     def test_resumes_at_first_cached_target_and_keeps_both_starts(self):
         def viewing(root, size, engine, binary, first):
             return [{'seconds': 1, 'seek_s': None}] + [
@@ -80,7 +127,8 @@ class FrameTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(run, 'viewing', viewing), patch('builtins.print'):
             root = Path(tmp)
             (root / 'frames.json').write_text(json.dumps({'targets': [1, 2, 3, 4, 5]}))
-            with patch.object(run, 'pressure') as metrics, patch.dict('os.environ', STREAM_ONLY='0'):
+            with patch.object(run, 'pressure') as metrics, patch.object(run, 'seed_rx', return_value={}), \
+                    patch.dict('os.environ', STREAM_ONLY='0'):
                 metrics.interval.return_value = {}
                 run.run(root, '4', 0, 1, '', '0.2.0', 'sequential')
             rows = json.loads((root / '4.json').read_text())['trials']
