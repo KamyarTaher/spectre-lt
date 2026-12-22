@@ -75,7 +75,8 @@ def report(root, out):
     results = dict(date=str(datetime.date.today()), kernel=platform.release(),
                    python=platform.python_version(), libtorrent=lt.version, pieces={})
     group = pressure.slice_dir()
-    results['slice'] = {k: (group / k).read_text().strip() for k in ('cpu.weight', 'cpu.max', 'io.weight')}
+    controls = ('cpu.weight', 'cpu.max', 'io.weight', 'memory.max', 'memory.swap.max', 'memory.peak')
+    results['slice'] = {k: (group / k).read_text().strip() for k in controls}
     if (root / 'frames.json').exists():
         results.update(json.loads((root / 'frames.json').read_text()))
     for size in (1, 4, 16):

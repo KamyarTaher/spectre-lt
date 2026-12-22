@@ -15,8 +15,8 @@ trap 'exit 130' HUP TERM INT
 # experiment to six CPUs' worth of time and give other workloads I/O priority.
 sudo -n busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
     org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' \
-    "$slice" fail 4 CPUWeight t 10000 CPUQuotaPerSecUSec t 6000000 \
-    CPUQuotaPeriodUSec t 10000 IOWeight t 10 0 >/dev/null
+    "$slice" fail 6 CPUWeight t 10000 CPUQuotaPerSecUSec t 6000000 \
+    CPUQuotaPeriodUSec t 10000 IOWeight t 10 MemoryMax t 8589934592 MemorySwapMax t 0 0 >/dev/null
 trap stop_slice EXIT
 sudo -n systemd-run --scope --quiet --collect --unit="$name.scope" --slice="$slice" \
     setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups --reset-env \

@@ -35,16 +35,19 @@ fi
 sudo -n true
 work=$(mktemp -d "${TMPDIR:-/tmp}/slt.XXXXXXXX")
 names=()
-workers=()
+teardown() {
+    for ns in "${names[@]}"; do
+        sudo -n ip netns pids "$ns" | xargs -r kill -KILL 2>/dev/null || true
+        sudo -n ip netns del "$ns"
+    done
+    wait 2>/dev/null
+    names=()
+}
 cleanup() {
     trap - EXIT
     trap '' INT TERM HUP
     set +e
-    for ns in "${names[@]}"; do
-        sudo -n ip netns pids "$ns" | xargs -r kill -KILL 2>/dev/null
-        sudo -n ip netns del "$ns"
-    done
-    wait 2>/dev/null
+    teardown
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -119,11 +122,12 @@ if [[ $profile != bytes ]]; then
 fi
 python3 -B "$here/peers.py" make "$work" "$profile"
 sizes=(1 4 16)
-for size in "${sizes[@]}"; do setup "$size"; done
+# Keep only one swarm and one download directory resident at a time.
 for index in "${!sizes[@]}"; do
     size=${sizes[index]}
+    setup "$size"
     inside "${work##*/}-$size-client" "$here/run.py" "$work" "$size" "$index" "${ROUNDS:-4}" "$binary" &
-    workers+=("$!")
+    wait "$!"
+    teardown
 done
-for pid in "${workers[@]}"; do wait "$pid"; done
 python3 -B "$here/run.py" report "$work" "$out"

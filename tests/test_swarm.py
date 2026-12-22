@@ -94,6 +94,8 @@ class PressureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(pressure.os, 'getloadavg', return_value=(8, 5, 3)), \
                 patch.object(pressure.time, 'monotonic_ns', side_effect=[0, 2_000_000_000]):
             group = Path(tmp)
+            (group / 'cpu.stat').write_text('throttled_usec 500\n')
+            (group / 'memory.current').write_text('128000000\n')
             path = group / 'cpu.pressure'
             path.write_text('some avg10=4.35 avg60=4.02 avg300=1.20 total=100000\nfull avg10=1.25 total=12500\n')
             before = pressure.snapshot(group)

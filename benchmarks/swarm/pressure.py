@@ -17,7 +17,9 @@ def snapshot(group):
         kind, *fields = line.split()
         values = dict(field.split('=') for field in fields)
         psi[kind] = {key: int(value) if key == 'total' else float(value) for key, value in values.items()}
-    return dict(time_us=time.monotonic_ns() // 1000, loadavg=[round(n, 2) for n in os.getloadavg()],
+    cpu = dict(line.split() for line in (group / 'cpu.stat').read_text().splitlines())
+    return dict(memory_bytes=int((group / 'memory.current').read_text()), throttled_us=int(cpu['throttled_usec']),
+                time_us=time.monotonic_ns() // 1000, loadavg=[round(n, 2) for n in os.getloadavg()],
                 cpu_pressure=psi)
 
 

@@ -44,6 +44,8 @@ def seed(root, size, ip, transport):
     # Shape the link in the kernel. Leave libtorrent's send buffers alone.
     session = lt.session({
         'listen_interfaces': f'{ip}:6881',
+        # Read from the shared fixture without mapping a whole file per process.
+        'mmap_file_size_cutoff': 4 * 1024 * 1024,
         'enable_dht': False, 'enable_lsd': False, 'enable_natpmp': False, 'enable_upnp': False,
         'enable_incoming_utp': transport == 'both', 'enable_outgoing_utp': transport == 'both',
     })
