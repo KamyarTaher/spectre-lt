@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spectre-lt"
-version = "0.3.1"
+version = "0.4.0"
 description = "libtorrent 2.0 instant-seek BitTorrent streaming daemon and Python library"
 readme = "README.md"
 license = {text = "MIT"}

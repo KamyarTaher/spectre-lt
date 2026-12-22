@@ -6,6 +6,10 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 
 `spectre-lt` contains no media catalog, no metadata scraper, and no indexer integration.
 
+## 0.4.0
+
+Readers reconnect for up to 20 seconds after a socket failure. The daemon retries disk writes after 30 seconds and can rebuild a damaged resume file from stored torrent metadata. Subtitle reads leave the picture's cursor and deadlines alone. Reads are still verified by default.
+
 ## Why sequential download alone fails for random-seek playback
 
 Enabling `sequential_download` in libtorrent gets linear playback from byte 0 working, but breaks down on real media containers and interactive seeking:
@@ -31,7 +35,7 @@ Setting `disk_io_write_mode = enable_os_cache` keeps incoming block writes in th
 
 ### 3. Two-phase focused seeks and verified reads
 - **First-frame window and cruising pipeline.** During a cold open or while blocked on a missing seek piece `p`, `p` gets priority 7 and a zero deadline. The landing reservation covers `max(6 MiB, 8s * playback_bps)`, at most 16 MiB before piece rounding. Within that reservation, the scheduler requests at priority 2 the pieces covering 1 MiB from the read position or 200 ms of measured throughput, whichever is larger. This keeps peers busy on a fast line and limits queued data when a player jumps again. A piece large enough to hold the first frame gets a single successor, so fast peers can still rescue its last blocks from slow ones. Unrelated pieces are filtered to 0. Once cruising (`p` verified), the lookahead expands to 6 pieces ahead (`p+1` at priority 6, `p+2..p+6` at priority 2) for smooth continuous playback. Background torrents without active readers switch back to full-file priority 1 to complete to 100% seeding.
-- **Media bitrate.** The initial window includes at least one second of media when the bitrate is known, subject to the reservation cap. The player's bytes-per-second hint takes precedence. For Matroska files without a hint, the scheduler can estimate the average from the verified Segment Info duration and file size.
+- **Media bitrate.** The initial window includes one second of media by default, subject to the reservation cap. A player that needs two 2-second segments can pass `first_cuts_seconds=4` to `LtPieceFile` or `attach`. The player's bytes-per-second hint takes precedence. For Matroska files without a hint, the scheduler can estimate the average from the verified Segment Info duration and file size.
 - **Measuring the line.** The scheduler begins with the full landing reservation. It narrows the window only after 150 ms of measured traffic below 10 MiB/s. A faster burst can exhaust two minimum windows before the first verification, so it restores the full reservation immediately. Each peak expires after four seconds.
 - **A second deadline and one spare piece:** libtorrent cancels the requests in flight when an urgent piece enters an empty deadline list, so the piece after `p` is always due 1.5 s later. One more missing piece stays wanted at priority 1: with nothing left to want, libtorrent tells every peer it is not interested, and some then choke for ten seconds.
 - **Late blocks:** libtorrent hands out the blocks of an urgent piece in order, some to every peer, and asks for a late one again only after an average piece time. A 1 Mbit/s peer could so hold up a reader while the fast peers went on to the next piece. While a reader waits, the engine checks every 50 ms who holds its blocks. Once only slow peers do, and one three times faster has the piece and is serving us, for 40 ms on a fast line or while a film opens and for half a second on a slow line, it cancels the requests of that torrent and hands the blocks out again (`LT asked again` in the log). The wait on a slow line matters: what is already on its way arrives twice, and real peers are irregular. It then leaves the torrent alone for 0.1 s, twice as long each time the same piece stays held, up to a second.
@@ -54,7 +58,7 @@ Setting `disk_io_write_mode = enable_os_cache` keeps incoming block writes in th
 - Wired playback keeps unlimited rates and receive autotuning. Wi-Fi uses 256 KiB receive and 128 KiB send buffers, and a bounded cold-open boost to 30 MiB/s. Callers that pace a playback themselves can use `spectre_lt.config.compute_stream_dl_limit()`: once 20 s are verified ahead of the reader, it settles at 5 MiB/s or 1.25x to 1.8x the media bitrate, whichever is higher, so that later seeks are local. Disabling IP overhead charging prevents small upload caps from choking ACKs.
 - In `auto` mode, the supervisor checks the Linux default route and wireless interface at most once per second. It updates connection limits (180 Wi-Fi / 240 Ethernet), outgoing request queues (48 / 500) and idle limits. On Wi-Fi, 48 requests (768 KiB) per peer keep the last blocks of an urgent piece from waiting behind everything else its slowest peer was asked.
 - While any incomplete file has a live reader, background torrents yield to 64 KiB/s and four connection slots. Seeding slots reserve download capacity first so large seed libraries cannot exhaust the session connection cap.
-- Every wait for a missing piece ends with one `LT landed` log line: how long it took, how many bytes came in, and from how many peers.
+- The `LT landed` log records the wait after a seek, bytes received and peer count. `early=1` means a block arrived before verification.
 
 ### 6. Write-ahead SQLite ledger and parallel atomic fastresume
 - Every torrent goes through a WAL-mode SQLite ownership state machine (`CLAIMED -> LT_ACTIVE -> LT_SEEDING`, with `ABANDONING` for prebuffers) before touching libtorrent.
@@ -175,6 +179,10 @@ with LtPieceFile(meta['hash'], file_index=meta['file_index'], meta=meta, rpc_cli
     sample = stream.read(mid, 1024 * 1024)
 ```
 
+Use `stream.set_playback_hints(duration=seconds, seek_cues=pairs)` to supply a verified duration and index without seeking. Each pair holds a timestamp in seconds and a file byte offset. For subtitles or background work, pass `track_cursor=False` to `read()` or `chunks()`.
+
+When embedding `LtEngine`, pass `metadata_loader(infohash, file_index, file_size, file_name, *, cues)` to look up the same hints. Return a dict with `duration`, `playback_bps` or `seek_cues`. The engine sets `cues=True` on a far seek or aim. The optional `on_complete(infohash, name, *, is_pack)` callback can refresh a library after a file in a pack finishes or a completed download moves to permanent storage. It may run more than once.
+
 ### 4. Unverified reads (opt-in, faster seeks)
 
 By default every byte you read has passed the SHA-1 check of its piece, so a seek waits for a whole piece. `verified=False` hands a reader the 16 KiB blocks of a piece as soon as they are written to disk, before the piece is complete:
@@ -185,6 +193,8 @@ with LtPieceFile(meta['hash'], meta=meta, rpc_client=client, verified=False) as 
 ```
 
 The HTTP bridge takes `spectre-lt-http --unverified` (or `HttpRangeBridge(verified=False)`), and the `wait_piece` RPC takes `"verified": false`. Replies that hold such bytes are marked `"unverified": true` and may be shorter than `read_size`. The mode belongs to one reader: others on the same torrent keep their guarantee.
+
+You can also pass `verified=False` for one `read()` or `chunks()` call. If playback fails after early blocks, call `stream.distrust()` before `begin_selection()`. A true result forces verified reads for that file in this process for ten minutes. `blocks_allowed()` reports whether early blocks are available again. `jumps()` changes when the cursor moves to a new selection or seek. `handed_bytes(offset)` counts contiguous bytes consumed by the picture reader, including early blocks.
 
 **What you give up.** Any peer can put wrong bytes into what you read, and nothing tells you afterwards. In a video that is usually a glitch, but damage in the header or the index of a file can stop a player from opening it or seeking in it. Use it to watch, never to copy, hash, unpack or execute what you read.
 
