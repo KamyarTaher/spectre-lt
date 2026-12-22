@@ -9,9 +9,7 @@ import time
 DEFAULT_PORT = 6881
 PLAY_DL_LIMIT = 5 * 1024**2
 PLAY_CONCURRENT_BUFFER_DL_LIMIT = 8 * 1024**2
-PLAY_BUFFER_DL_LIMIT = 15 * 1024**2
-WIFI_TAIL_DL_LIMIT = 4 * 1024**2
-WIFI_BROWSE_DL_LIMIT = 2 * 1024**2
+PLAY_BUFFER_DL_LIMIT = 30 * 1024**2
 WIFI_IDLE_DL_LIMIT = 6 * 1024**2
 PLAY_UPLOAD_RATE_LIMIT = 256 * 1024
 IDLE_UPLOAD_RATE_LIMIT = 10 * 1024**2
@@ -101,8 +99,8 @@ def compute_stream_dl_limit(
 
     On Wi-Fi, an unthrottled swarm download can push local RTT above 200 ms and starve
     concurrent playback readers. During cold opens (opening=True), allow PLAY_BUFFER_DL_LIMIT
-    so initial buffering completes quickly, then step down as verified runway (lead_seconds)
-    grows while staying comfortably above 1.25x-1.8x media bitrate.
+    so initial buffering completes quickly, then build a runway (lead_seconds) and settle at
+    PLAY_DL_LIMIT or 1.25x-1.8x the media bitrate, whichever is higher.
     """
     if idle_dl_limit is None:
         idle_cap = WIFI_IDLE_DL_LIMIT if wireless else 0
@@ -117,20 +115,12 @@ def compute_stream_dl_limit(
         return max(1_500_000, math.ceil(1.25 * rate))
     if opening:
         return max(PLAY_BUFFER_DL_LIMIT, math.ceil(1.5 * rate))
-    if tail_pending and wireless:
-        return WIFI_TAIL_DL_LIMIT
     if concurrent_opening or tail_pending:
         return max(PLAY_CONCURRENT_BUFFER_DL_LIMIT, math.ceil(1.5 * rate))
     if isinstance(lead_seconds, (int, float)):
-        if lead_seconds >= 180:
-            return max(768 * 1024, math.ceil(1.25 * rate))
-        if lead_seconds >= 60:
-            return max(1536 * 1024, math.ceil(1.8 * rate))
-        if buffering or lead_seconds < 20:
+        if lead_seconds < 20 or (buffering and lead_seconds < 60):
             return max(PLAY_CONCURRENT_BUFFER_DL_LIMIT, math.ceil(1.5 * rate))
-        if rate < 3 * 1024**2:
-            return max(2560 * 1024, min(6 * 1024**2, math.ceil(2.2 * rate)))
-        return max(2560 * 1024, math.ceil(1.8 * rate))
+        return max(PLAY_DL_LIMIT, math.ceil((1.25 if lead_seconds >= 180 else 1.8) * rate))
     base = PLAY_BUFFER_DL_LIMIT if buffering else PLAY_DL_LIMIT
     return max(base, math.ceil(1.5 * rate))
 

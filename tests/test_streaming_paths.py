@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 from spectre_lt import _matroska, _ram, engine
 from spectre_lt.config import Config, PLAY_BUFFER_DL_LIMIT, PLAY_UPLOAD_RATE_LIMIT
 from spectre_lt.daemon import LtDaemon
-from spectre_lt.engine import LtEngine, ManagedTorrent, compute_window_locked
+from spectre_lt.engine import AIM_SECONDS, NEXT_DEADLINE_MS as NEXT, LtEngine, ManagedTorrent, compute_window_locked
 from spectre_lt.ledger import MAX_BINARY_FRAME_BYTES, Ledger, RpcClient
 from spectre_lt.stream import HttpRangeBridge, LtPieceFile
 from tests.test_engine import _FakeHandle, _FakeTorrentInfo
@@ -130,18 +130,20 @@ class StreamingPaths(unittest.TestCase):
     def test_small_piece_landing_promotion_and_unselected_pack(self):
         w = MIB // 2
         self.install(w, [('first.mkv', w * 8), ('second.mkv', w * 40), ('last.mkv', w * 8)], 1)
-        for left, expected in [(256 * 1024, [7, 2, 0, 0]), (256 * 1024 - 1, [7, 7, 2, 0])]:
+        # The first image takes 6 MiB, thirteen of these pieces. A short first slice brings the next piece along.
+        for left, expected in [(256 * 1024, [7] + [2] * 12), (256 * 1024 - 1, [7, 7] + [2] * 11)]:
             self.eng.seek_hint(HASH, 'r', 11 * w - left)
             p = 18
-            self.assertEqual(self.t.landing_windows['r'], tuple(range(p, p + 4)))
+            self.assertEqual(self.t.landing_windows['r'], tuple(range(p, p + 13)))
             prios, deadlines = self.window()
-            self.assertEqual(prios[p:p + 4], expected)
+            self.assertEqual(prios[p:p + 14], expected + [0])
             self.assertEqual(prios[:8] + prios[-8:], [0] * 16)
             self.assertEqual(prios[8:p], [0] * (p - 8))
-            self.assertEqual([i for i, ms in deadlines.items() if not ms], [p + i for i, v in enumerate(expected) if v == 7])
+            urgent = [p + i for i, v in enumerate(expected) if v == 7]
+            self.assertEqual(deadlines, {**dict.fromkeys(urgent, 0), urgent[-1] + 1: NEXT})
         with self.mt.cond:
             self.mt.record_verified_locked(p, time.monotonic())
-        self.assertEqual(self.window()[0][p:p + 4], [0, 7, 6, 2])
+        self.assertEqual(self.window()[0][p:p + 9], [0, 7, 6, 2, 2, 2, 2, 2, 0])
 
     def test_prefetch_and_prebuffer_stay_under_cap(self):
         for intent in ('prefetch', 'prebuffer'):
@@ -166,7 +168,7 @@ class StreamingPaths(unittest.TestCase):
             self.eng._apply_window(self.mt, force=True)
             self.assertEqual(self.mt.deadline_due, due)
             self.assertIn(('set_piece_deadline', 39, 310), self.handle.calls)
-            self.assertEqual(self.handle.calls[-1], ('piece_priority', 39, 6))
+            self.assertIn(('piece_priority', 39, 6), self.handle.calls)
             self.handle.calls.clear()
             self.eng.need_tail(HASH, 'r', urgent=True)
             self.assertIn(('reset_piece_deadline', 1), self.handle.calls)
@@ -187,7 +189,7 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual(self.t.cues_offset, offset)
         self.assertEqual(self.t.tail_pieces(), [30])
         self.assertEqual(self.window()[0][30], 6)
-        self.assertEqual(self.window()[0][38], 0)
+        self.assertNotIn(38, self.window()[1])
         self.t.learn_container(offset, bytes.fromhex('1c53bb6b 94'))
         self.assertEqual(self.t.tail_pieces(), [30, 31])
         for bad in (b'', b'ftyp' + opening, opening[:-1], b'\0' + opening, seek_head(99999999)):
@@ -516,8 +518,8 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual(params.flags, 1 | 4 | 8 | 16 | 32)
         self.assertEqual(params.file_priorities, [0, 1])
         self.assertEqual(params.piece_priorities[:3], [0, 0, 0])
-        self.assertEqual(params.piece_priorities[3:5], [7, 2])
-        self.assertTrue(all(p == 0 for p in params.piece_priorities[5:]))
+        self.assertEqual(params.piece_priorities[3:9], [7, 2, 2, 2, 2, 2])
+        self.assertTrue(all(p == 0 for p in params.piece_priorities[9:]))
         handle.resume.assert_called_once()
 
     def test_tracker_switch_checks_raw_magnet_and_global_before_claim(self):
@@ -552,20 +554,97 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual(res['hash'], HASH)
         self.assertEqual(params.flags, 4 | 8 | 16 | 32)
 
-    def test_cruising_ahead_six_vs_blocked_ahead_one(self):
+    def test_a_position_aimed_at_is_fetched_while_the_reader_goes_on(self):
+        """Pointing at the timeline moves the requests, never the reading position."""
+        rpc = LocalRPC(self.eng)
+        with self.mt.cond:
+            self.mt.record_verified_locked(0, time.monotonic())
+        self.eng.seek_hint(HASH, 'r', 0)
+        ask = dict(hash=HASH, reader_id='r', byte_offset=20 * MIB + 5)
+        with patch.object(engine.time, 'monotonic', return_value=100.0) as clock:
+            self.assertEqual(rpc.call('aim', **ask), {'ok': True, 'piece': 20})
+            prios, deadlines = self.window()
+            self.assertEqual(deadlines, {20: 0, 21: NEXT})
+            self.assertEqual(prios, [0] * 20 + [7] + [2] * 6 + [0] * 13)
+            self.assertEqual(self.t.reader_cursors, {'r': 0})
+            # The reader itself lacks a piece: it goes first.
+            self.t.reader_cursors['r'] = 1
+            self.assertIn(1, self.window()[1])
+            self.assertNotIn(20, self.window()[1])
+            self.t.reader_cursors['r'] = 0
+            self.assertIn(20, self.window()[1])
+            # Nobody points at it any more.
+            clock.return_value += AIM_SECONDS
+            self.assertNotIn(20, self.window()[1])
+            with self.mt.cond:
+                self.assertTrue(self.mt.expire_aims_locked(clock.return_value))
+            self.assertFalse(self.t.aims)
+            # The seek itself, or leaving, ends it too.
+            rpc.call('aim', **ask)
+            self.eng.seek_hint(HASH, 'r', 30 * MIB)
+            self.assertFalse(self.t.aims)
+            rpc.call('aim', **ask)
+            self.eng.detach(HASH, 'r')
+            self.assertFalse(self.t.aims)
+            self.assertFalse(rpc.call('aim', **ask)['ok'])
+
+    def test_a_file_reader_announces_a_position_and_survives_an_older_daemon(self):
+        rpc = LocalRPC(self.eng)
+        reader = LtPieceFile(HASH, reader_id='r', file_index=0, rpc_client=rpc)
+        with self.mt.cond:
+            self.mt.record_verified_locked(0, time.monotonic())
+        reader.aim(20 * MIB)
+        self.assertEqual(rpc.calls[-1], ('aim', dict(hash=HASH, reader_id='r', file_index=0, byte_offset=20 * MIB)))
+        self.assertIn('r', self.t.aims)
+        rpc.call = Mock(side_effect=ValueError('unknown command'))
+        reader.aim(-5)
+        self.assertEqual(rpc.call.call_args.kwargs['byte_offset'], 0)
+        reader.complete = True
+        reader.aim(9)
+        self.assertEqual(rpc.call.call_count, 1)
+
+    def test_a_torrent_that_wants_something_again_calls_the_peers_it_knows(self):
+        """libtorrent strikes known seeds off a finished torrent: the next episode of a finished
+        season, or the rest of a prebuffered title, would wait for strangers."""
+        self.eng._failcount = 3
+        self.mt.last_prios = [0] * 40
+        self.handle.set_max_connections = Mock()
+        self.eng._apply_window(self.mt)
+        self.eng.session.apply_settings.assert_called_once_with({'max_failcount': 4})
+        self.assertEqual(self.handle.set_max_connections.call_count, 2)
+        self.eng.seek_hint(HASH, 'r', 12 * MIB)
+        self.eng.session.apply_settings.assert_called_once()
+
+    def test_a_wait_leaves_one_line_with_its_length_and_its_peers(self):
+        with self.mt.cond:
+            self.mt.record_verified_locked(0, time.monotonic())
+        self.handle.status = lambda *a: SimpleNamespace(total_payload_download=3 * MIB)
+        self.handle.get_peer_info = lambda: [SimpleNamespace(flags=1 << 17, payload_down_speed=0),
+                                             SimpleNamespace(flags=0, payload_down_speed=900_000)]
+        self.eng.seek_hint(HASH, 'r', 12 * MIB)
+        self.eng._join_bg_threads()
+        self.handle.status = lambda *a: SimpleNamespace(total_payload_download=8 * MIB)
+        with self.assertLogs('spectre_lt.engine', 'INFO') as logs:
+            with self.mt.cond:
+                self.mt.record_verified_locked(12, time.monotonic())
+            self.eng._apply_window(self.mt)
+            self.eng._join_bg_threads()
+        self.assertRegex(logs.output[-1], r'landed \w+ f=0 p=12 wait=0\.\d+s got=5\.0MiB for=1\.0MiB peers=2 utp=1 sending=1')
+        self.assertFalse(self.t.landings)
+
+    def test_cruising_ahead_six_vs_blocked_on_the_first_image(self):
         self.install(width=2 * MIB, entries=[('movie.mkv', 40 * 2 * MIB)])
         now = time.monotonic()
         with self.mt.cond:
             self.mt.record_verified_locked(0, now)
             self.mt.record_verified_locked(1, now + 0.1)
 
-        # Blocked on a missing cursor piece -> razor-tight 2-piece window (ahead = 1).
+        # Blocked on a missing cursor piece -> all that the first image needs (6 MiB) is asked at once.
         self.eng.seek_hint(HASH, 'r', 10 * 2 * MIB)
         prios, deadlines = self.window()
-        self.assertEqual(deadlines, {10: 0})
-        self.assertEqual(prios[10], 7)
-        self.assertEqual(prios[11], 2)
-        self.assertTrue(all(p == 0 for p in prios[12:25]))
+        self.assertEqual(deadlines, {10: 0, 11: NEXT})
+        self.assertEqual(prios[10:13], [7, 2, 2])
+        self.assertTrue(all(p == 0 for p in prios[13:25]))
 
         # Cruising (cursor piece verified) -> widens lookahead to ahead = 6:
         # p at (7, 0), p+1 at 6, p+2..p+6 at 2, rest 0.
@@ -573,7 +652,7 @@ class StreamingPaths(unittest.TestCase):
             self.mt.record_verified_locked(10, now + 0.2)
             self.mt.record_verified_locked(11, now + 0.3)
         prios, deadlines = self.window()
-        self.assertEqual(deadlines, {12: 0})
+        self.assertEqual(deadlines, {12: 0, 13: NEXT})
         self.assertEqual(prios[12], 7)
         self.assertEqual(prios[13], 6)
         self.assertEqual(prios[14:19], [2, 2, 2, 2, 2])
@@ -590,14 +669,13 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual(prios[4:9], [2, 2, 2, 2, 2])
         self.assertEqual(prios[9], 0)
 
-        # Stepping cursor onto missing piece 2 snaps back immediately to blocked ahead = 1.
+        # Stepping cursor onto missing piece 2 snaps back immediately to the first image.
         self.t.reader_cursors['r'] = 2
         self.t.reader_offsets['r'] = 2 * 2 * MIB
         prios, deadlines = self.window()
         self.assertEqual(deadlines[2], 0)
-        self.assertEqual(prios[2], 7)
-        self.assertEqual(prios[3], 2)
-        self.assertTrue(all(p == 0 for p in prios[4:10]))
+        self.assertEqual(prios[2:5], [7, 2, 2])
+        self.assertTrue(all(p == 0 for p in prios[5:10]))
 
     def test_unix_socket_binary_ram_slice_roundtrip_and_backward_compat(self):
         # 192 KiB pieces (> 64 KiB recv chunk) with all byte values including '\n' (0x0a) and '\0'.

@@ -10,8 +10,9 @@ import unittest
 
 from spectre_lt.config import (
     PLAY_BUFFER_DL_LIMIT,
+    PLAY_CONCURRENT_BUFFER_DL_LIMIT,
+    PLAY_DL_LIMIT,
     WIFI_IDLE_DL_LIMIT,
-    WIFI_TAIL_DL_LIMIT,
     Config,
     compute_stream_dl_limit,
 )
@@ -58,13 +59,18 @@ class ConfigTests(unittest.TestCase):
         )
         self.assertEqual(
             compute_stream_dl_limit(wireless=True, streaming=True, tail_pending=True, bps=1_000_000),
-            WIFI_TAIL_DL_LIMIT,
+            PLAY_CONCURRENT_BUFFER_DL_LIMIT,
         )
-        # Long verified runway steps down cleanly while preserving >= 1.25x media bitrate.
-        self.assertEqual(
-            compute_stream_dl_limit(wireless=True, streaming=True, lead_seconds=200, bps=2_000_000),
-            2_500_000,
-        )
+        # Once there is a runway the rest of the file keeps coming at a steady pace, so that later seeks
+        # are local, and never slower than the media itself.
+        for lead, bps, limit in ((60, 1_000_000, PLAY_DL_LIMIT), (200, 2_000_000, PLAY_DL_LIMIT),
+                                 (60, 4_000_000, 7_200_000), (200, 8_000_000, 10_000_000)):
+            self.assertEqual(
+                compute_stream_dl_limit(wireless=True, streaming=True, lead_seconds=lead, bps=bps), limit)
+        # Recovering from a stall ends at one minute of runway.
+        for lead, limit in ((30, PLAY_CONCURRENT_BUFFER_DL_LIMIT), (60, PLAY_DL_LIMIT)):
+            self.assertEqual(
+                compute_stream_dl_limit(streaming=True, buffering=True, lead_seconds=lead, bps=1_000_000), limit)
         # Tight runway keeps buffer headroom high.
         self.assertGreaterEqual(
             compute_stream_dl_limit(wireless=True, streaming=True, lead_seconds=5, bps=1_000_000),

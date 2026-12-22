@@ -30,8 +30,11 @@ Enabling `sequential_download` in libtorrent gets linear playback from byte 0 wo
 Setting `disk_io_write_mode = enable_os_cache` keeps incoming block writes in the OS page cache instead of forcing synchronous flushes per piece. The independent SHA-1 verifier (`_verify_piece_disk`) then `pread`s the freshly written pages straight from hot cache before either the verifier (idle download) or the streaming reader (`LtPieceFile`) evicts them with `POSIX_FADV_DONTNEED`.
 
 ### 3. Two-phase focused seeks and verified reads
-- **Razor-tight blocked window + cruising pipeline:** During cold open or while blocked on a missing seek piece `p`, the engine keeps a minimal 2-piece window (`p` at priority 7 with a zero deadline, `p+1` at priority 2 with no competing deadline, all unrelated pieces filtered to 0 while always keeping at least one unverified piece wanted so libtorrent never disconnects seeds). This stops libtorrent's request queue from filling with earlier pieces and lets fast peers enter end-game quickly to rescue slow-peer blocks. Once cruising (`p` verified), the lookahead expands to 6 pieces ahead (`p+1` at priority 6, `p+2..p+6` at priority 2) for smooth continuous playback. Background torrents without active readers switch back to full-file priority 1 to complete to 100% seeding.
-- If the cursor has less than 256 KiB left in `p`, `p+1` joins `p` at priority 7 / deadline 0. The landing window reserves up to four pieces for VBR playback (capped at two for 8 MiB+ pieces), sized from `max(6 MiB, 8s * playback_bps)` and optional Cues hints up to 16 MiB.
+- **First-frame window + cruising pipeline:** During cold open or while blocked on a missing seek piece `p`, `p` gets priority 7 and a zero deadline, and every other piece the first frame needs (`max(6 MiB, 8s * playback_bps)`, at most 16 MiB) is requested with it at priority 2. Fetching small pieces one by one would leave most peers idle. A piece large enough to hold the first frame gets a single successor, so that fast peers can still rescue its last blocks from slow ones. Unrelated pieces are filtered to 0. Once cruising (`p` verified), the lookahead expands to 6 pieces ahead (`p+1` at priority 6, `p+2..p+6` at priority 2) for smooth continuous playback. Background torrents without active readers switch back to full-file priority 1 to complete to 100% seeding.
+- **A second deadline and one spare piece:** libtorrent cancels the requests in flight when an urgent piece enters an empty deadline list, so the piece after `p` is always due 1.5 s later. One more missing piece stays wanted at priority 1: with nothing left to want, libtorrent tells every peer it is not interested, and some then choke for ten seconds.
+- **Aimed seeks:** `aim` (RPC) or `LtPieceFile.aim()` fetches the position a viewer points at before the seek is confirmed. The reading position does not move, a reader that itself lacks a piece keeps priority, and an aim lapses after 2.5 s.
+- **Finished torrents that want something again:** libtorrent strikes every seed off the list of a torrent with nothing left to fetch. When the next file of a finished pack, or the rest of a prebuffered one, is wanted, the engine makes it count those peers again instead of waiting for strangers.
+- If the cursor has less than 256 KiB left in `p`, `p+1` joins `p` at priority 7 / deadline 0. The landing window reserves four pieces for VBR playback (two for 8 MiB+ pieces), or as many small ones as the first frame needs, and optional Cues hints can extend it up to 16 MiB.
 - The engine stores monotonic due times, resets stale deadlines individually, and applies up to 64 priority changes incrementally. Cursor epochs retire old seeks. A Range request supplies its seek offset in the first `wait_piece` RPC.
 - The alert pump uses adaptive 2 ms active / 25 ms idle waits for responsive streaming wakeups without busy-spinning while idle. Off-pump worker threads check exact piece length and SHA-1 before publishing verified RAM slices (up to 16 MiB per stream, 64 MiB global). Active responses pin their slices and stream them over `AF_UNIX` as raw length-prefixed binary frames (zero base64 overhead, with backward-compatible JSON fallback). Detach, completion, and shutdown retire cached bytes.
 - Only an independent disk SHA-1 hash authorizes `pread`. Shared boundary pieces always use a slice from a verified whole piece.
@@ -42,10 +45,12 @@ Setting `disk_io_write_mode = enable_os_cache` keeps incoming block writes in th
 - Prebuffer intents split `cap_bytes` via `prebuffer_plan()` so head pieces never exhaust the budget reserved for EOF metadata.
 
 ### 5. Adaptive Wi-Fi / Ethernet anti-bufferbloat and background yield
-- The session uses a 25 ms tick, 400 ms uTP connection timeout, one SYN resend, three-second request and piece timeouts, and relaxed end-game scheduling for stragglers.
-- Wired playback preserves unlimited rates and uses TCP preference with receive autotuning. Wi-Fi keeps uTP, proportional sharing, 256 KiB receive and 128 KiB send buffers, and a bounded cold-open boost. Disabling IP overhead charging prevents small upload caps from choking ACKs.
-- In `auto` mode, the supervisor checks the Linux default route and wireless interface at most once per second. It updates connection limits (180 Wi-Fi / 240 Ethernet), outgoing request queues (384 / 500), the transport profile, and idle limits.
+- The session uses a 25 ms tick, three-second request and piece timeouts, and relaxed end-game scheduling for stragglers.
+- **TCP first.** Finding out that a peer has no uTP costs 0.4 s, and a uTP peer slowed down by a throttled playback needs seconds to speed up again at the next seek. Outgoing uTP is enabled only while a file with a live reader has had no peer at all for two seconds. Incoming uTP is always accepted.
+- Wired playback keeps unlimited rates and receive autotuning. Wi-Fi uses 256 KiB receive and 128 KiB send buffers, and a bounded cold-open boost to 30 MiB/s. Callers that pace a playback themselves can use `spectre_lt.config.compute_stream_dl_limit()`: once 20 s are verified ahead of the reader, it settles at 5 MiB/s or 1.25x to 1.8x the media bitrate, whichever is higher, so that later seeks are local. Disabling IP overhead charging prevents small upload caps from choking ACKs.
+- In `auto` mode, the supervisor checks the Linux default route and wireless interface at most once per second. It updates connection limits (180 Wi-Fi / 240 Ethernet), outgoing request queues (48 / 500) and idle limits. On Wi-Fi, 48 requests (768 KiB) per peer keep the last blocks of an urgent piece from waiting behind everything else its slowest peer was asked.
 - While any incomplete file has a live reader, background torrents yield to 64 KiB/s and four connection slots. Seeding slots reserve download capacity first so large seed libraries cannot exhaust the session connection cap.
+- Every wait for a missing piece ends with one `LT landed` log line: how long it took, how many bytes came in, and from how many peers.
 
 ### 6. Write-ahead SQLite ledger and parallel atomic fastresume
 - Every torrent goes through a WAL-mode SQLite ownership state machine (`CLAIMED -> LT_ACTIVE -> LT_SEEDING`, with `ABANDONING` for prebuffers) before touching libtorrent.
@@ -158,8 +163,10 @@ meta = client.call(
 with LtPieceFile(meta['hash'], file_index=meta['file_index'], meta=meta, rpc_client=client) as stream:
     header = stream.read(0, 65536)
 
-    # Random seek to the middle of the file; triggers landing_window focus automatically.
     mid = stream.size // 2
+    stream.aim(mid)  # Optional: the viewer points at this position but has not confirmed it yet.
+
+    # Random seek to the middle of the file; triggers landing_window focus automatically.
     stream.seek_hint(mid, playback_bps=1_500_000)
     sample = stream.read(mid, 1024 * 1024)
 ```
@@ -174,6 +181,7 @@ Every request and response is a single newline-delimited JSON object over `AF_UN
 {"cmd": "claim", "magnet": "magnet:?xt=urn:btih:...", "metadata_timeout": 30}
 {"cmd": "attach", "hash": "<40-hex>", "reader_id": "player-1", "file_index": 0}
 {"cmd": "seek_hint", "hash": "<40-hex>", "reader_id": "player-1", "byte_offset": 52428800, "cursor_epoch": 2}
+{"cmd": "aim", "hash": "<40-hex>", "reader_id": "player-1", "byte_offset": 73400320}
 {"cmd": "need_tail", "hash": "<40-hex>", "reader_id": "player-1", "urgent": true}
 {"cmd": "wait_piece", "hash": "<40-hex>", "reader_id": "player-1", "piece_index": 42, "wait_timeout": 0.4}
 {"cmd": "status", "hash": "<40-hex>", "file_index": 0, "compact": true}

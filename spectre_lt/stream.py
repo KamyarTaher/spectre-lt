@@ -479,6 +479,16 @@ class LtPieceFile:
                     self._last_hint = None
         return epoch
 
+    def aim(self, byte_offset):
+        """Fetch a position before the seek is decided, e.g. while a pointer rests on the timeline."""
+        if self.done.is_set() or self.complete:
+            return
+        try:
+            self.rpc_client.call('aim', timeout=1.0, hash=self.h, reader_id=self.reader_id,
+                                 file_index=self.file_index, byte_offset=max(0, int(byte_offset)))
+        except Exception:
+            pass  # Only a head start.
+
     def need_tail(self, *, urgent=True, extra_pieces=None, request_id=None):
         """Prioritize EOF tail/metadata pieces (e.g. MKV Cues or MP4 moov)."""
         if self.done.is_set() or self.complete:

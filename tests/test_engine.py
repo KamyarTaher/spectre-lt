@@ -17,6 +17,7 @@ from spectre_lt.engine import (
     MAX_CONNS_DOWNLOAD,
     MAX_CONNS_SEED,
     MAX_CONNS_WIFI,
+    NEXT_DEADLINE_MS,
     TAIL_WARM_DEADLINE_MS,
     FileTarget,
     LtEngine,
@@ -107,6 +108,9 @@ class _FakeHandle:
     def set_max_connections(self, slots):
         self.max_connections_applied = slots
 
+    def get_peer_info(self):
+        return []
+
 
 def _make_fake_lt():
     cat = SimpleNamespace(
@@ -154,20 +158,21 @@ class EngineUnitTests(unittest.TestCase):
         self.assertEqual(s_wifi['whole_pieces_threshold'], 0)
         self.assertEqual(s_wifi['utp_connect_timeout'], 400)
         self.assertEqual(s_wifi['utp_syn_resends'], 1)
-        self.assertTrue(s_wifi['enable_incoming_utp'] and s_wifi['enable_outgoing_utp'])
+        self.assertTrue(s_wifi['enable_incoming_utp'])
+        self.assertFalse(s_wifi['enable_outgoing_utp'])     # Only for a torrent without any peer.
         self.assertEqual(s_wifi['recv_socket_buffer_size'], 256 * 1024)
         self.assertEqual(s_wifi['send_socket_buffer_size'], 128 * 1024)
         self.assertFalse(s_wifi['strict_end_game_mode'])
         self.assertEqual(s_wifi['request_timeout'], 3)
         self.assertEqual(s_wifi['piece_timeout'], 3)
         self.assertEqual(s_wifi['tick_interval'], 25)
-        self.assertEqual(s_wifi['mixed_mode_algorithm'], 1)
+        self.assertEqual(s_wifi['mixed_mode_algorithm'], 0)
         self.assertEqual(s_wifi['rate_limit_ip_overhead'], False)
         self.assertEqual(s_wifi['mmap_file_size_cutoff'], 4 * 1024 * 1024)
         self.assertEqual(s_wifi['disk_write_mode'], 0)
         self.assertEqual(s_wifi['disk_io_write_mode'], 0)
         self.assertEqual(s_wifi['connections_limit'], 180)
-        self.assertEqual(s_wifi['max_out_request_queue'], 384)
+        self.assertEqual(s_wifi['max_out_request_queue'], 48)
         self.assertEqual(s_wifi['download_rate_limit'], WIFI_IDLE_DL_LIMIT)
         self.assertTrue(s_wifi['enable_dht'])
         self.assertFalse(s_wifi['enable_lsd'])
@@ -243,13 +248,13 @@ class EngineUnitTests(unittest.TestCase):
         t = mt.primary
         t.readers.add('r1')
 
-        # Cold open: razor-tight focus on first_piece (+ keepalive next piece), rest filtered to 0
-        # so libtorrent never floods its request queue with unrelated sequential pieces.
+        # Cold open: the first piece is urgent and all that the first image needs (6 MiB) is asked with it.
+        # The rest is filtered so libtorrent never floods its request queue with unrelated pieces.
         with mt.cond:
             prios, deadlines = compute_window_locked(mt)
-        self.assertEqual(deadlines, {t.first_piece: 0})
-        self.assertEqual(prios[:2], [7, 2])
-        self.assertTrue(all(p == 0 for p in prios[2:]))
+        self.assertEqual(deadlines, {t.first_piece: 0, t.first_piece + 1: NEXT_DEADLINE_MS})
+        self.assertEqual(prios[:4], [7, 2, 2, 2])
+        self.assertTrue(all(p == 0 for p in prios[4:]))
 
         # Once opening piece is verified, auto_tail warms only the exact last/Cues piece (not last-1).
         now = time.monotonic()
@@ -278,8 +283,8 @@ class EngineUnitTests(unittest.TestCase):
             t.reader_cursors['r1'] = 20
             t.landing_windows['r1'] = (20, 21)
             prios, deadlines = compute_window_locked(mt)
-        # Exclusive razor-tight focus on blocking seek target 20 (+ keepalive 21), pieces behind filtered.
-        self.assertEqual(deadlines, {20: 0})
+        # Focus on blocking seek target 20 and its successor, due after it. Pieces behind are filtered.
+        self.assertEqual(deadlines, {20: 0, 21: NEXT_DEADLINE_MS})
         self.assertEqual(prios[20], 7)
         self.assertEqual(prios[21], 2)
         self.assertEqual(prios[2], 0)
@@ -289,7 +294,7 @@ class EngineUnitTests(unittest.TestCase):
             mt.record_verified_locked(20, now + 0.3)
             prios, deadlines = compute_window_locked(mt)
         self.assertIn('r1', t.landing_windows)
-        self.assertEqual(deadlines, {21: 0})
+        self.assertEqual(deadlines, {21: 0, 22: NEXT_DEADLINE_MS})
         self.assertEqual(prios[21], 7)
         self.assertEqual(prios[22], 6)
 
@@ -324,8 +329,9 @@ class EngineUnitTests(unittest.TestCase):
         with mt.cond:
             mt.record_verified_locked(0, now)
             prios, deadlines = compute_window_locked(mt)
+        # One other piece stays wanted: with none, every peer is told so and some choke for ten seconds.
         self.assertEqual(deadlines, {19: 0})
-        self.assertEqual(prios[1], 0)
+        self.assertEqual(prios, [0, 1] + [0] * 17 + [7])
 
         # Adding a second concurrent reader lifts single-reader exclusivity so sequential playback continues.
         t.readers.add('r2')
@@ -352,13 +358,13 @@ class EngineUnitTests(unittest.TestCase):
         eng._apply_window_serialized(mt)
         handle.calls.clear()
 
-        # A remote seek retires only prior deadlines (frontier 2 + warming tail 9) and updates the diff.
+        # A remote seek retires only prior deadlines (frontier 2 and 3, warming tail 9) and updates the diff.
         with mt.cond:
             t.reader_cursors['r1'] = 7
             t.landing_windows['r1'] = (7, 8)
         eng._apply_window_serialized(mt)
         names = [c[0] for c in handle.calls]
-        self.assertEqual([c[1] for c in handle.calls if c[0] == 'reset_piece_deadline'], [2, 9])
+        self.assertEqual([c[1] for c in handle.calls if c[0] == 'reset_piece_deadline'], [2, 3, 9])
         self.assertNotIn('clear_piece_deadlines', names)
         self.assertNotIn('prioritize_pieces', names)
         self.assertIn(('piece_priority', 7, 7), handle.calls)

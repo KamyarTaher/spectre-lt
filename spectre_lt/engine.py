@@ -8,8 +8,8 @@ Engineering highlights:
 - Flat RAM profile under libtorrent 2.0: 64 GiB mmap_file_size_cutoff + always_pwrite +
   disk_io_write_mode=enable_os_cache + POSIX_FADV_DONTNEED after idle verification.
 - Priority verification queue placing active playback frontier pieces ahead of background work.
-- Adaptive Wi-Fi/Ethernet connection tuning, uTP anti-bufferbloat defaults, and automatic
-  background-torrent yield during active streaming.
+- TCP-first transport, adaptive Wi-Fi/Ethernet limits, and automatic background-torrent yield
+  during active streaming.
 - Permanent ownership with parallel atomic fastresume persistence across restarts.
 """
 import base64
@@ -61,11 +61,14 @@ IDLE_SEED_RESUME_INTERVAL = 3600.0
 SEED_STATUS_INTERVAL = 15.0
 DEADLINE_WINDOW = 4
 DEADLINE_STEP_MS = 1000
+FIRST_CUTS_BYTES = 6 * 1024**2  # what a cold open or a seek reads before its first frame, at least
+NEXT_DEADLINE_MS = 1500
+AIM_SECONDS = 2.5               # how long an aimed position stays wanted without a new sign
+ALONE_SECONDS = 2.0             # without a single peer before uTP is tried as well
+UTP_SOCKET = 1 << 17            # libtorrent's peer_info::utp_socket, absent from the Python binding
 TAIL_WARM_DEADLINE_MS = 350
 TAIL_GUARD_SECONDS = 0.050
 SHORT_SLICE = 256 * 1024
-SEEK_DEADLINE_STEP_MS = 250
-LANDING_STEP_MS = 100
 VERIFY_RETRY_DELAYS = (0.0, 0.005, 0.010, 0.020, 0.040, 0.080, 0.150)
 MAX_CONNS_DOWNLOAD = 48
 MAX_CONNS_WIFI = 40
@@ -151,9 +154,10 @@ def _discovery_mask():
 def _network_settings(wireless):
     return {
         'connections_limit': 180 if wireless else 240,
-        'mixed_mode_algorithm': 1 if wireless else 0,  # peer_proportional / prefer_tcp
         'recv_socket_buffer_size': 256 * 1024 if wireless else 0,
-        'max_out_request_queue': 384 if wireless else 500,
+        # 768 KiB asked from one peer is twice what 8 MB/s needs at 40 ms. With longer queues the
+        # last blocks of an urgent piece wait behind everything else its slowest peer was asked.
+        'max_out_request_queue': 48 if wireless else 500,
     }
 
 
@@ -201,8 +205,11 @@ def build_settings(
         'enable_lsd': bool(cfg_obj.enable_lsd),
         'enable_upnp': False,
         'enable_natpmp': False,
-        'enable_outgoing_utp': True,
+        # TCP first. A peer without uTP (rTorrent has none) costs 0.4 s to find out, and a uTP peer slowed down
+        # by a throttled playback needs seconds to speed up again at the next seek. See _allow_utp.
+        'enable_outgoing_utp': False,
         'enable_incoming_utp': True,
+        'mixed_mode_algorithm': 0,  # prefer_tcp: an incoming uTP peer must not hold the others back
         'utp_connect_timeout': 400,
         'utp_syn_resends': 1,
         'tick_interval': 25,
@@ -361,6 +368,8 @@ class FileTarget:
         self.tail_wait_pieces = {}  # (reader, request) -> exact blocked piece(s)
         self.tail_requests = {}  # (reader, request) -> (urgent, explicit pieces)
         self.landing_windows = {}  # reader -> tuple of pieces needed for first cuts after a seek
+        self.aims = {}  # reader -> (byte, expiry): where the viewer points before deciding to seek
+        self.landings = {}  # reader -> (piece, time, session bytes): a wait to report once it is over
         self.playback_bps = 0.0
         self.seek_cues = None  # optional sorted list of (time_seconds, byte_offset) tuples
         self.expand_after = 0.0
@@ -456,10 +465,6 @@ class FileTarget:
                 if key == (rid, token) or (all_requests and key[0] == rid):
                     del mapping[key]
 
-    def has_remote_seek(self):
-        frontier = self.frontier_piece
-        return any(p > frontier + 1 for p in self.reader_cursors.values())
-
     def prebuffer_plan(self):
         """Reserve actual piece slots for EOF Cues so the prefix cannot spend the tail budget."""
         slots = max(1, self.cap_bytes // self.piece_length)
@@ -492,10 +497,15 @@ class FileTarget:
             normalized = sorted((float(t), int(off)) for t, off in seek_cues)
             self.seek_cues = normalized or None
 
+    def first_cuts_end(self, byte_offset):
+        """The last byte a player needs before its first frame, at the bitrate of the media."""
+        size = min(16 * 1024**2, max(FIRST_CUTS_BYTES, int(8 * self.playback_bps)))
+        return min(self.file_size, byte_offset + size) - 1
+
     def landing_window(self, byte_offset):
         """Reserve the first cuts after a seek, including VBR clusters that outgrow bitrate estimate."""
         p = self.piece_at(byte_offset)
-        end = byte_offset + max(6 * 1024**2, int(8 * self.playback_bps)) - 1
+        end = self.first_cuts_end(byte_offset)
         cues = self.seek_cues
         if cues:
             i = max(0, bisect_right(cues, byte_offset, key=lambda c: c[1]) - 1)
@@ -503,10 +513,22 @@ class FileTarget:
             end = max(end, cues[j][1])
         end = min(end, byte_offset + 16 * 1024**2 - 1)
         # An unaligned 16 MiB span can touch three 8 MiB pieces. Keep the
-        # two-piece cap for large pieces, and at most four for smaller ones.
-        count = 2 if self.piece_length >= 8 * 1024**2 else DEADLINE_WINDOW
+        # two-piece cap for large pieces, and at most four for smaller ones,
+        # unless four of them do not even hold the first cuts.
+        count = 2 if self.piece_length >= 8 * 1024**2 else max(
+            DEADLINE_WINDOW, self.piece_at(self.first_cuts_end(byte_offset)) - p + 1)
         last = min(self.piece_at(end), p + count - 1, self.last_piece)
         return tuple(range(p, last + 1))
+
+    def aim_locked(self, rid, now):
+        """(piece, byte) still missing where this reader aims, None when there is nothing to fetch."""
+        byte, until = self.aims.get(rid, (0, 0.0))
+        if now >= until:
+            return None
+        missing = next((p for p in self.landing_window(byte) if not self.available(p)), None)
+        if missing is None:
+            return None
+        return missing, byte if missing == self.piece_at(byte) else None
 
     def reset_rate_locked(self, now):
         self.transfer_started_at = now
@@ -678,6 +700,7 @@ class ManagedTorrent:
         self.flushed = threading.Event()
         self.created_at = time.monotonic()
         self.advanced_at = self.created_at
+        self.alone_at = self.created_at  # last time a reader had at least one peer here
         self.active_waiters = 0
         self.dl = {
             'speed': 0,
@@ -793,6 +816,13 @@ class ManagedTorrent:
             self.cap_bytes = 0
         return t, True
 
+    def expire_aims_locked(self, now):
+        """Forget positions nobody aims at any more. True when the window must follow."""
+        gone = [(t, rid) for t in self.targets.values() for rid, (_, until) in t.aims.items() if until <= now]
+        for t, rid in gone:
+            del t.aims[rid]
+        return bool(gone)
+
     def targets_covering_piece_locked(self, piece_idx):
         return [t for t in self.targets.values() if t.first_piece <= piece_idx <= t.last_piece]
 
@@ -859,36 +889,16 @@ def compute_window_locked(mt, file_prios=()):
                 for p in range(off // mt.piece_length, (off + fs.file_size(i) - 1) // mt.piece_length + 1):
                     offer(p, 1)
 
-    # Background play targets (no readers AND piece 0 already verified) want the full
-    # file at prio=1 so they finish to 100% seeding. Active playback, seeks, and
-    # cold-open use a razor-tight cursor window so libtorrent never floods its request
-    # queue with unrelated pieces while always keeping >= 1 unverified piece wanted
-    # (preventing num_want_left==0 seeder disconnects).
+    # Keep one missing piece wanted besides the urgent ones. With no wanted work libtorrent tells
+    # every peer it is not interested: they choke, and some only reconsider ten seconds later.
     def ensure_keepalive(t, prefer_from):
-        for p in range(prefer_from, t.last_piece + 1):
-            if not t.available(p):
-                offer(p, 1)
-                return
-        for p in range(t.first_piece, min(prefer_from, t.last_piece + 1)):
-            if not t.available(p):
+        for p in itertools.chain(range(prefer_from, t.last_piece + 1),
+                                 range(t.first_piece, min(prefer_from, t.last_piece + 1))):
+            if prios[p] < 7 and not t.available(p):
                 offer(p, 1)
                 return
 
-    if not active:
-        for t in play:
-            if t.intent == 'play' and not t.available(t.first_piece):
-                offer(t.first_piece, 7, 0)
-                if t.first_piece < t.last_piece and not t.available(t.first_piece + 1):
-                    if t.span(t.first_piece)[1] < SHORT_SLICE:
-                        offer(t.first_piece + 1, 7, 0)
-                    else:
-                        offer(t.first_piece + 1, 2)
-                else:
-                    ensure_keepalive(t, t.first_piece)
-            else:
-                prios[t.first_piece:t.last_piece + 1] = [1] * (t.last_piece - t.first_piece + 1)
-
-    def focus(t, start, offset, step, *, blocked):
+    def focus(t, start, offset, *, blocked):
         p = start
         while p <= t.last_piece and t.available(p):
             p += 1
@@ -901,18 +911,32 @@ def compute_window_locked(mt, file_prios=()):
             hi = p + 1
             if not t.available(hi):
                 offer(hi, 7, 0)
-        # While blocked on a missing cursor piece, keep the window razor-tight (p + p+1 only,
-        # no competing deadline on p+1) so the fast peer enters endgame quickly and rescues
-        # any slow-peer straggler blocks. Once cruising (cursor piece ready), pipeline 6 ahead.
-        ahead = 1 if blocked else 6
-        if hi + 1 <= t.last_piece and not t.available(hi + 1):
-            offer(hi + 1, 6 if not blocked else 2)
-        for k in range(2, ahead + 1):
-            q = hi + k
-            if q <= t.last_piece and not t.available(q):
-                offer(q, 2)
-        if not any(prios[i] > 0 and not t.available(i) for i in range(t.first_piece, t.last_piece + 1)):
+        if blocked:
+            # Everything the first frame needs travels at once: one small piece at a time leaves most
+            # peers idle. A large piece holds it alone and gets a single low-priority successor, so
+            # that a fast peer can rescue its straggling blocks in endgame.
+            needed = t.piece_at(t.first_cuts_end(t.span(p)[0] if offset is None else offset))
+            ahead = max(1, needed - hi)
+        else:
+            needed, ahead = hi + 6, 6
+        follow = [q for q in range(hi + 1, min(hi + ahead, t.last_piece) + 1) if not t.available(q)]
+        for q in follow:
+            offer(q, 6 if q == hi + 1 and not blocked else 2)
+        if follow and follow[0] <= needed:
+            # libtorrent cancels everything in flight when an urgent piece enters an empty list.
+            # A second one, due later, keeps the list filled from one piece to the next.
+            offer(follow[0], 2, NEXT_DEADLINE_MS)
+        elif not follow:
             ensure_keepalive(t, t.frontier_piece)
+
+    # Background play targets (no readers AND piece 0 already verified) want the full file at
+    # prio=1 so they finish to 100% seeding.
+    if not active:
+        for t in play:
+            if t.intent == 'play' and not t.available(t.first_piece):
+                focus(t, t.first_piece, 0, blocked=True)
+            else:
+                prios[t.first_piece:t.last_piece + 1] = [1] * (t.last_piece - t.first_piece + 1)
 
     now = time.monotonic()
     for t in active or play:
@@ -935,8 +959,7 @@ def compute_window_locked(mt, file_prios=()):
         for p in urgent:
             offer(p, 7, 0)
         if len(t.readers) <= 1 and (urgent or now < t.expand_after):
-            if not urgent:
-                ensure_keepalive(t, t.frontier_piece)
+            ensure_keepalive(t, t.frontier_piece)
             continue
 
         frontier = t.frontier_piece
@@ -949,24 +972,28 @@ def compute_window_locked(mt, file_prios=()):
                 key[0] == rid and demand[0] for key, demand in t.tail_requests.items()
             ):
                 cursors.setdefault(rid, frontier)
-        any_blocked = False
         for rid, cursor in cursors.items() or [(None, frontier)]:
+            aim = t.aim_locked(rid, now)
+            if aim is not None and (cursor > t.last_piece or t.available(cursor)):
+                # The reader is safe for now, the position it aims at is not.
+                focus(t, *aim, blocked=True)
+                remote = True
+                continue
             window = t.landing_windows.get(rid, ())
             landing = next((p for p in window if not t.available(p)), None)
             if landing is not None and cursor <= landing:
-                p, step = landing, LANDING_STEP_MS
+                p = landing
                 remote = True
             elif cursor > frontier + 1 or landing is not None:
-                p, step = cursor, SEEK_DEADLINE_STEP_MS
+                p = cursor
                 remote = True
             else:
-                p, step = max(cursor, frontier), DEADLINE_STEP_MS
+                p = max(cursor, frontier)
             if p > t.last_piece:
                 continue
             blocked = not t.available(cursor) if cursor <= t.last_piece else False
-            any_blocked |= blocked
             offset = t.reader_offsets.get(rid, t.span(p)[0]) if cursor == p else None
-            focus(t, p, offset, step, blocked=blocked)
+            focus(t, p, offset, blocked=blocked)
         # Warm exact Cues piece immediately once piece 0 is verified (and not remote-seeking)
         # so the very first timeline seek finds Cues hot in RAM or disk without stealing
         # priority-7/deadline-0 focus from the immediate playback frontier.
@@ -987,6 +1014,8 @@ def compute_window_locked(mt, file_prios=()):
             head, tail = t.prebuffer_plan()
         if t.intent == 'prebuffer' and not play and not t.available(t.first_piece):
             offer(t.first_piece, 7, 0)
+            if len(head) > 1:
+                offer(t.first_piece + 1, 1)
             continue
         k = 0
         for p in head:
@@ -1039,6 +1068,8 @@ class LtEngine:
         self.abandon_fn = abandon_fn or self.ledger.abandon_files
 
         self._wireless = self.config.is_wireless()
+        self._utp_out = False
+        self._failcount = 3     # libtorrent's own default
         cfg = build_settings(
             self.config,
             port=self.port,
@@ -1183,6 +1214,26 @@ class LtEngine:
             self.session.apply_settings(settings)
             self._wireless = wireless
         self._reconcile_download_limits()
+
+    def _allow_utp(self, needed):
+        """TCP reaches any normal swarm. A file left without a single peer may also try uTP."""
+        if needed != self._utp_out:
+            self.session.apply_settings({'enable_outgoing_utp': needed})
+            self._utp_out = needed
+
+    def _call_peers(self, mt, handle):
+        """A torrent with nothing left to fetch strikes every seed off its list, and libtorrent does not put them
+        back when something is wanted again: the next file of a finished pack, or the rest of a prebuffered
+        one, would wait for strangers. It only counts them again when this limit changes, and only
+        looks at the result when the number of connections does."""
+        try:
+            self._failcount = 7 - self._failcount
+            self.session.apply_settings({'max_failcount': self._failcount})
+            slots = mt.applied_limits[1] or MAX_CONNS_SEED
+            handle.set_max_connections(slots + 1)
+            handle.set_max_connections(slots)
+        except Exception as exc:
+            log.debug('Peers not called for %s: %s', mt.hash[:8], type(exc).__name__)
 
     def _spawn_bg(self, target, *args, name='lt-bg'):
         def _run():
@@ -1369,6 +1420,43 @@ class LtEngine:
     def _apply_window(self, mt, force=False):
         with mt.window_lock:
             self._apply_window_serialized(mt, force=force)
+        self._report_landings(mt)
+
+    @staticmethod
+    def _payload(handle):
+        try:
+            return int(handle.status().total_payload_download)
+        except Exception:
+            return 0
+
+    def _time_landing(self, mt, target, handle, rid, piece, began):
+        before = self._payload(handle)
+        with mt.cond:
+            if target.reader_cursors.get(rid) == piece and not target.available(piece):
+                target.landings[rid] = piece, began, before
+
+    def _report_landings(self, mt):
+        """One line per wait: how long it took, how much came in meanwhile and from how many peers."""
+        now = time.monotonic()
+        with mt.cond:
+            done = [(t, rid, *wait) for t in mt.targets.values() for rid, wait in t.landings.items() if t.available(wait[0])]
+            for t, rid, *_ in done:
+                del t.landings[rid]
+            handle = mt.handle
+        for t, _, piece, began, before in done:
+            self._spawn_bg(self._log_landing, mt.hash, handle, t.file_index, piece, now - began, before,
+                           mt.piece_length, name='lt-landed')
+
+    def _log_landing(self, h, handle, file_index, piece, wait, before, width):
+        got = max(0, self._payload(handle) - before) / 1024**2
+        try:
+            peers = handle.get_peer_info()
+        except RuntimeError:
+            return  # Removed meanwhile.
+        log.info('LT landed %s f=%d p=%d wait=%.2fs got=%.1fMiB for=%.1fMiB peers=%d utp=%d sending=%d',
+                 h[:8], file_index, piece, wait, got, width / 1024**2, len(peers),
+                 sum(1 for q in peers if int(q.flags) & UTP_SOCKET),
+                 sum(1 for q in peers if q.payload_down_speed > 64 * 1024))
 
     def _apply_window_serialized(self, mt, force=False):
         with mt.cond:
@@ -1389,6 +1477,7 @@ class LtEngine:
                 return
             force = force or mt.window_dirty
             prios, deadlines = compute_window_locked(mt, file_prios)
+            idle = not any(mt.last_prios or ()) and any(prios)
             stale = mt.active_deadlines - deadlines.keys()
             now = time.monotonic()
             due = {p: min(mt.deadline_due.get(p, float('inf')), now + ms / 1000)
@@ -1444,6 +1533,8 @@ class LtEngine:
             mt.deadline_due = due
             mt.last_prios = prios
             mt.window_dirty = False
+        if idle:
+            self._call_peers(mt, handle)
 
     def _request_resume_save(self, mt, *, flush=False):
         try:
@@ -2275,6 +2366,7 @@ class LtEngine:
                 log.warning('LT network update skipped: %s', exc)
             now = time.monotonic()
             items = self._iter_mts()
+            alone = False
             if any(mt.reader_file for mt in items):
                 try:
                     self.session.post_session_stats()
@@ -2306,6 +2398,10 @@ class LtEngine:
                         mt.last_status_poll = now
                         if mt.paused == was_paused:
                             mt.paused = bool(st.paused)
+                        if mt.seeding or mt.paused or not readers_live or dl['peers']:
+                            mt.alone_at = now
+                        alone = alone or now - mt.alone_at >= ALONE_SECONDS
+                        need_window = mt.expire_aims_locked(now)
                         if mt.seeding and mt.seed_shrink_at > 0 and not mt.all_readers and now >= mt.seed_shrink_at:
                             mt.seed_shrink_at = 0.0
                         if mt.intent == 'prebuffer' or any(not t.complete for t in mt.targets.values()):
@@ -2346,11 +2442,14 @@ class LtEngine:
                                     need_resume = True
                                 elif mt.seeding and elapsed_resume >= IDLE_SEED_RESUME_INTERVAL:
                                     need_resume = True
+                    if need_window:
+                        self._apply_window(mt)
                     if need_resume:
                         self._request_resume_save(mt)
                 except Exception:
                     continue
 
+            self._allow_utp(alone)
             self._reconcile_download_limits()
             if now - self._last_ledger_retry >= self.ledger_retry_interval:
                 self._last_ledger_retry = now
@@ -2920,6 +3019,8 @@ class LtEngine:
                 t.reader_epochs.pop(rid, None)
                 t.landing_windows.pop(rid, None)
                 t.reader_offsets.pop(rid, None)
+                t.aims.pop(rid, None)
+                t.landings.pop(rid, None)
                 t.drop_tail(rid, all_requests=True)
                 t.expand_after = 0.0
                 if not t.readers:
@@ -2984,6 +3085,9 @@ class LtEngine:
             p = target.piece_at(byte_offset)
             target.reader_cursors[rid] = p
             target.reader_offsets[rid] = int(byte_offset)
+            target.aims.pop(rid, None)
+            target.landings.pop(rid, None)
+            missing = not target.available(p)
             target.expand_after = 0.0
             target.drop_tail(rid, all_requests=True)
             frontier = target.frontier_piece
@@ -2994,9 +3098,33 @@ class LtEngine:
                     target.landing_windows[rid] = window
             mt.cond.notify_all()
             fidx = target.file_index
+            handle = mt.handle
         self._apply_window(mt)
+        if missing:
+            self._spawn_bg(self._time_landing, mt, target, handle, rid, p, time.monotonic(), name='lt-landing')
         log.info('LT seek_hint %s f=%d p=%d frontier=%d', h[:8], fidx, p, frontier)
         return {'ok': True, 'piece': p}
+
+    def aim(self, infohash, reader_id, byte_offset, *, file_index=None):
+        """The viewer is choosing where to seek: fetch that position before they confirm it.
+
+        The reading position does not move, and a reader that itself lacks a piece keeps priority.
+        An aim lapses after AIM_SECONDS, on the next seek_hint, or when the reader detaches.
+        """
+        mt = self._lookup_mt(infohash)
+        if not mt:
+            return {'ok': False, 'error': 'absent'}
+        rid = str(reader_id)
+        with mt.cond:
+            target = mt.target_for(file_index=file_index, reader_id=rid)
+        if target is not None:
+            self._apply_metadata_loader(mt, target, cues=True)
+        with mt.cond:
+            if target is None or mt.removed or mt.stopping or target.complete or rid not in target.readers:
+                return {'ok': False, 'error': 'absent'}
+            target.aims[rid] = int(byte_offset), time.monotonic() + AIM_SECONDS
+        self._apply_window(mt)
+        return {'ok': True, 'piece': target.piece_at(byte_offset)}
 
     def need_tail(self, infohash, reader_id, *, file_index=None, urgent=True, cursor_epoch=None,
                   extra_pieces=None, request_id=None):
@@ -3964,7 +4092,6 @@ __all__ = [
     'FileTarget',
     'IDLE_SEED_RESUME_INTERVAL',
     'IDLE_UPLOAD_RATE_LIMIT',
-    'LANDING_STEP_MS',
     'LtEngine',
     'MAX_CONNS_BACKGROUND',
     'MAX_CONNS_DOWNLOAD',
@@ -3977,7 +4104,6 @@ __all__ = [
     'PLAY_UPLOAD_RATE_LIMIT',
     'PREBUFFER_STALE_SECONDS',
     'RESUME_SAVE_INTERVAL',
-    'SEEK_DEADLINE_STEP_MS',
     'SHARED_CACHE_MAX',
     'STOP_ANNOUNCE_TIMEOUT',
     'TAIL_WARM_DEADLINE_MS',

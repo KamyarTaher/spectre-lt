@@ -106,6 +106,7 @@ class LtDaemon:
             'attach': self._cmd_attach,
             'detach': self._cmd_detach,
             'seek_hint': self._cmd_seek_hint,
+            'aim': self._cmd_aim,
             'set_playback_hints': self._cmd_set_playback_hints,
             'need_tail': self._cmd_need_tail,
             'release_tail': self._cmd_release_tail,
@@ -237,6 +238,10 @@ class LtDaemon:
             playback_bps=bps,
             seek_cues=_validate_seek_cues(req.get('seek_cues')),
         )
+
+    def _cmd_aim(self, req):
+        return self.engine.aim(req.get('hash', ''), req.get('reader_id', ''), int(req.get('byte_offset', 0)),
+                               file_index=req.get('file_index'))
 
     def _cmd_set_playback_hints(self, req):
         bps = req.get('playback_bps')
