@@ -654,6 +654,32 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertTrue(engine.Stall(0, tries=5000, asked_at=0).rested(1.0))
 
+    def test_patient_with_slow_peers_only_on_a_slow_line(self):
+        fast, slow = ('10.0.0.1', 1), ('10.0.0.2', 2)
+        self.eng._apply_window(self.mt)
+        self.handle.get_download_queue = lambda: [
+            {'piece_index': 1, 'blocks': [{'state': 1, 'peer': slow, 'num_peers': 1}]}]
+        self.mt.waits['r'] = 1, None
+
+        def first_ask(rate, opened):
+            clock, asked = 100.0, []
+            self.mt.line_rate, self.mt.rate_until = float(rate), 0.0  # Measured during an earlier wait.
+            self.mt.verified_all = {0} if opened else set()
+            self.handle.get_peer_info = lambda: [
+                SimpleNamespace(ip=ip, total_download=int(r * (clock - 100)), flags=engine.SEED, rtt=0)
+                for ip, r in ((fast, rate), (slow, 100_000))]
+            stall = engine.Stall(clock)
+            with patch.object(engine.time, 'monotonic', side_effect=lambda: clock), \
+                    patch.object(self.eng, '_ask_again', side_effect=lambda *_: asked.append(clock) or True):
+                while not asked:
+                    clock += 0.05
+                    self.eng._check_late(self.mt, self.handle, {(1, None)}, stall, clock)
+            return asked[0] - 100
+
+        self.assertGreater(first_ask(4 * MIB, True), engine.LATE_PATIENCE)
+        self.assertLess(first_ask(4 * MIB, False), 0.3)   # The film is only opening.
+        self.assertLess(first_ask(40 * MIB, True), 0.3)   # The line has room for what comes twice.
+
     def test_slow_holders_are_found_beside_an_index_read(self):
         # The window then holds nothing but the two pieces that are waited for.
         self.eng.need_tail(HASH, 'r')

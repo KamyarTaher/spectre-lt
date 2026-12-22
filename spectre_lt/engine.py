@@ -80,6 +80,7 @@ BLOCK_LINGER = 2.0              # block alerts stay on this long after the last 
 BLOCK_ALERT_QUEUE = 20_000      # libtorrent drops alerts, piece_finished included, beyond its default 2,000
 LATE_POLL_SECONDS = 0.05        # how often a wait is checked for blocks held up by slow peers
 LATE_SECONDS = 0.04             # held by slow peers alone that long, so two checks in a row: ask again
+LATE_PATIENCE = 0.5             # on a slow line, where whatever arrives twice delays the reader
 LATE_PAUSE = 0.1                # a torrent is left alone that long afterwards, twice as long each time
 LATE_PAUSE_LIMIT = 1.0          # that a piece stays held, up to this
 LATE_RTT_LIMIT = 0.2            # a peer that has sent nothing yet gets one round trip, up to this
@@ -1719,6 +1720,10 @@ class LtEngine:
             stall.since = {}  # Nobody is much faster than the others.
             return
         partial = {p['piece_index']: p['blocks'] for p in self._partial_pieces(handle)}
+        # Cancelled requests can arrive all the same. Real peers are irregular: with 0.04 s one byte in five came
+        # twice. That costs nothing while the line has room, and an opening film gains more than it loses.
+        slow_line = mt.verified_all and 0 < mt.line_rate < FAST_RATE  # As last measured, however long ago.
+        patience = LATE_PATIENCE if slow_line else LATE_SECONDS
         late, since = set(), {}
         for idx, block in waits:
             holders = slow_holders(partial.get(idx, ()), block, rates, lambda key, idx=idx: can_send(peers[key], idx))
@@ -1726,7 +1731,7 @@ class LtEngine:
                 # By piece: a slow peer can let a reader through one block at a time.
                 since[idx] = stall.since.get(idx, now)
                 silent = max((peers[key].rtt for key in holders if key in peers and not rates.get(key)), default=0)
-                if now - since[idx] >= LATE_SECONDS + min(LATE_RTT_LIMIT, silent / 1000):
+                if now - since[idx] >= patience + min(LATE_RTT_LIMIT, silent / 1000):
                     late.add(idx)
         stall.since = since
         if late and stall.rested(now) and self._ask_again(mt, handle, late):
