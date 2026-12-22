@@ -3800,6 +3800,15 @@ class LtEngine:
         return {'ok': True, 'abandoned': True}
 
     def set_throttle(self, download_bps, *, upload_bps=None, active_hashes=None, bg_limit=None):
+        """Pace the session for a player. None gives both rates back to the configuration."""
+        if download_bps is None:
+            with self.lock:
+                self._explicit_rates.clear()
+                settings = {'download_rate_limit': self.config.effective_idle_dl_limit(wireless=self._wireless),
+                            'upload_rate_limit': self.config.idle_upload_limit}
+                self.session.apply_settings(settings)
+            self._reconcile_download_limits(bg_limit=bg_limit or BACKGROUND_DL_LIMIT)
+            return {'ok': True, **settings}
         dl = max(0, int(download_bps))
         idle_cap = self.config.effective_idle_dl_limit(wireless=self._wireless)
         if 0 < dl < 256 * 1024 and dl != idle_cap:

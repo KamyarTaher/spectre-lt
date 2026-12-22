@@ -309,8 +309,9 @@ class LtDaemon:
 
     def _cmd_set_throttle(self, req):
         active_hashes = _require_list(req.get('active_hashes'), 'active_hashes', allow_none=True)
+        rate = req.get('download_bps', PLAY_DL_LIMIT)
         return self.engine.set_throttle(
-            int(req.get('download_bps', PLAY_DL_LIMIT)),
+            None if rate is None else int(rate),
             upload_bps=req.get('upload_bps'),
             active_hashes=active_hashes,
             bg_limit=req.get('bg_limit'),

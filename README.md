@@ -6,6 +6,10 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 
 `spectre-lt` contains no media catalog, no metadata scraper, and no indexer integration.
 
+## 0.4.1
+
+A player that paces the session with `set_throttle` can give the limits back to the configuration with `"download_bps": null`.
+
 ## 0.4.0
 
 Readers reconnect for up to 20 seconds after a socket failure. The daemon retries disk writes after 30 seconds and can rebuild a damaged resume file from stored torrent metadata. Subtitle reads leave the picture's cursor and deadlines alone. Reads are still verified by default.

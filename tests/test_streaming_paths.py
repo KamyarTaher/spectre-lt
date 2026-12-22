@@ -1176,6 +1176,10 @@ class StreamingPaths(unittest.TestCase):
         self.eng._boost_throttle_if_idle()
         self.assertEqual(self.eng.session.apply_settings.call_args.args[0],
                          {'download_rate_limit': MIB, 'upload_rate_limit': 65536})
+        self.eng.set_throttle(None)
+        self.eng._boost_throttle_if_idle()
+        self.assertEqual(self.eng.session.apply_settings.call_args.args[0], {
+            'download_rate_limit': PLAY_BUFFER_DL_LIMIT, 'upload_rate_limit': PLAY_UPLOAD_RATE_LIMIT})
 
     def test_forward_read_cancels_guard_and_guard_reapplies_without_poll(self):
         self.eng.need_tail(HASH, 'r')
