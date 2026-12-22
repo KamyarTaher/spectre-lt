@@ -302,6 +302,28 @@ class StreamingPaths(unittest.TestCase):
         self.assertFalse(self.mt.window_dirty)
         self.assertEqual(self.mt.last_prios[0], 7)
 
+    def test_the_dht_is_entered_by_every_server_found_in_time(self):
+        late = threading.Event()
+        self.addCleanup(late.set)
+        known = {'one.example': ['192.0.2.1'], 'two.example': ['192.0.2.2', '192.0.2.3']}
+
+        def look_up(host, port, family, kind):
+            if host == 'slow.example':
+                late.wait(10)
+            if host not in known:
+                raise OSError('no such name')
+            return [(family, kind, 17, '', (address, int(port))) for address in known[host]]
+
+        with patch.object(engine.socket, 'getaddrinfo', look_up):
+            servers = 'slow.example:1,one.example:6881,gone.example:2,two.example:80'
+            began = time.monotonic()
+            self.assertEqual(engine._dht_addresses(servers, seconds=0.2),
+                             '[192.0.2.1]:6881,[192.0.2.2]:80,[192.0.2.3]:80')
+            self.assertLess(time.monotonic() - began, 2)
+            # Without any address libtorrent goes on trying the names.
+            servers = 'slow.example:1,gone.example:2'
+            self.assertEqual(engine._dht_addresses(servers, seconds=0.05), servers)
+
     def test_damaged_resume_rebuilds_selection_from_metainfo(self):
         self.eng.torrents.clear()
         self.eng.ledger.list_owners = Mock(return_value=[dict(hash=HASH, torrent=b'blob',

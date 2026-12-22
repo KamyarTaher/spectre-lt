@@ -15,6 +15,7 @@ Engineering highlights:
 import base64
 from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 from dataclasses import dataclass, field
 import errno
 import hashlib
@@ -23,6 +24,7 @@ import logging
 import os
 from pathlib import Path
 import queue
+import socket
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -71,6 +73,9 @@ FAST_RATE = 2 * MIN_READ_AHEAD / READ_AHEAD_SECONDS
 NEXT_DEADLINE_MS = 1500
 AIM_SECONDS = 2.5               # how long an aimed position stays wanted without a new sign
 ALONE_SECONDS = 2.0             # without a single peer before uTP is tried as well
+# Where the DHT is entered. libtorrent itself knows only the last one, which tells whoever asks again three nodes.
+DHT_SERVERS = 'router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881,dht.libtorrent.org:25401'
+DHT_LOOKUP_SECONDS = 0.5
 UTP_SOCKET = 1 << 17            # libtorrent's peer_info::utp_socket, absent from the Python binding
 SEED = 1 << 10                  # peer_info::seed
 IDLE_PEER = 1 << 3 | 1 << 9 | 1 << 12  # peer_info::remote_choked, on_parole, snubbed: gets no urgent block
@@ -220,6 +225,7 @@ def build_settings(
         'close_redundant_connections': False,
         'min_reconnect_time': 1,
         'enable_dht': bool(cfg_obj.enable_dht),
+        'dht_bootstrap_nodes': DHT_SERVERS,
         'enable_lsd': bool(cfg_obj.enable_lsd),
         'enable_upnp': False,
         'enable_natpmp': False,
@@ -282,6 +288,31 @@ def build_settings(
     if extra:
         settings.update(extra)
     return settings
+
+
+def _dht_addresses(servers, family=socket.AF_INET, seconds=DHT_LOOKUP_SECONDS):
+    """Those of these servers whose addresses are found in time, or all of them by name.
+
+    libtorrent looks up one name after the other and starts its DHT after the last one. A torrent that is added
+    before that waits a quarter of an hour until the DHT is asked for its peers.
+    """
+    found = queue.SimpleQueue()
+
+    def look_up(server):
+        host, _, port = server.rpartition(':')
+        try:
+            found.put({f'[{a[0]}]:{port}' for *_, a in socket.getaddrinfo(host, port, family, socket.SOCK_DGRAM)})
+        except OSError:
+            found.put(set())
+
+    names, addresses = servers.split(','), set()
+    limit = time.monotonic() + seconds
+    for name in names:
+        threading.Thread(target=look_up, args=(name,), name='lt-dht-lookup', daemon=True).start()
+    with contextlib.suppress(queue.Empty):
+        for _ in names:
+            addresses |= found.get(timeout=max(0, limit - time.monotonic()))
+    return ','.join(sorted(addresses)) or servers
 
 
 def _validate_target_path(save_path, rel_path):
@@ -1206,6 +1237,9 @@ class LtEngine:
             listen_interfaces=listen_interfaces,
             extra=extra_settings,
         )
+        if cfg['enable_dht']:
+            family = socket.AF_UNSPEC if '[' in cfg['listen_interfaces'] else socket.AF_INET
+            cfg['dht_bootstrap_nodes'] = _dht_addresses(cfg['dht_bootstrap_nodes'], family)
         self.session = lt.session(cfg)
         self._blocks_lock = threading.Lock()
         self._queue_lock = threading.Lock()

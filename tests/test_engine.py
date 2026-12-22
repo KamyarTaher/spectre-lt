@@ -176,6 +176,7 @@ class EngineUnitTests(unittest.TestCase):
         self.assertEqual(s_wifi['max_out_request_queue'], 48)
         self.assertEqual(s_wifi['download_rate_limit'], WIFI_IDLE_DL_LIMIT)
         self.assertTrue(s_wifi['enable_dht'])
+        self.assertGreater(len({server.split('.')[-2] for server in s_wifi['dht_bootstrap_nodes'].split(',')}), 2)
         self.assertFalse(s_wifi['enable_lsd'])
 
         eth_cfg = Config(
