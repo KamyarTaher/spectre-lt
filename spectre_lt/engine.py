@@ -64,6 +64,7 @@ DISK_RETRY_SECONDS = 30.0
 DEADLINE_WINDOW = 4
 DEADLINE_STEP_MS = 1000
 FIRST_CUTS_BYTES = 6 * 1024**2  # reserve the landing across clusters, even on a slow line
+FIRST_CUTS_SECONDS = 1  # Default minimum for a blocked reader, within that reservation.
 MIN_READ_AHEAD = 1024**2
 READ_AHEAD_SECONDS = 0.2
 FAST_RATE = 2 * MIN_READ_AHEAD / READ_AHEAD_SECONDS
@@ -383,6 +384,7 @@ class FileTarget:
         self.reader_cursors = {}
         self.reader_offsets = {}
         self.reader_epochs = {}
+        self.reader_seconds = {}
         self.secondary_waits = {}  # Background reads want a piece without moving the playback cursor.
         self.tail_wait_pieces = {}  # (reader, request) -> exact blocked piece(s)
         self.tail_requests = {}  # (reader, request) -> (urgent, explicit pieces)
@@ -512,12 +514,14 @@ class FileTarget:
     def stale_reader(self, rid, epoch):
         return epoch is not None and (rid not in self.readers or int(epoch) < self.reader_epochs.get(rid, 0))
 
-    def set_playback_hints(self, *, playback_bps=None, seek_cues=None):
-        """Attach optional bitrate (bytes/sec) and MKV Cues [(time_s, byte_offset), ...] hints."""
+    def set_playback_hints(self, *, playback_bps=None, duration=None, seek_cues=None):
+        """Use the selected file's duration in seconds when no explicit byte rate is available."""
         if playback_bps is not None:
             bps = float(playback_bps)
             if bps >= 0:
                 self.playback_bps = bps
+        elif duration is not None and not self.playback_bps and 0 < float(duration) <= 86400:
+            self.playback_bps = self.file_size / float(duration)
         if seek_cues is not None:
             normalized = sorted((float(t), int(off)) for t, off in seek_cues)
             self.seek_cues = normalized or None
@@ -953,7 +957,7 @@ def compute_window_locked(mt, file_prios=()):
 
     now = time.monotonic()
 
-    def focus(t, start, offset, *, blocked):
+    def focus(t, start, offset, *, blocked, rid=None):
         p = start
         while p <= t.last_piece and t.available(p):
             p += 1
@@ -974,7 +978,8 @@ def compute_window_locked(mt, file_prios=()):
             needed = t.piece_at(t.first_cuts_end(pos))
             last = needed
             if now < mt.rate_until and mt.line_rate < FAST_RATE:
-                budget = max(MIN_READ_AHEAD, int(t.playback_bps or t.container_bps),
+                seconds = t.reader_seconds.get(rid, FIRST_CUTS_SECONDS)
+                budget = max(MIN_READ_AHEAD, seconds * int(t.playback_bps or t.container_bps),
                              int(mt.line_rate * READ_AHEAD_SECONDS))
                 last = min(needed, t.piece_at(pos + budget - 1))
             ahead = max(1, last - hi)
@@ -1043,7 +1048,7 @@ def compute_window_locked(mt, file_prios=()):
             aim = t.aim_locked(rid, now)
             if aim is not None and (cursor > t.last_piece or t.available(cursor)):
                 # The reader is safe for now, the position it aims at is not.
-                focus(t, *aim, blocked=True)
+                focus(t, *aim, blocked=True, rid=rid)
                 remote = True
                 continue
             window = t.landing_windows.get(rid, ())
@@ -1061,7 +1066,7 @@ def compute_window_locked(mt, file_prios=()):
                 continue
             blocked = not t.available(cursor) if cursor <= t.last_piece else False
             offset = t.reader_offsets.get(rid, t.span(p)[0]) if cursor == p else None
-            focus(t, p, offset, blocked=blocked)
+            focus(t, p, offset, blocked=blocked, rid=rid)
         for p in t.secondary_waits.values():
             if not t.available(p):
                 offer(p, 2)
@@ -2950,6 +2955,7 @@ class LtEngine:
                 with mt.cond:
                     target.set_playback_hints(
                         playback_bps=hints.get('playback_bps'),
+                        duration=hints.get('duration'),
                         seek_cues=hints.get('seek_cues'),
                     )
         except Exception:
@@ -3402,7 +3408,9 @@ class LtEngine:
         with mt.cond:
             return target.metadata_dict(mt)
 
-    def attach(self, infohash, reader_id, *, file_index=None):
+    def attach(self, infohash, reader_id, *, file_index=None, first_cuts_seconds=FIRST_CUTS_SECONDS):
+        if type(first_cuts_seconds) is not int or first_cuts_seconds < 1:
+            raise ValueError('first_cuts_seconds must be a positive integer')
         mt = self._lookup_mt(infohash)
         if not mt:
             return None
@@ -3418,6 +3426,7 @@ class LtEngine:
             if target is None:
                 return None
             target.readers.add(rid)
+            target.reader_seconds[rid] = first_cuts_seconds
             target.cache_enabled = True
             mt.reader_file[rid] = target.file_index
             need_promote = mt.intent == 'prebuffer' or target.intent != 'play'
@@ -3446,6 +3455,7 @@ class LtEngine:
                 t.readers.discard(rid)
                 t.reader_cursors.pop(rid, None)
                 t.reader_epochs.pop(rid, None)
+                t.reader_seconds.pop(rid, None)
                 t.landing_windows.pop(rid, None)
                 t.reader_offsets.pop(rid, None)
                 t.aims.pop(rid, None)
@@ -3467,7 +3477,7 @@ class LtEngine:
             self._on_permanent_complete(mt)
         return {'ok': True}
 
-    def set_playback_hints(self, infohash, *, file_index=None, playback_bps=None, seek_cues=None):
+    def set_playback_hints(self, infohash, *, file_index=None, playback_bps=None, duration=None, seek_cues=None):
         """Supply media bitrate and optional MKV Cues [(time_s, byte_offset), ...] for landing_window sizing."""
         mt = self._lookup_mt(infohash)
         if not mt:
@@ -3476,7 +3486,8 @@ class LtEngine:
             target = mt.target_for(file_index=file_index)
             if target is None:
                 return {'ok': False, 'error': 'absent'}
-            target.set_playback_hints(playback_bps=playback_bps, seek_cues=seek_cues)
+            target.set_playback_hints(playback_bps=playback_bps, duration=duration, seek_cues=seek_cues)
+        self._apply_window(mt)
         return {'ok': True}
 
     def seek_hint(
@@ -3497,7 +3508,7 @@ class LtEngine:
         rid = str(reader_id)
         with mt.cond:
             target = mt.target_for(file_index=file_index, reader_id=rid)
-        if target is not None:
+        if target is not None and target.piece_at(byte_offset) > target.frontier_piece + 1:
             self._apply_metadata_loader(mt, target, cues=True)
         with mt.cond:
             if mt.removed:

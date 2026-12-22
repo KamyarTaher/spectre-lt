@@ -361,6 +361,54 @@ class StreamingPaths(unittest.TestCase):
                     opening + info(4000, bytes.fromhex('2ad7b1 81 00'))):
             self.assertEqual(_matroska.byte_rate(bad, 40 * MIB), 0)
 
+    def test_reader_requests_two_cuts_using_the_selected_files_duration_and_index(self):
+        width = MIB // 4
+        self.install(width, [('other.mkv', MIB), ('film.mkv', 10 * MIB)], file_index=1)
+        rpc = LocalRPC(self.eng)
+        self.mt.rate_until, self.mt.line_rate = time.monotonic() + 60, MIB
+        pf = LtPieceFile(HASH, reader_id='r', file_index=1, rpc_client=rpc, first_cuts_seconds=4)
+        with patch.object(pf, 'run'):
+            self.assertTrue(pf.start())
+            self.addCleanup(pf.close)
+        self.assertTrue(pf.set_playback_hints(duration=20, seek_cues=[[0, 0], [6, 3 * MIB]]))
+        self.assertEqual(self.t.playback_bps, MIB / 2)
+        self.assertEqual(self.t.seek_cues, [(0, 0), (6, 3 * MIB)])
+        self.assertEqual(sum(map(bool, self.mt.last_prios)), 8)
+        self.eng.attach(HASH, 'new', file_index=1)
+        self.eng.detach(HASH, 'r')
+        self.assertEqual(sum(map(bool, self.window()[0])), 4)
+        with self.assertRaises(ValueError):
+            rpc.call('attach', hash=HASH, reader_id='bad', first_cuts_seconds=-1)
+        self.assertNotIn('bad', self.t.readers)
+
+    def test_metadata_hook_accepts_duration_and_fetches_cues_on_a_far_seek(self):
+        calls = []
+        def loader(h, index, size, name, *, cues):
+            calls.append((self.mt.cond._is_owned(), h, index, size, name, cues))
+            return {'duration': 40, 'seek_cues': [[0, 0], [5, MIB]] if cues else None}
+        self.eng.metadata_loader = loader
+        self.eng.attach(HASH, 'r')
+        self.assertEqual(self.t.playback_bps, MIB)
+        self.eng.seek_hint(HASH, 'r', 0)
+        self.eng.seek_hint(HASH, 'r', 18 * MIB)
+        self.assertEqual(calls, [(False, HASH, 0, 40 * MIB, 'movie.mkv', cues) for cues in (False, True)])
+        self.assertEqual(self.t.seek_cues[-1], (5, MIB))
+        self.t.set_playback_hints(duration=20, playback_bps=MIB // 2)
+        self.assertEqual(self.t.playback_bps, MIB / 2)
+
+    def test_permanent_completion_preserves_an_active_readers_boundary_slice(self):
+        self.install(MIB, [('intro.txt', 10), ('film.mkv', 3 * MIB)], file_index=1)
+        self.t.complete = True
+        self.t.ram_verified.put(0, b'active')
+        self.eng.on_complete = Mock()
+        self.eng._request_resume_save = Mock()
+        self.eng._check_completion_announce = Mock()
+        LtEngine._on_permanent_complete(self.eng, self.mt)
+        self.eng.on_complete.assert_called_once_with(HASH, self.mt.name, is_pack=False)
+        self.assertIn(0, self.t.ram_verified)
+        self.eng.detach(HASH, 'r')
+        self.assertNotIn(0, self.t.ram_verified)
+
     def test_tail_waiters_are_request_scoped_and_guard_is_cancellable(self):
         w = 128 * 1024
         self.install(w)

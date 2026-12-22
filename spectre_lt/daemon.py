@@ -219,7 +219,8 @@ class LtDaemon:
         return self._ok_or_missing(meta)
 
     def _cmd_attach(self, req):
-        meta = self.engine.attach(req.get('hash', ''), req.get('reader_id', ''), file_index=req.get('file_index'))
+        meta = self.engine.attach(req.get('hash', ''), req.get('reader_id', ''), file_index=req.get('file_index'),
+                                  first_cuts_seconds=req.get('first_cuts_seconds', lt_engine.FIRST_CUTS_SECONDS))
         return self._ok_or_missing(meta)
 
     def _cmd_detach(self, req):
@@ -251,6 +252,7 @@ class LtDaemon:
             req.get('hash', ''),
             file_index=req.get('file_index'),
             playback_bps=bps,
+            duration=_validate_finite_float(req['duration'], 'duration') if req.get('duration') is not None else None,
             seek_cues=_validate_seek_cues(req.get('seek_cues')),
         )
 

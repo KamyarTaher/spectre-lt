@@ -199,9 +199,11 @@ class LtPieceFile:
         sock_path=None,
         rpc_client=None,
         verified=True,
+        first_cuts_seconds=1,
     ):
         self.h = str(infohash or '').lower()
         self.verified = bool(verified)
+        self.first_cuts_seconds = first_cuts_seconds
         self.reader_id = reader_id or secrets.token_hex(8)
         self.rpc_client = rpc_client if rpc_client is not None else RpcClient(sock_path=sock_path)
         init_meta = dict(meta or {})
@@ -392,7 +394,7 @@ class LtPieceFile:
 
     def _attach(self, timeout):
         return self.rpc_client.call('attach', timeout=timeout, hash=self.h, reader_id=self.reader_id,
-                                    file_index=self.file_index)
+                                    file_index=self.file_index, first_cuts_seconds=self.first_cuts_seconds)
 
     def start(self):
         """Attach to the spectre-lt daemon and start background status polling."""
@@ -514,6 +516,17 @@ class LtPieceFile:
             self.early, self.handed = False, (0, 0)
             self.last_read_byte = 0
             self.changed.notify_all()
+
+    def set_playback_hints(self, *, duration=None, playback_bps=None, seek_cues=None):
+        """Send the selected file's verified duration, byte rate or index without moving the cursor."""
+        if self.done.is_set() or self.complete:
+            return False
+        try:
+            res = self._rpc('set_playback_hints', timeout=2.0, duration=duration,
+                            playback_bps=playback_bps, seek_cues=seek_cues)
+            return bool(res.get('ok'))
+        except OSError:
+            return False
 
     def seek_hint(self, byte_offset, *, expected_epoch=None, playback_bps=None, seek_cues=None):
         """Advise the daemon that the reader is jumping to byte_offset."""
