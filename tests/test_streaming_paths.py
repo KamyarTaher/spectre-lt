@@ -514,9 +514,9 @@ class StreamingPaths(unittest.TestCase):
                 patch.object(self.eng, 'shutdown_ev', SimpleNamespace(wait=tick)):
             self.eng._late_loop()
         calls = self.handle.calls
-        self.assertEqual(calls[:2], [('clear_piece_deadlines',), ('set_piece_deadline', 39, 60_000)])
-        self.assertEqual(calls[2], ('clear_piece_deadlines',))
-        self.assertIn(('set_piece_deadline', 0, 0), calls[3:])
+        self.assertEqual(calls[:4], [('clear_piece_deadlines',), ('set_piece_deadline', 39, 60_000),
+                                     ('piece_priority', 39, 0), ('clear_piece_deadlines',)])
+        self.assertIn(('set_piece_deadline', 0, 0), calls[4:])
         self.assertEqual(calls.count(('clear_piece_deadlines',)), 2)  # Once, then the new requests get their chance.
 
     def test_only_a_jump_cancels_what_is_in_flight(self):

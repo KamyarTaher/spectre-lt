@@ -1641,9 +1641,11 @@ class LtEngine:
             if spare is None:
                 return
             # A deadline that enters an empty list cancels the requests of all other pieces, a moment
-            # later. The first round trip sees it posted, the second one sees it done.
+            # later. The first round trip sees it posted, the second one sees it done. Priority 0 takes
+            # the spare piece off the list again, before peers with room to spare are asked for it.
             handle.clear_piece_deadlines()
             handle.set_piece_deadline(spare, 60_000)
+            handle.piece_priority(spare, 0)
             handle.have_piece(spare)
             handle.have_piece(spare)
             self._apply_window_serialized(mt, force=True)
