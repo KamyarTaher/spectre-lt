@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import Mock, call, patch
 
-from benchmarks.swarm import frames, pressure, run, trial
+from benchmarks.swarm import frames, preflight, pressure, run, trial
 
 
 class SwarmTests(unittest.TestCase):
@@ -104,3 +104,16 @@ class PressureTests(unittest.TestCase):
         self.assertEqual(before['loadavg'], [8, 5, 3])
         self.assertEqual(after['cpu_pressure']['some']['avg60'], 4.52)
         self.assertEqual(pressure.interval(before, after)['stall_pct'], {'some': 20.0, 'full': 1.0})
+
+
+class PreflightTests(unittest.TestCase):
+    def test_exact_minimum_and_full_load_are_allowed(self):
+        preflight.check('MemAvailable: 8388608 kB', 16, 16)
+
+    def test_rejects_low_memory_or_excess_load(self):
+        with self.assertRaisesRegex(SystemExit, '8 GiB'):
+            preflight.check('MemTotal: 33554432 kB\nMemAvailable: 8388607 kB', 0, 16)
+        with self.assertRaisesRegex(SystemExit, 'load'):
+            preflight.check('MemAvailable: 16777216 kB', 16.01, 16)
+        with self.assertRaisesRegex(SystemExit, 'MemAvailable'):
+            preflight.check('MemFree: 16777216 kB', 0, 16)

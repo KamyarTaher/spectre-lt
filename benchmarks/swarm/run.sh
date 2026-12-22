@@ -8,7 +8,8 @@ fi
 shift
 [[ ${SWARM_SLICE:-} =~ ^slt[0-9a-f]{32}\.slice$ ]]
 grep -qF "0::/$SWARM_SLICE/" /proc/self/cgroup
-[[ $(<"/sys/fs/cgroup/$SWARM_SLICE/cpu.weight") == 10000 ]]
+[[ $(<"/sys/fs/cgroup/$SWARM_SLICE/memory.max") == 8589934592 ]]
+[[ $(<"/sys/fs/cgroup/$SWARM_SLICE/memory.swap.max") == 0 ]]
 # bytes (default) measures ranges. thin and busy measure a decoded frame.
 profile=${1:-bytes}
 seeds=$here/seeds.txt
@@ -115,7 +116,8 @@ for version in 0.1.0:356d0c7 0.2.0:e96a016; do
 done
 if [[ $profile != bytes ]]; then
     if [[ -n ${FRAME_MEDIA:-} ]]; then
-        cp --reflink=auto -- "$FRAME_MEDIA" "$work/sample.mkv"
+        # All full seeds use the same existing fixture. No copy per seed or profile.
+        realpath -e -- "$FRAME_MEDIA" > "$work/source"
     else
         python3 -B "$here/frames.py" "$work/sample.mkv"
     fi
@@ -125,6 +127,7 @@ sizes=(1 4 16)
 # Keep only one swarm and one download directory resident at a time.
 for index in "${!sizes[@]}"; do
     size=${sizes[index]}
+    python3 -B "$here/preflight.py"
     setup "$size"
     inside "${work##*/}-$size-client" "$here/run.py" "$work" "$size" "$index" "${ROUNDS:-4}" "$binary" &
     wait "$!"

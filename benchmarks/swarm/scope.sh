@@ -3,6 +3,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 [[ $EUID != 0 ]] || { echo 'Run as a regular user with sudo access' >&2; exit 1; }
+python3 -B "$here/preflight.py"
 name=slt$(tr -d - < /proc/sys/kernel/random/uuid)
 slice=$name.slice
 stop_slice() {
@@ -11,11 +12,10 @@ stop_slice() {
     sudo -n systemctl stop "$slice"
 }
 trap 'exit 130' HUP TERM INT
-# A high relative weight only matters when the host is busy. Bound the entire
-# experiment to six CPUs' worth of time and give other workloads I/O priority.
+# Bound all processes together. Keep CPU weight below the default on shared hosts.
 sudo -n busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
     org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' \
-    "$slice" fail 6 CPUWeight t 10000 CPUQuotaPerSecUSec t 6000000 \
+    "$slice" fail 6 CPUWeight t 50 CPUQuotaPerSecUSec t 4000000 \
     CPUQuotaPeriodUSec t 10000 IOWeight t 10 MemoryMax t 8589934592 MemorySwapMax t 0 0 >/dev/null
 trap stop_slice EXIT
 sudo -n systemd-run --scope --quiet --collect --unit="$name.scope" --slice="$slice" \

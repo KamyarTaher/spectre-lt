@@ -14,8 +14,15 @@ import bench_seek
 MIB = 1 << 20
 
 
+def source(root):
+    external = root / 'source'
+    if external.exists():
+        return Path(external.read_text().removesuffix('\n'))
+    return root / 'sample.mkv'
+
+
 def make(root, profile):
-    src = root / 'sample.mkv'
+    src = source(root)
     if profile == 'bytes':
         rng = random.Random(42)
         with src.open('wb') as f:
@@ -45,7 +52,8 @@ def seed(root, size, ip, transport):
     session = lt.session({
         'listen_interfaces': f'{ip}:6881',
         # Read from the shared fixture without mapping a whole file per process.
-        'mmap_file_size_cutoff': 4 * 1024 * 1024,
+        'mmap_file_size_cutoff': 4 * 1024 * 1024,  # 16 KiB blocks, 64 GiB
+        'aio_threads': 1, 'hashing_threads': 1,
         'enable_dht': False, 'enable_lsd': False, 'enable_natpmp': False, 'enable_upnp': False,
         'enable_incoming_utp': transport == 'both', 'enable_outgoing_utp': transport == 'both',
     })
@@ -53,7 +61,7 @@ def seed(root, size, ip, transport):
     info = lt.bdecode((root.parent / f'{size}.torrent').read_bytes())[b'info']
     p = lt.add_torrent_params()
     p.ti = lt.torrent_info({b'info': info})
-    p.save_path = str(root.parent)
+    p.save_path = str(source(root.parent).parent)
     p.flags = (p.flags | lt.torrent_flags.seed_mode) & ~(lt.torrent_flags.auto_managed | lt.torrent_flags.paused)
     handle = session.add_torrent(p)
     while not handle.status().is_seeding or session.listen_port() != 6881:

@@ -166,7 +166,7 @@ if __name__ == '__main__':
     root, size, engine, binary, first = sys.argv[1:]
     root = Path(root)
     raw = (root / f'{size}.torrent').read_bytes()
-    with ExitStack() as stack, (root / 'sample.mkv').open('rb') as src:
+    with ExitStack() as stack:
         if engine == 'sequential':
             add = sequential(stack, raw)
         elif engine == 'TorrServer':
@@ -183,5 +183,6 @@ if __name__ == '__main__':
             counter = Path('/sys/class/net/v0/statistics/rx_bytes')
             samples = frames.measure(add, targets[int(first):], ffmpeg_decode_frame, counter)
         else:
-            samples = measure(add, src)
+            with (root / 'sample.mkv').open('rb') as src:
+                samples = measure(add, src)
         print(json.dumps(samples), flush=True)
