@@ -1277,6 +1277,7 @@ class LtEngine:
         self._bg_threads = set()
         self._last_perf_warning = {}
         self._disk_queue = None
+        self._dht_nodes = None  # that it knows, at the last look while somebody reads
         self._last_ledger_retry = 0.0
         self.ledger_retry_interval = 10.0
 
@@ -1994,6 +1995,7 @@ class LtEngine:
             return
         if isinstance(alert, lt.session_stats_alert):
             self._disk_queue = alert.values.get('disk.queued_disk_jobs')
+            self._dht_nodes = alert.values.get('dht.dht_nodes')
             return
         if isinstance(alert, lt.save_resume_data_alert):
             return self._on_save_resume_data(alert)
@@ -2920,6 +2922,8 @@ class LtEngine:
                     # By itself libtorrent asks the DHT when a torrent begins, four seconds later and then every
                     # quarter of an hour. This is after 1, 2, 4, 8 ... seconds.
                     if dry > 1 and dry & (dry - 1) == 0:
+                        if self._dht_nodes == 0:
+                            self._spawn_bg(self._enter_dht, name='lt-dht-enter')
                         handle.force_dht_announce()
                 except Exception:
                     continue
@@ -2940,6 +2944,12 @@ class LtEngine:
                             log.warning('Retry ABANDONING failed for %s: %s', row['hash'][:8], exc)
                 except Exception:
                     pass
+
+    def _enter_dht(self):
+        """Try the DHT's servers again. Without a network when the engine started, it knows nobody and stays so."""
+        for server in _dht_addresses(DHT_SERVERS).split(','):
+            host, _, port = server.rpartition(':')
+            self.session.add_dht_node((host.strip('[]'), int(port)))
 
     def _maybe_reannounce(self, mt, handle, *, cooldown=30.0):
         now = time.monotonic()

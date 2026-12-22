@@ -329,8 +329,10 @@ class StreamingPaths(unittest.TestCase):
         self.eng.ledger_retry_interval = 30
         self.eng.opening_watchdog_seconds = self.eng._disk_queue = 0
         self.eng._refresh_network = self.eng._expire_boost = self.eng._allow_utp = Mock()
-        looks, asked, speed = itertools.count(1), [], 0
+        looks, asked, entered, speed = itertools.count(1), [], [], 0
         self.handle.force_dht_announce = lambda: asked.append(look)
+        self.eng.session.add_dht_node = lambda server: entered.append((look, server))
+        self.eng._spawn_bg = lambda target, name: target()
         self.handle.status = lambda: SimpleNamespace(total_wanted=100, download_payload_rate=speed,
             upload_payload_rate=0, num_peers=1, num_seeds=0, progress=0, paused=False)
         waiter = object()
@@ -341,16 +343,21 @@ class StreamingPaths(unittest.TestCase):
             if look == 1:
                 self.mt.waits[waiter] = 0, None
             speed = 1000 if look in (20, 21) else 0
+            self.eng._dht_nodes = 0 if look < 8 else 100
             if look == 30:
                 self.mt.waits.clear()
             return look > 60
 
         look = 0
         with patch.object(self.eng.shutdown_ev, 'wait', side_effect=wait), \
+                patch.object(engine, '_dht_addresses', return_value='[192.0.2.1]:6881,two.example:80'), \
                 patch.object(engine, '_torrent_state', return_value='downloading'):
             self.eng._supervise_loop()
         # Two looks a second: after 1, 2, 4 and 8 seconds, from the start and from the moment nothing comes any more.
         self.assertEqual(asked, [2, 4, 8, 16, 23, 25, 29])
+        # It is entered again for as long as it knows nobody.
+        servers = ('192.0.2.1', 6881), ('two.example', 80)
+        self.assertEqual(entered, [(n, server) for n in (2, 4) for server in servers])
 
     def test_damaged_resume_rebuilds_selection_from_metainfo(self):
         self.eng.torrents.clear()
