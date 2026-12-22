@@ -11,8 +11,8 @@ import sys
 import tempfile
 
 
-def run(root, size, index, rounds, binary):
-    engines = ['0.2.0', '0.1.0', 'sequential']
+def run(root, size, index, rounds, binary, *engines):
+    engines = list(engines)
     version = None
     if binary:
         engines.insert(1, 'TorrServer')
@@ -64,7 +64,7 @@ def summary(results):
     print('Seconds            Start                       Seek')
     print('MiB Engine        median     p90   n fail     median     p90   n fail')
     for size, trials in results['pieces'].items():
-        for engine in ('0.2.0', '0.1.0', 'sequential', 'TorrServer'):
+        for engine in ('0.2.0', '0.1.0', 'verified', 'unverified', 'sequential', 'TorrServer'):
             rows = [t['samples'] for t in trials if t['engine'] == engine]
             if rows:
                 starts = stats([r[0] for r in rows])

@@ -291,6 +291,7 @@ class LtDaemon:
             probe=bool(req.get('probe', False)),
             cursor_epoch=req.get('cursor_epoch'),
             raw_ram=raw_ram,
+            verified=bool(req.get('verified', True)),
         )
 
     def _cmd_status(self, req):

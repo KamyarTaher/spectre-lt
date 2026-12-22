@@ -69,6 +69,9 @@ UTP_SOCKET = 1 << 17            # libtorrent's peer_info::utp_socket, absent fro
 TAIL_WARM_DEADLINE_MS = 350
 TAIL_GUARD_SECONDS = 0.050
 SHORT_SLICE = 256 * 1024
+BLOCK = 16 * 1024               # what libtorrent asks a peer for, and writes, at once
+BLOCK_LINGER = 2.0              # block alerts stay on this long after the last unverified wait
+BLOCK_ALERT_QUEUE = 20_000      # libtorrent drops alerts, piece_finished included, beyond its default 2,000
 VERIFY_RETRY_DELAYS = (0.0, 0.005, 0.010, 0.020, 0.040, 0.080, 0.150)
 MAX_CONNS_DOWNLOAD = 48
 MAX_CONNS_WIFI = 40
@@ -369,6 +372,7 @@ class FileTarget:
         self.tail_requests = {}  # (reader, request) -> (urgent, explicit pieces)
         self.landing_windows = {}  # reader -> tuple of pieces needed for first cuts after a seek
         self.aims = {}  # reader -> (byte, expiry): where the viewer points before deciding to seek
+        self.early_pieces = set()  # handed to an unverified reader and not verified yet
         self.landings = {}  # reader -> (piece, time, session bytes): a wait to report once it is over
         self.playback_bps = 0.0
         self.seek_cues = None  # optional sorted list of (time_seconds, byte_offset) tuples
@@ -541,6 +545,7 @@ class FileTarget:
         if piece_idx in self.verified:
             return False
         self.verified.add(piece_idx)
+        self.early_pieces.discard(piece_idx)
         for rid, window in list(self.landing_windows.items()):
             if all(p in self.verified for p in window):
                 del self.landing_windows[rid]
@@ -681,6 +686,9 @@ class ManagedTorrent:
         self.pending_ram = set()
         self.pending_disk = set()
         self.disk_failed = set()
+        self.blocks = None  # piece -> indices of its written blocks, None while nobody follows them
+        self.block_waits = {}  # waiter -> (piece, block) an unverified reader is stopped at
+        self.proof_only = set()  # failed a hash or left half done by an earlier run: never served unverified
         self.guard_timer = None
         self.last_prios = None
         self.play_baseline = None
@@ -823,6 +831,18 @@ class ManagedTorrent:
             del t.aims[rid]
         return bool(gone)
 
+    def written_end_locked(self, target, piece_idx, pos, stop):
+        """File offset up to which the blocks from pos on are written, pos itself when its own is not."""
+        done = (self.blocks or {}).get(piece_idx, ())
+        if piece_idx in self.proof_only or piece_idx in self.disk_failed or piece_idx in target.shared_pieces:
+            return pos
+        size = min(BLOCK, self.piece_length)
+        base = piece_idx * self.piece_length - target.file_offset
+        end = pos
+        while end < stop and (end - base) // size in done:
+            end = base + ((end - base) // size + 1) * size
+        return min(end, stop)
+
     def targets_covering_piece_locked(self, piece_idx):
         return [t for t in self.targets.values() if t.first_piece <= piece_idx <= t.last_piece]
 
@@ -834,6 +854,8 @@ class ManagedTorrent:
                 changed = True
         if changed:
             self.verified_all.add(piece_idx)
+            if self.blocks:
+                self.blocks.pop(piece_idx, None)
             self.tracker_ok = True
             self.error = ''
             self.advanced_at = now
@@ -973,6 +995,11 @@ def compute_window_locked(mt, file_prios=()):
             ):
                 cursors.setdefault(rid, frontier)
         for rid, cursor in cursors.items() or [(None, frontier)]:
+            # A reader served before the hash can leave a piece that still lacks its first blocks, or
+            # that fails. Keep it wanted while the reader is near, or it would stay unverified.
+            for q in t.early_pieces:
+                if 0 < (cursor - q) * t.piece_length <= 16 * 1024**2 and not t.available(q):
+                    offer(q, 2)
             aim = t.aim_locked(rid, now)
             if aim is not None and (cursor > t.last_piece or t.available(cursor)):
                 # The reader is safe for now, the position it aims at is not.
@@ -1077,6 +1104,13 @@ class LtEngine:
             extra=extra_settings,
         )
         self.session = lt.session(cfg)
+        self._blocks_lock = threading.Lock()
+        self._blocks_until = 0.0  # block alerts are on until then, 0 while they are off
+        self._alert_settings = {
+            'alert_mask': cfg['alert_mask'],
+            'alert_queue_size': cfg.get('alert_queue_size') or lt.default_settings()['alert_queue_size'],
+        }
+        self._pump_pass = 0
         if apply_loopback_rate_limit:
             ipf = lt.ip_filter()
             ipf.add_rule('0.0.0.0', '255.255.255.255', 1 << self.session.global_peer_class_id)
@@ -1315,6 +1349,7 @@ class LtEngine:
                     seeding=is_seeding,
                 )
                 mt.user_dl_limit = user_limit
+                mt.proof_only.update(params.unfinished_pieces)
                 mt.paused = bool(st.paused)
                 try:
                     live_trackers = [
@@ -1625,6 +1660,7 @@ class LtEngine:
             sess = self.session
             if sess is None:
                 return
+            self._pump_pass += 1
             try:
                 alerts = sess.pop_alerts()
             except Exception:
@@ -1646,6 +1682,12 @@ class LtEngine:
             alerts = None
 
     def _handle_alert(self, alert):
+        if isinstance(alert, lt.block_finished_alert):
+            return self._on_block_finished(alert)
+        if isinstance(alert, lt.hash_failed_alert):
+            return self._on_hash_failed(alert)
+        if isinstance(alert, lt.alerts_dropped_alert):
+            return self._on_alerts_dropped()
         if isinstance(alert, lt.performance_alert):
             code = int(alert.warning_code)
             now = time.monotonic()
@@ -1908,6 +1950,111 @@ class LtEngine:
         except Exception:
             with mt.cond:
                 mt.pending_reads.discard(idx)
+
+    def _watch_blocks(self, mt, seconds):
+        """Follow the block writes of a torrent for as long as an unverified reader waits.
+
+        One alert per block costs less than polling get_download_queue(), which describes every block
+        of every partial piece each time. A single snapshot covers the blocks written before the alerts.
+        """
+        with self._blocks_lock:
+            if not self._blocks_until:
+                self.session.apply_settings({
+                    'alert_mask': self._alert_settings['alert_mask'] | lt.alert.category_t.block_progress_notification,
+                    'alert_queue_size': max(BLOCK_ALERT_QUEUE, self._alert_settings['alert_queue_size']),
+                })
+            self._blocks_until = max(self._blocks_until, time.monotonic() + seconds + BLOCK_LINGER)
+            with mt.cond:
+                if mt.blocks is not None or mt.handle is None:
+                    return
+                blocks = mt.blocks = {}
+                handle = mt.handle
+        try:
+            partial = handle.get_download_queue()
+        except Exception:
+            partial = None
+        # A piece may have failed and be on its way again. Its hash_failed_alert is then older than the
+        # snapshot: trust the snapshot only after a pass of the pump that started later.
+        seen, deadline = self._pump_pass + 2, time.monotonic() + 0.25
+        while self._pump_pass < seen and time.monotonic() < deadline and not self.shutdown_ev.wait(0.001):
+            pass
+        with mt.cond:
+            if mt.blocks is not blocks:
+                return
+            if partial is None or self._pump_pass < seen:
+                mt.blocks = None  # The next wait takes another snapshot.
+                return
+            finished = 3  # partial_piece_info's block_info::finished: written to disk
+            for piece in partial:
+                if piece['piece_index'] not in mt.proof_only:
+                    blocks.setdefault(piece['piece_index'], set()).update(
+                        i for i, block in enumerate(piece['blocks']) if block['state'] == finished)
+            mt.cond.notify_all()
+
+    def _unwatch_blocks(self):
+        with self._blocks_lock:
+            if not self._blocks_until or time.monotonic() < self._blocks_until:
+                return
+            self._blocks_until = 0.0
+            self.session.apply_settings(self._alert_settings)
+            for mt in self._iter_mts():
+                with mt.cond:
+                    mt.blocks = None
+
+    def _on_block_finished(self, alert):
+        """Posted once the write has completed: the block can be read from the file."""
+        mt = self._find_by_alert(alert)
+        if not mt:
+            return
+        idx, block = int(alert.piece_index), int(alert.block_index)
+        with mt.cond:
+            if mt.blocks is None:
+                return
+            mt.blocks.setdefault(idx, set()).add(block)
+            if (idx, block) in mt.block_waits.values():
+                mt.cond.notify_all()
+
+    def _on_hash_failed(self, alert):
+        mt = self._find_by_alert(alert)
+        if mt:
+            with mt.cond:
+                mt.proof_only.add(int(alert.piece_index))
+
+    def _on_alerts_dropped(self):
+        """A hash failure may be among them, so the pieces followed so far wait for their hash."""
+        for mt in self._iter_mts():
+            with mt.cond:
+                mt.proof_only.update(mt.blocks or ())
+
+    def _read_blocks(self, mt, target, idx, start, stop):
+        """Read blocks reported as written, or None if the file does not hold them after all."""
+        with mt.cond:
+            file_path, save_path = target.file_path, target.save_path
+        data = None
+        try:
+            resolved = file_path.resolve(strict=True)
+            if file_path.is_symlink() or save_path.resolve(strict=True) not in resolved.parents:
+                raise OSError(errno.EACCES, 'Target file escapes save_path')
+            fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                # A file whose priority was set to 0 meanwhile goes to the part file and leaves a hole here.
+                try:
+                    hole = os.lseek(fd, start, os.SEEK_HOLE) if hasattr(os, 'SEEK_HOLE') else stop
+                except OSError:
+                    hole = stop
+                if hole >= stop:
+                    data = os.pread(fd, stop - start, start)
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            log.debug('Blocks of %s piece %d not readable: %s', mt.hash[:8], idx, exc)
+        with mt.cond:
+            if data is None or len(data) != stop - start:
+                mt.proof_only.add(idx)
+            if idx in mt.proof_only:
+                return None
+            target.early_pieces.add(idx)
+        return data
 
     def _on_piece_finished(self, alert):
         mt = self._find_by_alert(alert)
@@ -2362,6 +2509,7 @@ class LtEngine:
             try:
                 self._refresh_network()
                 self._expire_boost()
+                self._unwatch_blocks()
             except Exception as exc:
                 log.warning('LT network update skipped: %s', exc)
             now = time.monotonic()
@@ -3026,6 +3174,7 @@ class LtEngine:
                 if not t.readers:
                     t.cache_enabled = False
                     t.clear_cache()
+                    t.early_pieces.clear()
                     if mt.is_pack and t.intent == 'play' and not t.complete:
                         t.intent = 'prefetch'
             if not mt.all_readers and mt.intent == 'play' and not mt.stopping:
@@ -3165,8 +3314,14 @@ class LtEngine:
         self, infohash, reader_id, piece_index, timeout=0.5, *, file_index=None,
         track_cursor=True, cursor_epoch=None, request_id=None, seek_offset=None,
         read_offset=None, read_size=None, accept_ram=True, probe=False,
-        raw_ram=False,
+        raw_ram=False, verified=True,
     ):
+        """Wait for a piece, by default until its SHA-1 has been checked.
+
+        With verified=False the reply may instead hold the blocks already written from read_offset on,
+        marked 'unverified' and possibly shorter than read_size. Shared pieces, and pieces that
+        failed a hash or were left half done by an earlier run, still wait for their hash.
+        """
         mt = self._lookup_mt(infohash)
         if not mt:
             return {'ok': False, 'error': 'absent'}
@@ -3191,6 +3346,7 @@ class LtEngine:
             if not a <= pos < stop <= b:
                 return {'ok': False, 'error': 'out_of_range'}
             shared = idx in target.shared_pieces
+            early = not verified and not shared and not probe
             disk = idx in target.disk_verified and not shared
             buf = target.ram_verified.acquire(idx) if (shared or accept_ram) and not disk else None
             missing = not disk and buf is None
@@ -3238,8 +3394,14 @@ class LtEngine:
                     else:
                         with mt.cond:
                             self._queue_disk_locked(mt, target, idx, blocking=True)
-            deadline = time.monotonic() + max(0.01, min(5.0, float(timeout)))
+            timeout = max(0.01, min(5.0, float(timeout)))
+            deadline = time.monotonic() + timeout
+            if missing and early:
+                self._watch_blocks(mt, timeout)
             with mt.cond:
+                if missing and early:
+                    block = (pos - idx * mt.piece_length + target.file_offset) // min(BLOCK, mt.piece_length)
+                    mt.block_waits[waiter] = idx, block
                 while True:
                     if target.stale_reader(rid, cursor_epoch) or (
                         is_tail and missing and key not in target.tail_wait_pieces
@@ -3248,8 +3410,9 @@ class LtEngine:
                     disk = idx in target.disk_verified and not shared
                     buf = slot.data
                     ready = disk or buf is not None
+                    written = mt.written_end_locked(target, idx, pos, stop) if early and not ready else pos
                     rem = deadline - time.monotonic()
-                    if (ready or mt.error or mt.removed or mt.stopping or self._rpc_closing.is_set()
+                    if (ready or written > pos or mt.error or mt.removed or mt.stopping or self._rpc_closing.is_set()
                             or self.shutdown_ev.is_set() or rem <= 0):
                         break
                     mt.cond.wait(rem)
@@ -3260,6 +3423,12 @@ class LtEngine:
                     'shared_b64': None, 'cues_offset': target.cues_offset, 'cues_end': target.cues_end,
                     'verified_lead': max(b - a, target.verified_lead_bytes_locked(a)) if ready else 0,
                 }
+            if written > pos:
+                buf = self._read_blocks(mt, target, idx, pos, written)
+                if buf is None:
+                    return result
+                a, stop = pos, written
+                result.update(ready=True, unverified=True)
             if not disk and buf is not None:
                 # Serialize only the requested slice. Encoding runs without mt.cond.
                 data = memoryview(buf)[pos - a:stop - a]
@@ -3277,6 +3446,7 @@ class LtEngine:
             with mt.cond:
                 if slot.pinned:
                     target.ram_verified.release(idx)
+                mt.block_waits.pop(waiter, None)
                 slots = target.wait_buffers.get(idx)
                 if slots is not None:
                     slots.pop(waiter, None)
@@ -3930,6 +4100,7 @@ class LtEngine:
             adopted=True,
             seeding=is_seeding,
         )
+        mt.proof_only.update(params.unfinished_pieces)
         mt.paused = bool(paused)
         try:
             live_trackers = [str(tr['url']) for tr in handle.trackers() if isinstance(tr, dict) and tr.get('url')]

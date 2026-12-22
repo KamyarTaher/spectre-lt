@@ -171,7 +171,30 @@ with LtPieceFile(meta['hash'], file_index=meta['file_index'], meta=meta, rpc_cli
     sample = stream.read(mid, 1024 * 1024)
 ```
 
-### 4. Unix-socket RPC protocol
+### 4. Unverified reads (opt-in, faster seeks)
+
+By default every byte you read has passed the SHA-1 check of its piece, so a seek waits for a whole piece. `verified=False` hands a reader the 16 KiB blocks of a piece as soon as they are written to disk, before the piece is complete:
+
+```python
+with LtPieceFile(meta['hash'], meta=meta, rpc_client=client, verified=False) as stream:
+    sample = stream.read(stream.size // 2, 1024 * 1024)
+```
+
+The HTTP bridge takes `spectre-lt-http --unverified` (or `HttpRangeBridge(verified=False)`), and the `wait_piece` RPC takes `"verified": false`. Replies that hold such bytes are marked `"unverified": true` and may be shorter than `read_size`. The mode belongs to one reader: others on the same torrent keep their guarantee.
+
+**What you give up.** Any peer can put wrong bytes into what you read, and nothing tells you afterwards. In a video that is usually a glitch, but damage in the header or the index of a file can stop a player from opening it or seeking in it. Use it to watch, never to copy, hash, unpack or execute what you read.
+
+**What still holds.**
+- The file on disk ends up right: libtorrent rejects a piece that fails its hash and downloads it again, and the independent check runs as before.
+- A piece that failed its hash once is only served verified afterwards. So are pieces left half done by an earlier run, whose blocks may never have reached the disk.
+- Bytes that are not written yet are never returned: the engine reads only blocks whose write libtorrent reported as complete, and refuses a range where the file has a hole.
+- Pieces shared with a neighbouring file always wait for their hash, because part of them may live in libtorrent's part file. `read_verified()` stays verified too.
+
+**Limits.** libtorrent requests the blocks of a piece from the first one, and its API offers no way to start elsewhere. A seek that lands in the middle of a 16 MiB piece still waits for the half before it. The gain also needs libtorrent 2.0: version 2.1 keeps a piece in memory until it is complete, so an unverified reader waits about as long as a verified one there.
+
+Block alerts are switched on only while an unverified reader waits, and for two seconds after.
+
+### 5. Unix-socket RPC protocol
 
 Every request and response is a single newline-delimited JSON object over `AF_UNIX`:
 
@@ -184,6 +207,7 @@ Every request and response is a single newline-delimited JSON object over `AF_UN
 {"cmd": "aim", "hash": "<40-hex>", "reader_id": "player-1", "byte_offset": 73400320}
 {"cmd": "need_tail", "hash": "<40-hex>", "reader_id": "player-1", "urgent": true}
 {"cmd": "wait_piece", "hash": "<40-hex>", "reader_id": "player-1", "piece_index": 42, "wait_timeout": 0.4}
+{"cmd": "wait_piece", "hash": "<40-hex>", "reader_id": "player-1", "piece_index": 42, "read_offset": 44040192, "read_size": 1048576, "accept_ram": true, "verified": false}
 {"cmd": "status", "hash": "<40-hex>", "file_index": 0, "compact": true}
 {"cmd": "detach", "hash": "<40-hex>", "reader_id": "player-1"}
 {"cmd": "list_torrents"}

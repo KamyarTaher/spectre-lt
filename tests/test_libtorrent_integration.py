@@ -4,8 +4,10 @@ Skipped cleanly when python3-libtorrent is not installed in the local Python env
 Run inside the provided Ubuntu Dockerfile to execute against real libtorrent 2.0.
 """
 import base64
+import contextlib
 import hashlib
 from pathlib import Path
+import random
 import tempfile
 import threading
 import time
@@ -133,6 +135,169 @@ class LibtorrentIntegrationTests(unittest.TestCase):
             finally:
                 daemon2.stop()
                 srv_thread2.join(timeout=5.0)
+
+
+BLOCK = 16 * 1024
+QUIET = {'listen_interfaces': '127.0.0.1:0', 'enable_dht': False, 'enable_lsd': False,
+         'enable_upnp': False, 'enable_natpmp': False}
+# libtorrent 2.1 keeps a piece in memory until it is complete, so none of its blocks is announced earlier.
+writes_blocks = unittest.skipUnless(lt is not None and lt.__version__.startswith('2.0.'), 'needs libtorrent 2.0')
+
+
+@unittest.skipUnless(lt is not None, 'python3-libtorrent is not installed')
+class UnverifiedReadTests(unittest.TestCase):
+    """A slow seed takes seconds for a 1 MiB piece, so its first blocks are readable long before its hash."""
+
+    PIECE = 1024 * 1024
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        # No zero byte anywhere: a single one in a reply would come from a hole.
+        self.payload = random.Random(7).randbytes(4 * self.PIECE).replace(b'\0', b'\1')
+        self.good = self.seed_file('good', self.payload)
+        self.raw = _make_real_torrent(self.good, piece_size=self.PIECE)
+
+    def seed_file(self, name, data):
+        (self.root / name).mkdir()
+        path = self.root / name / 'sample.mkv'
+        path.write_bytes(data)
+        return path
+
+    def seed(self, path, rate, **settings):
+        session = lt.session({**QUIET, **settings})
+        params = lt.add_torrent_params()
+        params.ti = lt.torrent_info(self.raw)
+        params.save_path = str(path.parent)
+        params.flags |= lt.torrent_flags.seed_mode
+        session.add_torrent(params).set_upload_limit(rate)
+        return session
+
+    @contextlib.contextmanager
+    def daemon(self):
+        cfg = Config(state_dir=self.root / 'state', data_dir=self.root / 'downloads',
+                     stream_tmp_dir=self.root / 'stream-tmp', sock_path=self.root / 'ctl.sock', port=0,
+                     listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False)
+        daemon = LtDaemon(config=cfg)
+        daemon.start()
+        # Every peer of these tests has the same address.
+        daemon.engine.session.apply_settings({'allow_multiple_connections_per_ip': True})
+        thread = threading.Thread(target=daemon.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield daemon.engine, RpcClient(cfg.sock_path)
+        finally:
+            daemon.stop()
+            thread.join(timeout=5.0)
+
+    def reader(self, eng, client, **kwargs):
+        meta = client.call('claim', torrent_b64=base64.b64encode(self.raw).decode('ascii'), file_index=0, intent='play')
+        pf = LtPieceFile(meta['hash'], meta=meta, rpc_client=client, **kwargs)
+        self.addCleanup(pf.close)
+        self.assertTrue(pf.start())
+        return eng._lookup_mt(meta['hash']), pf
+
+    def slices(self, pf, start, stop):
+        """(offset, bytes, piece already verified) for each reply."""
+        wait, out = pf.rpc_client.call, []
+
+        def call(cmd, **kw):
+            res = wait(cmd, **kw)
+            if cmd == 'wait_piece' and res.get('ready') and 'ram_bytes' in res:
+                out.append((res['data_offset'], bytes(res['ram_bytes']), not res.get('unverified')))
+            return res
+
+        pf.rpc_client.call = call
+        try:
+            return pf.read(start, stop - start), out
+        finally:
+            del pf.rpc_client.call
+
+    def assertComplete(self, mt):
+        limit = time.monotonic() + 20
+        while not mt.primary.complete and time.monotonic() < limit:
+            time.sleep(0.02)
+        self.assertTrue(mt.primary.complete)
+        self.assertEqual(mt.primary.file_path.read_bytes(), self.payload)
+
+    @writes_blocks
+    def test_blocks_arrive_before_their_piece_and_never_as_a_hole(self):
+        seed = self.seed(self.good, self.PIECE // 2)
+        with self.daemon() as (eng, client):
+            mt, pf = self.reader(eng, client, verified=False)
+            mt.handle.connect_peer(('127.0.0.1', seed.listen_port()))
+            # Start in the middle of piece 0: some blocks were written before anyone followed them.
+            written = 0
+            while not written:
+                for piece in mt.handle.get_download_queue():
+                    if piece['piece_index'] == 0:
+                        written = sum(block['state'] == 3 for block in piece['blocks'])
+                time.sleep(0.005)
+            start = self.PIECE + 5 * BLOCK + 123
+            for a, b in [(0, self.PIECE), (start, start + 2 * self.PIECE)]:
+                data, slices = self.slices(pf, a, b)
+                for offset, part, _ in slices:
+                    self.assertEqual(part, self.payload[offset:offset + len(part)], f'{len(part)} bytes at {offset}')
+                self.assertEqual(data, self.payload[a:b])
+                self.assertGreater(sum(not proven for _, _, proven in slices), 3)
+            pf.close()
+            seed.get_torrents()[0].set_upload_limit(0)
+            self.assertComplete(mt)
+            self.assertFalse(mt.proof_only)
+
+    def test_verified_reader_gets_nothing_before_the_hash(self):
+        seed = self.seed(self.good, 2 * self.PIECE)
+        with self.daemon() as (eng, client):
+            mt, pf = self.reader(eng, client)
+            mt.handle.connect_peer(('127.0.0.1', seed.listen_port()))
+            data, slices = self.slices(pf, 0, BLOCK)
+            self.assertEqual(data, self.payload[:BLOCK])
+            self.assertTrue(all(proven for _, _, proven in slices))
+            self.assertIsNone(mt.blocks)
+            self.assertFalse(eng._blocks_until)
+
+    @writes_blocks
+    def test_corrupt_block_may_be_read_once_and_the_file_ends_up_right(self):
+        bad = bytearray(self.payload)
+        bad[BLOCK:2 * BLOCK] = b'\xee' * BLOCK
+        liar = self.seed(self.seed_file('bad', bad), self.PIECE // 2, disable_hash_checks=True)
+        with self.daemon() as (eng, client):
+            mt, pf = self.reader(eng, client, verified=False)
+            mt.handle.connect_peer(('127.0.0.1', liar.listen_port()))
+            self.assertEqual(pf.read(0, 2 * BLOCK), bad[:2 * BLOCK])
+            self.assertNotIn(0, mt.primary.verified)
+            limit = time.monotonic() + 20
+            while mt.handle.status().total_failed_bytes == 0 and time.monotonic() < limit:
+                time.sleep(0.005)
+            time.sleep(0.2)
+            del liar
+            seed = self.seed(self.good, self.PIECE)
+            mt.handle.connect_peer(('127.0.0.1', seed.listen_port()))
+            data, slices = self.slices(pf, 0, self.PIECE)
+            self.assertEqual(data, self.payload[:self.PIECE])
+            self.assertTrue(all(proven for _, _, proven in slices))
+            seed.get_torrents()[0].set_upload_limit(0)
+            pf.close()
+            self.assertComplete(mt)
+
+    @writes_blocks
+    def test_half_piece_from_an_earlier_run_waits_for_its_hash(self):
+        seed = self.seed(self.good, self.PIECE // 4)
+        with self.daemon() as (eng, client):
+            mt, pf = self.reader(eng, client, verified=False)
+            mt.handle.connect_peer(('127.0.0.1', seed.listen_port()))
+            self.assertEqual(pf.read(0, 3 * BLOCK), self.payload[:3 * BLOCK])
+            path = mt.primary.file_path
+        self.assertFalse(mt.primary.verified)
+        # What a power cut leaves: resume data that counts blocks which never reached the disk.
+        path.write_bytes(b'\0' * path.stat().st_size)
+        with self.daemon() as (eng, client):
+            mt = eng._lookup_mt(mt.hash)
+            self.assertEqual(eng.attach(mt.hash, 'r')['verified'], [])
+            res = eng.wait_piece(mt.hash, 'r', 0, 0.3, read_offset=0, read_size=BLOCK, verified=False)
+            self.assertFalse(res['ready'])
+        del seed
 
 
 if __name__ == '__main__':

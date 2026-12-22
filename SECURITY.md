@@ -30,6 +30,7 @@ Maintainers will acknowledge reports and coordinate a fix and disclosure timelin
 - **Path containment:** Every file path in a torrent is validated against traversal (`..`), backslashes (`\`), NUL bytes, and leading `/`, and resolved paths are re-verified inside `save_path` (`resolve(strict=True)`) immediately before `os.open(..., os.O_NOFOLLOW)` in both `_verify_piece_disk` and `LtPieceFile`.
 - **No fastresume path remapping:** `import_torrent` rejects caller-supplied `mapped_files` / `renamed_files` and enforces `private_only`, pure-v2 rejection, and tracker kill-switch checks uniformly.
 - **Verified reads only:** Unverified sparse disk bytes and resume bitfields never authorize `os.pread`. Every served piece passes independent SHA-1 verification.
+- **Opt-in exception:** a reader created with `verified=False` (`spectre-lt-http --unverified`) also receives blocks that are written but not hashed yet, so a malicious peer can choose those bytes. Treat them as untrusted input. Unwritten ranges, shared boundary pieces, pieces that failed a hash and pieces restored half done from fastresume are never served this way.
 
 ### Local Isolation and Credential Protection
 - **State permissions:** `state_dir` and `fastresume/` are restricted to `0700`; `ledger.sqlite3` (plus WAL/SHM sidecars), atomic `.fastresume` files, and the Unix control socket are restricted to `0600` so stored `.torrent` tracker passkeys are never world-readable.

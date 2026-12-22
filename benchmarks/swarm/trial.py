@@ -19,12 +19,12 @@ IP = '10.99.0.2'
 OFFSETS = [0] + [n * MIB + 700_000 for n in (769, 1158, 1027, 1533, 1401)]
 
 
-def spectre(stack, root, version, raw):
+def spectre(stack, root, version, raw, **mode):
     sys.path.insert(0, str(root / version))
     from spectre_lt import Config, HttpRangeBridge, RpcClient, __version__
     from spectre_lt.daemon import LtDaemon
 
-    if __version__ != version:
+    if version not in ('head', __version__):
         raise RuntimeError(f'Expected {version}, imported {__version__}')
     cfg = Config(state_dir=Path.cwd() / 'state', data_dir=Path.cwd() / 'data',
                  stream_tmp_dir=Path.cwd() / 'tmp', sock_path=Path.cwd() / 'ctl.sock',
@@ -33,7 +33,7 @@ def spectre(stack, root, version, raw):
     daemon.start()
     stack.callback(daemon.stop)
     rpc = RpcClient(sock_path=cfg.sock_path)
-    bridge = HttpRangeBridge(port=0, rpc_client=rpc)
+    bridge = HttpRangeBridge(port=0, rpc_client=rpc, **mode)
     for server in (daemon, bridge):
         threading.Thread(target=server.serve_forever, daemon=True).start()
     stack.callback(bridge.shutdown)
@@ -168,6 +168,8 @@ if __name__ == '__main__':
             add = sequential(stack, raw)
         elif engine == 'TorrServer':
             add = torrserver(stack, binary, raw)
+        elif engine in ('verified', 'unverified'):
+            add = spectre(stack, root, 'head', raw, verified=engine == 'verified')
         else:
             add = spectre(stack, root, engine, raw)
         print(json.dumps(measure(add, src)), flush=True)

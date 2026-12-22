@@ -5,6 +5,7 @@ import errno
 import hashlib
 import itertools
 import json
+import os
 from pathlib import Path
 import queue
 import socket
@@ -83,6 +84,9 @@ class StreamingPaths(unittest.TestCase):
         eng._rpc_closing = threading.Event()
         eng.shutdown_ev = threading.Event()
         eng._explicit_rates = {}
+        eng._pump_pass = 0
+        eng._blocks_lock = threading.Lock()
+        eng._blocks_until = float('inf')
         eng.session = Mock()
         eng.config = Config(self.root / 'state', self.root / 'data', self.root / 'tmp', self.root / 'sock')
         eng.ledger = Ledger(eng.config)
@@ -336,6 +340,150 @@ class StreamingPaths(unittest.TestCase):
         self.assertTrue(self.eng.verify_q.empty())
         self.eng.detach(HASH, 'r')
         self.assertNotIn(0, self.t.ram_verified)
+
+    def write_blocks(self, piece, blocks, byte=b'b'):
+        """Blocks on disk, everything else a hole, and the alerts that announce them."""
+        self.mt.blocks = self.mt.blocks or {}
+        fake = SimpleNamespace(block_finished_alert=SimpleNamespace)
+        with self.t.file_path.open('r+b' if self.t.file_path.exists() else 'w+b') as f:
+            f.truncate(self.t.file_size)
+            for block in blocks:
+                f.seek(max(0, piece * self.mt.piece_length - self.t.file_offset + block * 16384))
+                f.write(byte * 16384)
+        with patch.object(engine, 'lt', fake):
+            for block in blocks:
+                self.eng._handle_alert(SimpleNamespace(handle=self.handle, piece_index=piece, block_index=block))
+
+    def test_unverified_wait_returns_the_written_run_and_never_a_hole(self):
+        # The file starts inside a block, so block edges and file offsets do not line up.
+        self.install(MIB, [('first.txt', 1000), ('movie.mkv', 40 * MIB)], 1)
+        a, _ = self.t.span(2)
+        self.write_blocks(2, [0, 1, 3])
+
+        def wait(pos, **kw):
+            kw = {'read_size': 300000, 'raw_ram': True, 'verified': False, **kw}
+            return self.eng.wait_piece(HASH, 'r', 2, 0, read_offset=pos, **kw)
+
+        self.assertFalse(wait(a, verified=True)['ready'])
+        self.assertFalse(wait(a, probe=True)['ready'])
+        self.assertFalse(self.t.early_pieces)
+        for pos, size in [(a, 32768), (a + 5, 32763), (a + 16384, 16384), (a + 3 * 16384 + 1, 16383)]:
+            res = wait(pos)
+            self.assertTrue(res['ready'] and res['unverified'])
+            self.assertFalse(res['disk_verified'])
+            self.assertEqual((res['data_offset'], res['ram_bytes']), (pos, b'b' * size))
+        self.assertEqual(wait(a + 5, read_size=10)['ram_bytes'], b'b' * 10)
+        for pos in (a + 32768, a + 3 * 16384 - 1, a + 4 * 16384):
+            self.assertFalse(wait(pos)['ready'])
+        self.assertFalse(self.mt.block_waits)
+        self.assertNotIn(2, self.t.verified)
+
+        with self.t.file_path.open('rb') as f:
+            hole = os.lseek(f.fileno(), a + 32768, os.SEEK_HOLE) if hasattr(os, 'SEEK_HOLE') else -1
+        if hole == a + 32768:
+            # A block announced but absent from the file (part file) is not served, and nothing else of that piece.
+            self.mt.blocks[2].add(2)
+            self.assertFalse(wait(a)['ready'])
+            self.assertIn(2, self.mt.proof_only)
+
+    def test_block_alert_wakes_the_unverified_reader_in_any_piece_file(self):
+        rpc = LocalRPC(self.eng)
+        self.write_blocks(3, [0])
+        pf = LtPieceFile(HASH, meta=self.t.metadata_dict(self.mt), reader_id='r', rpc_client=rpc, verified=False)
+        self.addCleanup(pf.close)
+        with ThreadPoolExecutor(1) as pool:
+            read = pool.submit(pf.read, 3 * MIB + 7, 40000)
+            limit = time.monotonic() + 2
+            while (3, 1) not in self.mt.block_waits.values() and time.monotonic() < limit:
+                time.sleep(0.001)
+            self.assertFalse(read.done())
+            self.write_blocks(3, [2, 1])
+            self.assertEqual(read.result(2), b'b' * 40000)
+        self.assertNotIn(3, pf.ready)
+        self.assertFalse(pf.disk_verified)
+        with self.assertRaises(ValueError):
+            pf.read_verified(3 * MIB, 5)
+        # A verified reader never accepts such a reply, whatever the daemon says.
+        strict = LtPieceFile(HASH, meta=self.t.metadata_dict(self.mt), reader_id='r', rpc_client=rpc)
+        self.addCleanup(strict.close)
+        early = {'ok': True, 'ready': True, 'unverified': True, 'data_offset': 0, 'ram_bytes': b'x'}
+        with patch.object(rpc, 'call', return_value=early), self.assertRaises(InterruptedError):
+            strict.read(0, 1)
+
+    def test_failed_shared_and_restored_pieces_wait_for_their_hash(self):
+        self.install(MIB, [('first.mkv', MIB // 2), ('movie.mkv', 40 * MIB)], 1)
+        fake = SimpleNamespace(block_finished_alert=(), alerts_dropped_alert=(), hash_failed_alert=SimpleNamespace)
+
+        def served(piece):
+            pos = self.t.span(piece)[0]
+            return self.eng.wait_piece(HASH, 'r', piece, 0, read_offset=pos, read_size=9, verified=False)['ready']
+
+        for piece in range(6):
+            self.write_blocks(piece, range(64))
+        self.assertFalse(served(0))  # Half of it belongs to first.mkv.
+        self.assertTrue(served(1) and served(2) and served(3))
+        with patch.object(engine, 'lt', fake):
+            self.eng._handle_alert(SimpleNamespace(handle=self.handle, piece_index=1))
+        self.write_blocks(1, range(64))
+        self.assertFalse(served(1))
+        self.mt.disk_failed.add(2)
+        self.assertFalse(served(2))
+        self.eng._on_alerts_dropped()
+        self.assertFalse(served(3))
+
+    def test_block_alerts_run_only_while_an_unverified_reader_waits(self):
+        self.write_blocks(5, [0, 1])
+        self.mt.blocks = None
+        self.eng._blocks_until = 0.0
+        self.eng._alert_settings = {'alert_mask': 1, 'alert_queue_size': 2000}
+        settings = self.eng.session.apply_settings
+        blocks = [{'state': s} for s in (3, 3, 2, 1, 0, 3)]
+
+        def snapshot():
+            # Piece 6 failed and came again: its alert is still in the queue when the snapshot is taken.
+            return [{'piece_index': p, 'blocks': blocks} for p in (5, 6)]
+
+        def pump(_seconds):
+            self.eng._on_hash_failed(SimpleNamespace(handle=self.handle, piece_index=6))
+            self.eng._pump_pass += 1
+
+        self.handle.get_download_queue = snapshot
+        self.eng.shutdown_ev.wait = pump
+        category = SimpleNamespace(category_t=SimpleNamespace(block_progress_notification=64))
+        with patch.object(engine, 'lt', SimpleNamespace(alert=category)):
+            self.eng.wait_piece(HASH, 'r', 5, 0)
+            settings.assert_not_called()
+            res = self.eng.wait_piece(HASH, 'r', 5, 0, read_offset=5 * MIB, read_size=MIB, raw_ram=True, verified=False)
+            self.assertEqual(res['ram_bytes'], b'b' * 32768)
+            self.assertEqual(self.mt.blocks, {5: {0, 1, 5}})
+            settings.assert_called_once_with({'alert_mask': 65, 'alert_queue_size': engine.BLOCK_ALERT_QUEUE})
+            self.eng.wait_piece(HASH, 'r', 5, 0, verified=False)
+            self.eng._unwatch_blocks()
+            settings.assert_called_once()
+        self.eng._blocks_until = time.monotonic()
+        self.eng._unwatch_blocks()
+        settings.assert_called_with(self.eng._alert_settings)
+        self.assertIsNone(self.mt.blocks)
+        # Without a pass of the pump nothing in the snapshot is trusted.
+        del self.eng.shutdown_ev.wait
+        self.handle.get_download_queue = lambda: [{'piece_index': 5, 'blocks': blocks}]
+        self.eng._blocks_until = float('inf')
+        self.eng._watch_blocks(self.mt, 0)
+        self.assertIsNone(self.mt.blocks)
+
+    def test_piece_left_early_stays_wanted_until_verified(self):
+        self.install(16 * MIB)
+        self.eng.seek_hint(HASH, 'r', 10 * 16 * MIB + 9 * MIB)
+        self.t.early_pieces.add(10)
+        self.t.reader_cursors['r'] = 11
+        prios, deadlines = self.window()
+        self.assertEqual(prios[9:13], [0, 2, 7, 2])
+        self.assertNotIn(10, deadlines)
+        self.t.reader_cursors['r'] = 20
+        self.assertEqual(self.window()[0][10], 0)
+        with self.mt.cond:
+            self.mt.record_verified_locked(10, time.monotonic())
+        self.assertFalse(self.t.early_pieces)
 
     def test_lru_bounds_global_eviction_and_in_use_slice(self):
         self.assertEqual(_ram.STREAM_LIMIT, 16 * MIB)

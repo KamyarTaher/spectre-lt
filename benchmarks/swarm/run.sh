@@ -80,7 +80,9 @@ setup() {
     exit 1
 }
 
-for version in 0.1.0:356d0c7 0.2.0:e96a016; do
+# verified and unverified are the two read modes of the checked out commit.
+read -ra engines <<< "${ENGINES:-0.2.0 0.1.0 sequential unverified}"
+for version in 0.1.0:356d0c7 0.2.0:e96a016 head:HEAD; do
     mkdir "$work/${version%:*}"
     git -C "$here/../.." archive "${version#*:}" spectre_lt | tar -x -C "$work/${version%:*}"
 done
@@ -89,7 +91,7 @@ sizes=(1 4 16)
 for size in "${sizes[@]}"; do setup "$size"; done
 for index in "${!sizes[@]}"; do
     size=${sizes[index]}
-    inside "${work##*/}-$size-client" "$here/run.py" "$work" "$size" "$index" "${ROUNDS:-4}" "$binary" &
+    inside "${work##*/}-$size-client" "$here/run.py" "$work" "$size" "$index" "${ROUNDS:-4}" "$binary" "${engines[@]}" &
     workers+=("$!")
 done
 for pid in "${workers[@]}"; do wait "$pid"; done

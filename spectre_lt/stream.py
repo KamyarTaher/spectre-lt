@@ -175,6 +175,11 @@ class LtPieceFile:
     Exposes only SHA-1-verified piece bytes, prioritizes random seeks via seek_hint +
     cursor epochs, hydrates shared multi-file boundary slices from daemon memory, and
     evicts read pages 32 MiB behind the cursor via POSIX_FADV_DONTNEED on Linux.
+
+    verified=False trades that guarantee for shorter waits. chunks() and read() then also return blocks
+    that are written but whose piece is not complete, hence not hashed: a peer can feed them wrong
+    bytes. The engine downloads a piece that fails again and serves it verified from then on, but what
+    was already returned is not called back. read_verified() keeps its guarantee.
     """
 
     random_seek = True
@@ -188,8 +193,10 @@ class LtPieceFile:
         reader_id=None,
         sock_path=None,
         rpc_client=None,
+        verified=True,
     ):
         self.h = str(infohash or '').lower()
+        self.verified = bool(verified)
         self.reader_id = reader_id or secrets.token_hex(8)
         self.rpc_client = rpc_client if rpc_client is not None else RpcClient(sock_path=sock_path)
         init_meta = dict(meta or {})
@@ -580,8 +587,12 @@ class LtPieceFile:
 
     def _wait_piece(self, idx, cancelled, start, stop, *, track_cursor=True, cursor_epoch=None,
                     request_id=None, seek_offset=None, probe=False):
-        """Return an owned verified slice, or None for an independently verified disk piece."""
+        """Return an owned verified slice, or None for an independently verified disk piece.
+
+        An unverified reader may get a slice shorter than asked, holding the blocks written so far.
+        """
         rpc_failures = 0
+        verified = self.verified or probe
         a, b = self.span(idx)
         while not self.done.is_set() and not cancelled():
             with self.changed:
@@ -616,6 +627,8 @@ class LtPieceFile:
                 }
                 if getattr(self.rpc_client, 'supports_binary_ram', False):
                     wait_kwargs['binary_ram'] = True
+                if not verified:
+                    wait_kwargs['verified'] = False
                 res = self.rpc_client.call('wait_piece', timeout=2.0, **wait_kwargs)
                 seek_offset = None
                 rpc_failures = 0
@@ -643,10 +656,14 @@ class LtPieceFile:
                     continue
                 if res.get('piece', idx) != idx:
                     raise InterruptedError('wrong verified piece')
-                self.ready.add(idx)
-                lead = min(self.size - a, max(0, int(res.get('verified_lead', 0))))
-                if lead:
-                    self.ready.update(range(idx, self.piece(a + lead - 1) + 1))
+                early = bool(res.get('unverified'))
+                if early and verified:
+                    raise InterruptedError('unverified bytes')
+                if not early:
+                    self.ready.add(idx)
+                    lead = min(self.size - a, max(0, int(res.get('verified_lead', 0))))
+                    if lead:
+                        self.ready.update(range(idx, self.piece(a + lead - 1) + 1))
                 self.advanced = time.monotonic()
                 raw_bin = res.get('ram_bytes')
                 if raw_bin is None:
@@ -677,16 +694,16 @@ class LtPieceFile:
                 except ValueError as exc:
                     raise InterruptedError('invalid verified bytes') from exc
             if 'data_offset' in res:
-                if res['data_offset'] != start or len(buf) != stop - start:
+                if res['data_offset'] != start or not (1 if early else stop - start) <= len(buf) <= stop - start:
                     raise InterruptedError('invalid verified slice')
                 return memoryview(buf)
-            if len(buf) != b - a:
+            if early or len(buf) != b - a:
                 raise InterruptedError('short verified piece')
             return memoryview(buf)[start - a:stop - a]
         raise InterruptedError(self.error)
 
     def chunks(self, start, end, cancelled=lambda: False, *, track_cursor=True):
-        """Yield verified (memoryview_or_fd, a, b) chunks covering [start, end)."""
+        """Yield verified (memoryview_or_fd, a, b) chunks covering [start, end), unless verified=False."""
         if not 0 <= start <= end <= self.size or not self.width:
             raise ValueError('invalid span')
         head_only = False
@@ -749,6 +766,7 @@ class LtPieceFile:
                             stop = min(limit, self.span(nxt)[1])
                         fd = os.dup(self.fd)
                 if view is not None:
+                    stop = start + len(view)
                     yield view, start, stop
                 else:
                     try:
@@ -773,7 +791,7 @@ class LtPieceFile:
                 self.release_tail(request_id)
 
     def read(self, start, size, *, cancelled=lambda: False, track_cursor=True):
-        """Read up to size verified bytes starting at byte offset start."""
+        """Read up to size bytes from byte offset start, all of them verified unless verified=False."""
         result = bytearray()
         end = min(self.size, int(start) + max(0, int(size)))
         with contextlib.closing(
@@ -814,11 +832,11 @@ class LtPieceFile:
 class _ReaderPool:
     """Pools active LtPieceFile instances per (infohash, file_index) for HTTP Range players."""
 
-    def __init__(self, rpc_client, *, idle_ttl=60.0, piece_file_factory=None):
+    def __init__(self, rpc_client, *, idle_ttl=60.0, piece_file_factory=None, verified=True):
         self.rpc_client = rpc_client
         self.idle_ttl = float(idle_ttl)
         self.piece_file_factory = piece_file_factory or (
-            lambda h, fidx: LtPieceFile(h, file_index=fidx, rpc_client=self.rpc_client)
+            lambda h, fidx: LtPieceFile(h, file_index=fidx, rpc_client=self.rpc_client, verified=verified)
         )
         self._lock = threading.Lock()
         self._creating = {}
@@ -911,6 +929,7 @@ class HttpRangeBridge:
         request_timeout=_DEFAULT_HTTP_TIMEOUT,
         max_concurrent=_DEFAULT_MAX_CONCURRENT,
         allowed_hosts=None,
+        verified=True,
     ):
         self.host = str(host)
         self.port = int(port)
@@ -926,6 +945,7 @@ class HttpRangeBridge:
             self.rpc_client,
             idle_ttl=idle_ttl,
             piece_file_factory=piece_file_factory,
+            verified=verified,
         )
         self._stop_ev = threading.Event()
         self._server = self._build_server()
@@ -1149,6 +1169,9 @@ def _build_parser():
     src.add_argument('--magnet', help='Optional magnet URI to claim immediately on startup')
     p.add_argument('--file-index', type=int, default=0, help='Target file index when claiming on startup')
     p.add_argument('--file-name', default='', help='Optional file name match when claiming on startup')
+    p.add_argument('--unverified', action='store_true',
+                   help='Serve blocks as soon as they are written, before the SHA-1 check of their piece: '
+                        'shorter waits after a seek, but a peer can send wrong bytes that reach the player')
     p.add_argument('--log-level', default='INFO', choices=('DEBUG', 'INFO', 'WARNING', 'ERROR'))
     return p
 
@@ -1186,7 +1209,7 @@ def main(argv=None):
             raise SystemExit(f"Failed to claim torrent: {res.get('error')}")
         claimed = (res['hash'], int(res.get('file_index', args.file_index)), res.get('file_name', ''))
 
-    bridge = HttpRangeBridge(host=args.host, port=args.port, rpc_client=client)
+    bridge = HttpRangeBridge(host=args.host, port=args.port, rpc_client=client, verified=not args.unverified)
     actual_host, actual_port = bridge.server_address[:2]
     url_host = _format_url_host(actual_host)
     if not _is_loopback_host(args.host):
