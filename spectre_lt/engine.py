@@ -1533,6 +1533,11 @@ class LtEngine:
             prios, deadlines = compute_window_locked(mt, file_prios)
             idle = not any(mt.last_prios or ()) and any(prios)
             stale = mt.active_deadlines - deadlines.keys()
+            # A reader that jumps leaves requests behind, up to two seconds of them at the fastest peer,
+            # and its new piece waits its turn there. libtorrent only cancels them when an urgent
+            # piece enters an empty list: empty it when a deadline would stay, as the index often does.
+            force |= 0 in deadlines.values() and len(stale) < len(mt.active_deadlines) and any(
+                prios[p] < 2 and not any(t.available(p) for t in mt.targets_covering_piece_locked(p)) for p in stale)
             now = time.monotonic()
             due = {p: min(mt.deadline_due.get(p, float('inf')), now + ms / 1000)
                    for p, ms in deadlines.items()}

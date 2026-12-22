@@ -175,8 +175,8 @@ class StreamingPaths(unittest.TestCase):
             self.assertIn(('piece_priority', 39, 6), self.handle.calls)
             self.handle.calls.clear()
             self.eng.need_tail(HASH, 'r', urgent=True)
-            self.assertIn(('reset_piece_deadline', 1), self.handle.calls)
-            self.assertNotIn(('reset_piece_deadline', 39), self.handle.calls)
+            # The read-ahead of piece 1 is dropped, and an empty list makes libtorrent cancel its requests.
+            self.assertEqual(self.handle.calls[0], ('clear_piece_deadlines',))
             self.assertIn(('set_piece_deadline', 39, 0), self.handle.calls)
             self.assertLess(self.mt.deadline_due[39], due[39])
 
@@ -512,6 +512,46 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual(calls[2], ('clear_piece_deadlines',))
         self.assertIn(('set_piece_deadline', 0, 0), calls[3:])
         self.assertEqual(calls.count(('clear_piece_deadlines',)), 2)  # Once, then the new requests get their chance.
+
+    def test_only_a_jump_cancels_what_is_in_flight(self):
+        listed = set()
+
+        def cancels():
+            # What libtorrent does: a deadline that enters an empty list cancels everything else.
+            done = False
+            for name, *args in self.handle.calls:
+                if name == 'clear_piece_deadlines':
+                    listed.clear()
+                elif name == 'reset_piece_deadline':
+                    listed.discard(args[0])
+                elif name == 'set_piece_deadline':
+                    done |= not listed
+                    listed.add(args[0])
+            self.handle.calls.clear()
+            return done
+
+        def verify(piece):
+            with self.mt.cond:
+                self.mt.record_verified_locked(piece, time.monotonic())
+            self.eng._apply_window(self.mt)
+
+        self.eng._apply_window(self.mt)
+        verify(0)
+        cancels()
+        for piece in (1, 2):  # Playback moves from one piece to the next.
+            self.t.reader_cursors['r'] = piece
+            verify(piece)
+            self.assertFalse(cancels())
+        self.assertIn(39, listed)
+        self.eng.need_tail(HASH, 'r')  # Already listed, and pieces 3 and 4 are on their way.
+        self.assertTrue(cancels())
+        self.eng.seek_hint(HASH, 'r', 20 * MIB)
+        self.assertTrue(cancels())
+        # An unverified reader goes on while the piece behind it still lacks blocks.
+        self.t.early_pieces.add(20)
+        self.t.reader_cursors['r'] = 21
+        self.eng._apply_window(self.mt)
+        self.assertFalse(cancels())
 
     def test_piece_left_early_stays_wanted_until_verified(self):
         self.install(16 * MIB)
