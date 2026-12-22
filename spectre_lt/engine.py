@@ -773,6 +773,7 @@ class ManagedTorrent:
         self.created_at = time.monotonic()
         self.advanced_at = self.created_at
         self.alone_at = self.created_at  # last time a reader had at least one peer here
+        self.dry_looks = 0  # so many looks in a row at which somebody waited and nothing came
         self.active_waiters = 0
         self.dl = {
             'speed': 0,
@@ -2869,6 +2870,8 @@ class LtEngine:
                         if mt.seeding or mt.paused or not readers_live or dl['peers']:
                             mt.alone_at = now
                         alone = alone or now - mt.alone_at >= ALONE_SECONDS
+                        mt.dry_looks = mt.dry_looks + 1 if mt.waits and not mt.paused and not dl['speed'] else 0
+                        dry = mt.dry_looks
                         need_window = mt.expire_aims_locked(now) or mt.window_dirty
                         if mt.seeding and mt.seed_shrink_at > 0 and not mt.all_readers and now >= mt.seed_shrink_at:
                             mt.seed_shrink_at = 0.0
@@ -2914,6 +2917,10 @@ class LtEngine:
                         self._apply_window(mt)
                     if need_resume:
                         self._request_resume_save(mt)
+                    # By itself libtorrent asks the DHT when a torrent begins, four seconds later and then every
+                    # quarter of an hour. This is after 1, 2, 4, 8 ... seconds.
+                    if dry > 1 and dry & (dry - 1) == 0:
+                        handle.force_dht_announce()
                 except Exception:
                     continue
 

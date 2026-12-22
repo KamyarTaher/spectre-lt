@@ -324,6 +324,34 @@ class StreamingPaths(unittest.TestCase):
             servers = 'slow.example:1,gone.example:2'
             self.assertEqual(engine._dht_addresses(servers, seconds=0.05), servers)
 
+    def test_a_reader_that_gets_nothing_asks_the_dht_again(self):
+        self.eng._last_ledger_retry = time.monotonic()
+        self.eng.ledger_retry_interval = 30
+        self.eng.opening_watchdog_seconds = self.eng._disk_queue = 0
+        self.eng._refresh_network = self.eng._expire_boost = self.eng._allow_utp = Mock()
+        looks, asked, speed = itertools.count(1), [], 0
+        self.handle.force_dht_announce = lambda: asked.append(look)
+        self.handle.status = lambda: SimpleNamespace(total_wanted=100, download_payload_rate=speed,
+            upload_payload_rate=0, num_peers=1, num_seeds=0, progress=0, paused=False)
+        waiter = object()
+
+        def wait(seconds):
+            nonlocal look, speed
+            look = next(looks)
+            if look == 1:
+                self.mt.waits[waiter] = 0, None
+            speed = 1000 if look in (20, 21) else 0
+            if look == 30:
+                self.mt.waits.clear()
+            return look > 60
+
+        look = 0
+        with patch.object(self.eng.shutdown_ev, 'wait', side_effect=wait), \
+                patch.object(engine, '_torrent_state', return_value='downloading'):
+            self.eng._supervise_loop()
+        # Two looks a second: after 1, 2, 4 and 8 seconds, from the start and from the moment nothing comes any more.
+        self.assertEqual(asked, [2, 4, 8, 16, 23, 25, 29])
+
     def test_damaged_resume_rebuilds_selection_from_metainfo(self):
         self.eng.torrents.clear()
         self.eng.ledger.list_owners = Mock(return_value=[dict(hash=HASH, torrent=b'blob',
