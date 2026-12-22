@@ -250,6 +250,83 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual(self.t.cues_offset, 65535)
         self.assertEqual(self.t.tail_pieces(), [15, 16])
 
+    def test_one_verified_piece_can_hold_both_the_duration_and_the_index(self):
+        self.install(2 * MIB)
+        offset = MIB + 20
+        self.t.cues_offset = offset
+        opening = seek_head(offset) + bytes.fromhex('1549a966 8b 4489 88') + struct.pack('>d', 40000)
+        data = (opening.ljust(offset, b'x') + bytes.fromhex('1c53bb6b 94')).ljust(2 * MIB, b'x')
+        self.t.file_path.write_bytes(data)
+        self.mt.ti.hash_for_piece = lambda i: hashlib.sha1(data).digest()
+        self.assertTrue(self.eng._verify_piece_disk(self.mt, self.t, 0))
+        self.assertEqual((self.t.container_bps, self.t.cues_end), (2 * MIB, offset + 25))
+
+    def test_disk_retry_is_delayed_and_does_not_resume_a_paused_torrent(self):
+        fake = SimpleNamespace(file_error_alert=SimpleNamespace, torrent_flags=SimpleNamespace(upload_mode=8))
+        self.handle.unset_flags = Mock()
+        self.mt.paused = True
+        alert = SimpleNamespace(handle=self.handle, error=Mock(message=lambda: 'no space'))
+        with patch.object(engine, 'lt', fake), patch.object(engine.time, 'monotonic', return_value=100):
+            with self.assertLogs('spectre_lt.engine', 'WARNING'):
+                self.eng._handle_alert(alert)
+            self.eng._retry_disk(self.mt, self.handle, 129)
+            self.handle.unset_flags.assert_not_called()
+            self.eng._retry_disk(self.mt, self.handle, 130)
+            self.eng._retry_disk(self.mt, self.handle, 170)
+            self.handle.unset_flags.assert_called_once_with(8)
+            self.assertTrue(self.mt.paused)
+
+    def test_pump_slows_for_old_background_downloads_and_finished_readers(self):
+        self.t.readers.clear()
+        self.assertTrue(self.eng._someone_waits())
+        self.mt.created_at -= 61
+        self.assertFalse(self.eng._someone_waits())
+        self.t.readers.add('r')
+        self.assertTrue(self.eng._someone_waits())
+        self.t.complete = True
+        self.assertFalse(self.eng._someone_waits())
+        self.mt.active_waiters = 1
+        self.assertTrue(self.eng._someone_waits())
+
+    def test_supervisor_repairs_a_failed_window_even_without_another_read(self):
+        self.mt.window_dirty = True
+        self.eng._last_ledger_retry = time.monotonic()
+        self.eng.ledger_retry_interval = 30
+        self.eng.opening_watchdog_seconds = self.eng._disk_queue = 0
+        self.eng._refresh_network = self.eng._expire_boost = self.eng._allow_utp = Mock()
+        self.handle.status = Mock(return_value=SimpleNamespace(total_wanted=100, download_payload_rate=0,
+            upload_payload_rate=0, num_peers=0, num_seeds=0, progress=0, paused=False))
+        with patch.object(self.eng.shutdown_ev, 'wait', side_effect=[False, True]), \
+                patch.object(engine, '_torrent_state', return_value='downloading'):
+            self.eng._supervise_loop()
+        self.assertFalse(self.mt.window_dirty)
+        self.assertEqual(self.mt.last_prios[0], 7)
+
+    def test_damaged_resume_rebuilds_selection_from_metainfo(self):
+        self.eng.torrents.clear()
+        self.eng.ledger.list_owners = Mock(return_value=[dict(hash=HASH, torrent=b'blob',
+            state='LT_ACTIVE', save_path=str(self.root), selected_files=[1], file_index=1)])
+        self.eng.ledger.read_resume = Mock(return_value=b'damaged')
+        ti = _FakeTorrentInfo([('one.mkv', MIB), ('two.mkv', MIB)], MIB)
+        ti.priv = lambda: True
+        params = SimpleNamespace(flags=3, unfinished_pieces={})
+        fake = SimpleNamespace(torrent_flags=SimpleNamespace(paused=1, auto_managed=2, sequential_download=4,
+                               disable_dht=8, disable_lsd=16, disable_pex=32),
+                               storage_mode_t=SimpleNamespace(storage_mode_sparse=0), torrent_info=lambda _: ti,
+                               add_torrent_params=lambda: params, read_resume_data=Mock(side_effect=RuntimeError),
+                               torrent_status=SimpleNamespace(states=SimpleNamespace(checking_resume_data=2)),
+                               torrent_handle=SimpleNamespace(query_pieces=1))
+        self.eng.session.add_torrent.return_value = self.handle
+        self.handle.torrent_file = lambda: ti
+        self.handle.status = lambda _: SimpleNamespace(save_path=str(self.root), pieces=[], state=3, paused=False,
+            is_seeding=False, is_finished=False, num_seeds=0, download_payload_rate=0, progress=0, total_wanted=MIB)
+        with patch.object(engine, 'lt', fake), patch.object(engine, '_torrent_state', return_value='downloading'), \
+                self.assertLogs('spectre_lt.engine', 'WARNING'):
+            self.eng._load_persistent()
+        self.assertEqual(self.eng.torrents[HASH].primary.file_index, 1)
+        self.assertEqual(params.file_priorities, [0, 1])
+        self.assertEqual(params.flags, 4 | 8 | 16 | 32)
+
     def test_verified_bitrate_sets_one_second_floor_unless_player_supplies_it(self):
         self.install(MIB // 4)
         opening = seek_head(65535)

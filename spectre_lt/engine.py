@@ -60,6 +60,7 @@ OPENING_WATCHDOG_SECONDS = 12.0
 RESUME_SAVE_INTERVAL = 300.0
 IDLE_SEED_RESUME_INTERVAL = 3600.0
 SEED_STATUS_INTERVAL = 15.0
+DISK_RETRY_SECONDS = 30.0
 DEADLINE_WINDOW = 4
 DEADLINE_STEP_MS = 1000
 FIRST_CUTS_BYTES = 6 * 1024**2  # reserve the landing across clusters, even on a slow line
@@ -254,6 +255,7 @@ def build_settings(
         # can throttle incoming data even when no payload is being uploaded.
         'rate_limit_ip_overhead': False,
         'download_rate_limit': dl_limit,
+        'alert_queue_size': 100_000,  # A large restart can overflow the queue even before block reads begin.
         'alert_mask': (
             cat.status_notification
             | cat.error_notification
@@ -724,6 +726,7 @@ class ManagedTorrent:
         self.last_status_poll = 0.0
         self.last_reannounce_at = 0.0
         self.seed_shrink_at = 0.0
+        self.disk_retry_at = 0.0
         self.resume_dirty = False
         self.user_dl_limit = 0
         self.applied_limits = (None, None)
@@ -777,7 +780,7 @@ class ManagedTorrent:
     @property
     def all_readers(self):
         out = set()
-        for t in self.targets.values():
+        for t in tuple(self.targets.values()):
             out |= t.readers
         return out
 
@@ -1386,8 +1389,13 @@ class LtEngine:
                 raw = bytes(row['torrent']) if row.get('torrent') else b''
                 resume_bytes = self.ledger.read_resume(h)
                 user_limit = 0
+                params = None
                 if resume_bytes:
-                    params = lt.read_resume_data(resume_bytes)
+                    try:
+                        params = lt.read_resume_data(resume_bytes)
+                    except Exception as exc:
+                        log.warning('Damaged fastresume for %s: %s', h[:8], exc)
+                if params is not None:
                     # Only apply a per-torrent download cap explicitly saved by set_torrent_limit.
                     if params.download_limit > 0 and lt.bdecode(resume_bytes).get(b'spectre-user-limit'):
                         user_limit = params.download_limit
@@ -1400,6 +1408,9 @@ class LtEngine:
                     params = lt.add_torrent_params()
                     params.ti = ti
                     params.save_path = row['save_path']
+                    params.flags &= ~lt.torrent_flags.paused
+                    if ti.priv():
+                        params.flags |= _discovery_mask()
                     params.storage_mode = lt.storage_mode_t.storage_mode_sparse
                     if ti.files().num_files() > 1 and row.get('selected_files'):
                         fprios = [0] * ti.files().num_files()
@@ -1877,8 +1888,7 @@ class LtEngine:
                 # Avoid session.wait_for_alert() on libtorrent 2.0.12 + Python 3.14 where
                 # Boost.Python's non-owning alert* return can SIGSEGV across pop_alerts()/GC.
                 # Adaptive 2 ms active / 25 ms idle polling gives ~1 ms streaming wakeups at ~0% idle CPU.
-                active = any(mt.all_readers or mt.active_waiters > 0 or not mt.seeding for mt in self._iter_mts())
-                self.shutdown_ev.wait(0.002 if active else 0.025)
+                self.shutdown_ev.wait(0.002 if self._someone_waits() else 0.025)
                 continue
             for alert in alerts:
                 try:
@@ -1888,7 +1898,32 @@ class LtEngine:
             alert = None
             alerts = None
 
+    def _someone_waits(self):
+        fresh = time.monotonic() - 60
+        return any(mt.active_waiters or (not mt.seeding and mt.created_at > fresh)
+                   or any(t.readers and not t.complete for t in tuple(mt.targets.values()))
+                   for mt in self._iter_mts())
+
+    def _on_file_error(self, alert):
+        mt = self._find_by_alert(alert)
+        if mt:
+            with mt.cond:
+                mt.disk_retry_at = time.monotonic() + DISK_RETRY_SECONDS
+            log.warning('Disk error on %s: %s', mt.hash[:8], alert.error.message())
+
+    @staticmethod
+    def _retry_disk(mt, handle, now):
+        # After a write failure libtorrent puts a manually managed torrent in upload mode.
+        # Clearing that flag leaves a deliberate pause alone.
+        with mt.cond:
+            if not mt.disk_retry_at or now < mt.disk_retry_at:
+                return
+            mt.disk_retry_at = 0.0
+        handle.unset_flags(lt.torrent_flags.upload_mode)
+
     def _handle_alert(self, alert):
+        if isinstance(alert, getattr(lt, 'file_error_alert', ())):
+            return self._on_file_error(alert)
         if isinstance(alert, lt.block_finished_alert):
             return self._on_block_finished(alert)
         if isinstance(alert, lt.hash_failed_alert):
@@ -2535,15 +2570,13 @@ class LtEngine:
         a, b = target.span(idx)
         length = b - a
         for delay in VERIFY_RETRY_DELAYS:
-            if self.shutdown_ev.is_set():
+            if self.shutdown_ev.wait(delay):
                 return False
             with mt.cond:
                 if mt.removed or mt.stopping or idx in target.disk_verified:
                     return idx in target.disk_verified
                 file_path = target.file_path
                 save_path = target.save_path
-            if delay:
-                time.sleep(delay)
             try:
                 if file_path.is_symlink():
                     log.warning('Refusing symlink during disk verification for %s piece %d', mt.hash[:8], idx)
@@ -2567,7 +2600,7 @@ class LtEngine:
                     except OSError:
                         pass
                 sha = hashlib.sha1()
-                header = None
+                headers = []
                 pos = a
                 ok_read = True
                 while pos < b:
@@ -2578,17 +2611,18 @@ class LtEngine:
                     sha.update(chunk)
                     # Keep only header bytes from this same hash pass.
                     if pos < _matroska.OPENING_LIMIT:
-                        header = (pos, chunk[:_matroska.OPENING_LIMIT - pos])
+                        headers.append((pos, chunk[:_matroska.OPENING_LIMIT - pos]))
                     cue = target.cues_offset
                     if cue is not None and pos <= cue + 11 and pos + len(chunk) > cue:
                         off = max(pos, cue)
-                        header = (off, chunk[off - pos:cue + 12 - pos])
+                        headers.append((off, chunk[off - pos:cue + 12 - pos]))
                     pos += len(chunk)
                 if ok_read and pos == b and sha.digest() == expected:
-                    if header is not None:
+                    if headers:
                         with mt.cond:
                             if target.cache_enabled or target.intent == 'prebuffer':
-                                target.learn_container(*header)
+                                for offset, data in headers:
+                                    target.learn_container(offset, data)
                     if hasattr(os, 'posix_fadvise') and hasattr(os, 'POSIX_FADV_DONTNEED'):
                         with mt.cond:
                             no_readers = not mt.all_readers
@@ -2748,6 +2782,7 @@ class LtEngine:
                             continue
                         handle = mt.handle
                         was_paused = mt.paused
+                    self._retry_disk(mt, handle, now)
                     st = handle.status()
                     total_wanted = int(st.total_wanted)
                     dl = {
@@ -2767,7 +2802,7 @@ class LtEngine:
                         if mt.seeding or mt.paused or not readers_live or dl['peers']:
                             mt.alone_at = now
                         alone = alone or now - mt.alone_at >= ALONE_SECONDS
-                        need_window = mt.expire_aims_locked(now)
+                        need_window = mt.expire_aims_locked(now) or mt.window_dirty
                         if mt.seeding and mt.seed_shrink_at > 0 and not mt.all_readers and now >= mt.seed_shrink_at:
                             mt.seed_shrink_at = 0.0
                         if mt.intent == 'prebuffer' or any(not t.complete for t in mt.targets.values()):

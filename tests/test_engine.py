@@ -156,6 +156,7 @@ class EngineUnitTests(unittest.TestCase):
         s_wifi = build_settings(wifi_cfg, lt_module=fake_lt)
         self.assertEqual(s_wifi['listen_interfaces'], '0.0.0.0:7777')
         self.assertEqual(s_wifi['whole_pieces_threshold'], 0)
+        self.assertGreaterEqual(s_wifi['alert_queue_size'], 100_000)
         self.assertEqual(s_wifi['utp_connect_timeout'], 400)
         self.assertEqual(s_wifi['utp_syn_resends'], 1)
         self.assertTrue(s_wifi['enable_incoming_utp'])
