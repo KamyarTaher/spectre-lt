@@ -237,18 +237,20 @@ Every request and response is a single newline-delimited JSON object over `AF_UN
 
 ## Reproducible P2P random-seek benchmark
 
-### HTTP ranges on a simulated network
+### First picture on a simulated network
 
-We read 4 MiB over HTTP on a simulated network of 14 seeds with 14 to 90 ms nominal RTT and 1 to 100 Mbit/s upload links. Each cell shows **median start / median far seek** in seconds from four starts and 20 seeks. The client checked each completed range byte for byte. `timeout` means an eight-second timeout affected the median.
+Seconds until FFmpeg has decoded one picture, **median start / median far seek**, from 10 starts and 50 seeks per cell. The four seeds upload at 1 to 60 Mbit/s, the fourteen at 1 to 100 Mbit/s, all behind 14 to 90 ms of round trip.
 
-| Engine | 1 MiB pieces | 4 MiB pieces | 16 MiB pieces |
-| --- | ---: | ---: | ---: |
-| spectre-lt 0.2.0 | 0.859 / 1.105 | 0.906 / 1.247 | 1.685 / 2.329 |
-| spectre-lt 0.1.0 | 1.576 / 1.736 | 1.488 / 1.232 | 3.868 / 2.773 |
-| Sequential | timeout / timeout | 2.864 / timeout | timeout / timeout |
-| TorrServer | 0.938 / 0.601 | 1.086 / 0.728 | 0.932 / 0.790 |
+| Swarm, pieces | spectre-lt | spectre-lt unverified | TorrServer | TorrServer verified |
+| --- | ---: | ---: | ---: | ---: |
+| 4 seeds, 1 MiB | 0.66 / 0.84 | 0.52 / 0.56 | 0.57 / 0.66 | 0.59 / 0.87 |
+| 4 seeds, 4 MiB | 1.28 / 1.39 | 0.52 / 0.86 | 0.58 / 0.87 | 0.95 / 1.35 |
+| 4 seeds, 16 MiB | 2.92 / 2.62 | 0.52 / 1.79 | 0.57 / 1.81 | 2.53 / 2.63 |
+| 14 seeds, 1 MiB | 0.55 / 0.72 | 0.43 / 0.49 | 0.41 / 0.44 | 0.52 / 0.57 |
+| 14 seeds, 4 MiB | 0.69 / 0.83 | 0.38 / 0.60 | 0.44 / 0.60 | 0.71 / 0.69 |
+| 14 seeds, 16 MiB | 1.37 / 1.13 | 0.34 / 0.87 | 0.41 / 0.81 | 1.11 / 1.02 |
 
-TorrServer MatriX.152 had the lowest median seek times. Its default responsive reader can return bytes before a full piece is verified. See the [p90s, failure counts, raw data and reproduction steps](benchmarks/RESULTS.md).
+`spectre-lt` checks every piece before it serves it, unless a reader asks for [unverified reads](#4-unverified-reads-opt-in-faster-seeks). TorrServer MatriX.152 serves data before the check by default, so compare the middle two columns with each other, and the outer two. Unverified, the two are about level. Verified, TorrServer starts faster in most cases. With one 8 MiB/s seed and one at 150 KiB/s, it also starts faster (0.4 against 0.8 s). See the [90th percentiles, raw data, limits and two withdrawn results](benchmarks/RESULTS.md).
 
 ### Loopback benchmark
 

@@ -1,0 +1,5216 @@
+{
+  "date": "2026-12-22",
+  "kernel": "7.0.0-1024-azure",
+  "python": "3.14.4",
+  "libtorrent": "2.0.12.0",
+  "pieces": {
+    "4": [
+      {
+        "engine": "0.2.0",
+        "round": 1,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.323769,
+            "received_bytes": 8327087
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 2.520711,
+            "received_bytes": 24460011
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.299419,
+            "received_bytes": 34633503
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.53941,
+            "received_bytes": 46213814
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.008119,
+            "received_bytes": 53478341
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.969729,
+            "received_bytes": 60492192,
+            "asked_again": 0,
+            "redundant_bytes": 507904,
+            "payload_bytes": 59797583
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 59412,
+            "memory_bytes": 1687031808,
+            "throttled_us": 184129,
+            "time_us": 151390491,
+            "loadavg": [
+              1.86,
+              1.23,
+              0.49
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.17,
+                "avg60": 11.46,
+                "avg300": 6.92,
+                "total": 27235736
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.02,
+                "avg300": 0.0,
+                "total": 395915
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 62980,
+            "memory_bytes": 1687900160,
+            "throttled_us": 184129,
+            "time_us": 160450710,
+            "loadavg": [
+              1.73,
+              1.23,
+              0.5
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.24,
+                "avg60": 9.74,
+                "avg300": 6.69,
+                "total": 27322225
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.01,
+                "avg300": 0.0,
+                "total": 426826
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.955,
+            "full": 0.341
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 57460983,
+          "10.99.0.5": 1025780,
+          "10.99.0.16": 1393279,
+          "10.99.0.17": 2382343
+        }
+      },
+      {
+        "engine": "TorrServer",
+        "round": 1,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.575107,
+            "received_bytes": 2300536
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.158953,
+            "received_bytes": 11476798
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 0.715134,
+            "received_bytes": 17121489
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.225298,
+            "received_bytes": 26845567
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.620178,
+            "received_bytes": 31782644
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.786359,
+            "received_bytes": 38015722
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 62982,
+            "memory_bytes": 1687633920,
+            "throttled_us": 184129,
+            "time_us": 160451428,
+            "loadavg": [
+              1.73,
+              1.23,
+              0.5
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.24,
+                "avg60": 9.74,
+                "avg300": 6.69,
+                "total": 27322225
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.01,
+                "avg300": 0.0,
+                "total": 426826
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 68271,
+            "memory_bytes": 1687429120,
+            "throttled_us": 184129,
+            "time_us": 173811544,
+            "loadavg": [
+              1.62,
+              1.22,
+              0.51
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.34,
+                "avg60": 8.04,
+                "avg300": 6.43,
+                "total": 27390488
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.01,
+                "avg300": 0.0,
+                "total": 463970
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.511,
+            "full": 0.278
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 36057465,
+          "10.99.0.5": 676112,
+          "10.99.0.16": 964224,
+          "10.99.0.17": 1782878
+        }
+      },
+      {
+        "engine": "TorrServer/verified",
+        "round": 1,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.942945,
+            "received_bytes": 5133569
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.672419,
+            "received_bytes": 18399391
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.931489,
+            "received_bytes": 33707906
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.862548,
+            "received_bytes": 48478447
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.14277,
+            "received_bytes": 57530623
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.848562,
+            "received_bytes": 64267904
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 68271,
+            "memory_bytes": 1687420928,
+            "throttled_us": 184129,
+            "time_us": 173812226,
+            "loadavg": [
+              1.62,
+              1.22,
+              0.51
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.34,
+                "avg60": 8.04,
+                "avg300": 6.43,
+                "total": 27390488
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.01,
+                "avg300": 0.0,
+                "total": 463970
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 76260,
+            "memory_bytes": 1687801856,
+            "throttled_us": 184129,
+            "time_us": 194001804,
+            "loadavg": [
+              1.22,
+              1.16,
+              0.5
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.29,
+                "avg60": 5.82,
+                "avg300": 6.02,
+                "total": 27492114
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 518546
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.503,
+            "full": 0.27
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 59466159,
+          "10.99.0.5": 1027664,
+          "10.99.0.16": 1522677,
+          "10.99.0.17": 2943503
+        }
+      },
+      {
+        "engine": "verified",
+        "round": 1,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.283537,
+            "received_bytes": 8342483
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.135937,
+            "received_bytes": 16162141
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.49728,
+            "received_bytes": 27354294
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.564852,
+            "received_bytes": 39579505
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.714926,
+            "received_bytes": 44634601
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.249235,
+            "received_bytes": 54224662,
+            "asked_again": 4,
+            "redundant_bytes": 376832,
+            "payload_bytes": 53643932
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 76260,
+            "memory_bytes": 1687789568,
+            "throttled_us": 184129,
+            "time_us": 194002556,
+            "loadavg": [
+              1.22,
+              1.16,
+              0.5
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.29,
+                "avg60": 5.82,
+                "avg300": 6.02,
+                "total": 27492114
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 518546
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 79394,
+            "memory_bytes": 1687953408,
+            "throttled_us": 184129,
+            "time_us": 201952481,
+            "loadavg": [
+              1.19,
+              1.15,
+              0.51
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.28,
+                "avg60": 5.13,
+                "avg300": 5.86,
+                "total": 27570324
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 545300
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.984,
+            "full": 0.337
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 52213542,
+          "10.99.0.5": 893175,
+          "10.99.0.16": 1295157,
+          "10.99.0.17": 2319332
+        }
+      },
+      {
+        "engine": "unverified",
+        "round": 1,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.636529,
+            "received_bytes": 2943186
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.859902,
+            "received_bytes": 8981355
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 0.795627,
+            "received_bytes": 14417045
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.251951,
+            "received_bytes": 23748888
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.730871,
+            "received_bytes": 36124898
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.980697,
+            "received_bytes": 43077798,
+            "asked_again": 4,
+            "redundant_bytes": 1474560,
+            "payload_bytes": 42621800
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 79394,
+            "memory_bytes": 1687941120,
+            "throttled_us": 184129,
+            "time_us": 201953283,
+            "loadavg": [
+              1.19,
+              1.15,
+              0.51
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.28,
+                "avg60": 5.13,
+                "avg300": 5.86,
+                "total": 27570324
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 545300
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 81995,
+            "memory_bytes": 1688109056,
+            "throttled_us": 184129,
+            "time_us": 208555161,
+            "loadavg": [
+              1.09,
+              1.13,
+              0.5
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.22,
+                "avg60": 4.52,
+                "avg300": 5.71,
+                "total": 27607702
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 566014
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.566,
+            "full": 0.314
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 40659923,
+          "10.99.0.5": 776507,
+          "10.99.0.16": 1025796,
+          "10.99.0.17": 2082362
+        }
+      },
+      {
+        "engine": "TorrServer",
+        "round": 2,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.526804,
+            "received_bytes": 1906979
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.567448,
+            "received_bytes": 14346705
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.100192,
+            "received_bytes": 23067087
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.826637,
+            "received_bytes": 29605755
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.737769,
+            "received_bytes": 35456179
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.476406,
+            "received_bytes": 39252503
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 81995,
+            "memory_bytes": 1688088576,
+            "throttled_us": 184129,
+            "time_us": 208556200,
+            "loadavg": [
+              1.09,
+              1.13,
+              0.5
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.22,
+                "avg60": 4.52,
+                "avg300": 5.71,
+                "total": 27607706
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 566018
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 87356,
+            "memory_bytes": 1687891968,
+            "throttled_us": 184129,
+            "time_us": 222066695,
+            "loadavg": [
+              0.85,
+              1.07,
+              0.49
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.06,
+                "avg60": 3.7,
+                "avg300": 5.47,
+                "total": 27655630
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 594009
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.355,
+            "full": 0.207
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 38034232,
+          "10.99.0.5": 639192,
+          "10.99.0.16": 975791,
+          "10.99.0.17": 1885362
+        }
+      },
+      {
+        "engine": "TorrServer/verified",
+        "round": 2,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.938891,
+            "received_bytes": 5047212
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 2.65077,
+            "received_bytes": 26055608
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.932167,
+            "received_bytes": 41334543
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.037199,
+            "received_bytes": 49561761
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.868385,
+            "received_bytes": 56453137
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.874035,
+            "received_bytes": 63370773
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 87356,
+            "memory_bytes": 1687875584,
+            "throttled_us": 184129,
+            "time_us": 222067550,
+            "loadavg": [
+              0.85,
+              1.07,
+              0.49
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.06,
+                "avg60": 3.7,
+                "avg300": 5.47,
+                "total": 27655630
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 594009
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 95325,
+            "memory_bytes": 1687711744,
+            "throttled_us": 184129,
+            "time_us": 242155280,
+            "loadavg": [
+              0.61,
+              1.0,
+              0.48
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.15,
+                "avg60": 2.68,
+                "avg300": 5.12,
+                "total": 27746403
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 636616
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.452,
+            "full": 0.212
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 58872683,
+          "10.99.0.5": 1013483,
+          "10.99.0.16": 1515330,
+          "10.99.0.17": 3039958
+        }
+      },
+      {
+        "engine": "verified",
+        "round": 2,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.276244,
+            "received_bytes": 8323077
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 2.457301,
+            "received_bytes": 26119335
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.419402,
+            "received_bytes": 36978481
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.993322,
+            "received_bytes": 44226540
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.002727,
+            "received_bytes": 51529820
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.949241,
+            "received_bytes": 58404152,
+            "asked_again": 3,
+            "redundant_bytes": 802816,
+            "payload_bytes": 57731444
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 95325,
+            "memory_bytes": 1687695360,
+            "throttled_us": 184129,
+            "time_us": 242156164,
+            "loadavg": [
+              0.61,
+              1.0,
+              0.48
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.15,
+                "avg60": 2.68,
+                "avg300": 5.12,
+                "total": 27746403
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 636616
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 98667,
+            "memory_bytes": 1688203264,
+            "throttled_us": 184129,
+            "time_us": 250651324,
+            "loadavg": [
+              0.51,
+              0.97,
+              0.48
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.36,
+                "avg60": 2.33,
+                "avg300": 4.96,
+                "total": 27835439
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 666490
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 1.048,
+            "full": 0.352
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 55331862,
+          "10.99.0.5": 932925,
+          "10.99.0.16": 1333900,
+          "10.99.0.17": 2571798
+        }
+      },
+      {
+        "engine": "unverified",
+        "round": 2,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.691876,
+            "received_bytes": 2199227
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.274845,
+            "received_bytes": 11148791
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 0.756191,
+            "received_bytes": 16534793
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.843297,
+            "received_bytes": 22481459
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.809384,
+            "received_bytes": 28893160
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.71553,
+            "received_bytes": 34478591,
+            "asked_again": 5,
+            "redundant_bytes": 622592,
+            "payload_bytes": 34046879
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 98669,
+            "memory_bytes": 1688182784,
+            "throttled_us": 184129,
+            "time_us": 250652257,
+            "loadavg": [
+              0.51,
+              0.97,
+              0.48
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.36,
+                "avg60": 2.33,
+                "avg300": 4.96,
+                "total": 27835439
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 666490
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 100867,
+            "memory_bytes": 1688010752,
+            "throttled_us": 184129,
+            "time_us": 256228388,
+            "loadavg": [
+              0.47,
+              0.95,
+              0.47
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.37,
+                "avg60": 2.14,
+                "avg300": 4.86,
+                "total": 27871164
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 685599
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.641,
+            "full": 0.343
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 33410966,
+          "10.99.0.5": 652521,
+          "10.99.0.16": 933452,
+          "10.99.0.17": 1727080
+        }
+      },
+      {
+        "engine": "0.2.0",
+        "round": 2,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.147736,
+            "received_bytes": 7393223
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 2.958981,
+            "received_bytes": 28180139
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.510461,
+            "received_bytes": 39378800
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.35724,
+            "received_bytes": 49896422
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.058119,
+            "received_bytes": 58172195
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.938897,
+            "received_bytes": 65344749,
+            "asked_again": 0,
+            "redundant_bytes": 622592,
+            "payload_bytes": 64641466
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 100867,
+            "memory_bytes": 1687990272,
+            "throttled_us": 184129,
+            "time_us": 256229330,
+            "loadavg": [
+              0.47,
+              0.95,
+              0.47
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.37,
+                "avg60": 2.14,
+                "avg300": 4.86,
+                "total": 27871166
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 685601
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 104595,
+            "memory_bytes": 1692405760,
+            "throttled_us": 184129,
+            "time_us": 265693246,
+            "loadavg": [
+              0.48,
+              0.94,
+              0.47
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.49,
+                "avg60": 1.94,
+                "avg300": 4.74,
+                "total": 27963479
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 719513
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.975,
+            "full": 0.358
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 62749423,
+          "10.99.0.5": 1008518,
+          "10.99.0.16": 1488025,
+          "10.99.0.17": 2579684
+        }
+      },
+      {
+        "engine": "TorrServer/verified",
+        "round": 3,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.253657,
+            "received_bytes": 6172085
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 2.17851,
+            "received_bytes": 23200791
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.113762,
+            "received_bytes": 32059959
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.833115,
+            "received_bytes": 38637407
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.123591,
+            "received_bytes": 47564839
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.669401,
+            "received_bytes": 60801893
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 104596,
+            "memory_bytes": 1692381184,
+            "throttled_us": 184129,
+            "time_us": 265694491,
+            "loadavg": [
+              0.48,
+              0.94,
+              0.47
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.49,
+                "avg60": 1.94,
+                "avg300": 4.74,
+                "total": 27963484
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 719517
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 112490,
+            "memory_bytes": 1687638016,
+            "throttled_us": 184129,
+            "time_us": 285654639,
+            "loadavg": [
+              0.42,
+              0.89,
+              0.47
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.46,
+                "avg60": 1.5,
+                "avg300": 4.45,
+                "total": 28076422
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 778965
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.566,
+            "full": 0.298
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 58350553,
+          "10.99.0.5": 1007738,
+          "10.99.0.16": 1464651,
+          "10.99.0.17": 2786071
+        }
+      },
+      {
+        "engine": "verified",
+        "round": 3,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.699378,
+            "received_bytes": 8306166
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 2.105543,
+            "received_bytes": 23130889
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.237101,
+            "received_bytes": 32176140
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.936036,
+            "received_bytes": 38970529
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.870912,
+            "received_bytes": 45596955
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.409568,
+            "received_bytes": 56717389,
+            "asked_again": 4,
+            "redundant_bytes": 688128,
+            "payload_bytes": 56025677
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 112490,
+            "memory_bytes": 1687613440,
+            "throttled_us": 184129,
+            "time_us": 285655622,
+            "loadavg": [
+              0.42,
+              0.89,
+              0.47
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.46,
+                "avg60": 1.5,
+                "avg300": 4.45,
+                "total": 28076425
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 778968
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 115917,
+            "memory_bytes": 1688616960,
+            "throttled_us": 184129,
+            "time_us": 294347533,
+            "loadavg": [
+              0.47,
+              0.9,
+              0.47
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.5,
+                "avg60": 1.33,
+                "avg300": 4.31,
+                "total": 28158120
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 808373
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.94,
+            "full": 0.338
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 54030337,
+          "10.99.0.5": 960223,
+          "10.99.0.16": 1356415,
+          "10.99.0.17": 2369489
+        }
+      },
+      {
+        "engine": "unverified",
+        "round": 3,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.455467,
+            "received_bytes": 916280
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.473326,
+            "received_bytes": 11177576
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.654337,
+            "received_bytes": 15767516
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.830565,
+            "received_bytes": 21540841
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.583656,
+            "received_bytes": 25460971
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.345874,
+            "received_bytes": 36063635,
+            "asked_again": 5,
+            "redundant_bytes": 1228800,
+            "payload_bytes": 35582831
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 115918,
+            "memory_bytes": 1688326144,
+            "throttled_us": 184129,
+            "time_us": 294348642,
+            "loadavg": [
+              0.47,
+              0.9,
+              0.47
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.5,
+                "avg60": 1.33,
+                "avg300": 4.31,
+                "total": 28158122
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 808375
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 118247,
+            "memory_bytes": 1689751552,
+            "throttled_us": 184129,
+            "time_us": 300260311,
+            "loadavg": [
+              0.43,
+              0.88,
+              0.47
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.27,
+                "avg60": 1.21,
+                "avg300": 4.22,
+                "total": 28193052
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 828602
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.591,
+            "full": 0.342
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 35787081,
+          "10.99.0.5": 697622,
+          "10.99.0.16": 985616,
+          "10.99.0.17": 1887664
+        }
+      },
+      {
+        "engine": "0.2.0",
+        "round": 3,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.284957,
+            "received_bytes": 8430012
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 2.44256,
+            "received_bytes": 25086651
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.395122,
+            "received_bytes": 36124963
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.04752,
+            "received_bytes": 43768906
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.161511,
+            "received_bytes": 52310065
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.502748,
+            "received_bytes": 63948038,
+            "asked_again": 0,
+            "redundant_bytes": 245760,
+            "payload_bytes": 63104834
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 118249,
+            "memory_bytes": 1689460736,
+            "throttled_us": 184129,
+            "time_us": 300261346,
+            "loadavg": [
+              0.43,
+              0.88,
+              0.47
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.27,
+                "avg60": 1.21,
+                "avg300": 4.22,
+                "total": 28193056
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 828606
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 121898,
+            "memory_bytes": 1687928832,
+            "throttled_us": 184129,
+            "time_us": 309518456,
+            "loadavg": [
+              0.44,
+              0.87,
+              0.47
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.3,
+                "avg60": 1.09,
+                "avg300": 4.12,
+                "total": 28275639
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 859702
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.892,
+            "full": 0.336
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 60649631,
+          "10.99.0.5": 1048908,
+          "10.99.0.16": 1541076,
+          "10.99.0.17": 3110625
+        }
+      },
+      {
+        "engine": "TorrServer",
+        "round": 3,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.603931,
+            "received_bytes": 2504917
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.623982,
+            "received_bytes": 15367052
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.877754,
+            "received_bytes": 22318848
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.871229,
+            "received_bytes": 29229401
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.381803,
+            "received_bytes": 32264125
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 0.950749,
+            "received_bytes": 39795232
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 121899,
+            "memory_bytes": 1688162304,
+            "throttled_us": 184129,
+            "time_us": 309519521,
+            "loadavg": [
+              0.44,
+              0.87,
+              0.47
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.3,
+                "avg60": 1.09,
+                "avg300": 4.12,
+                "total": 28275641
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 859704
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 127234,
+            "memory_bytes": 1687764992,
+            "throttled_us": 184129,
+            "time_us": 323007932,
+            "loadavg": [
+              0.49,
+              0.86,
+              0.47
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.19,
+                "avg60": 0.89,
+                "avg300": 3.93,
+                "total": 28343560
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 894622
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.504,
+            "full": 0.259
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 37535494,
+          "10.99.0.5": 668140,
+          "10.99.0.16": 999565,
+          "10.99.0.17": 1988489
+        }
+      },
+      {
+        "engine": "verified",
+        "round": 4,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.280797,
+            "received_bytes": 8335289
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 2.086943,
+            "received_bytes": 22314476
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.934236,
+            "received_bytes": 29395513
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.107927,
+            "received_bytes": 37549674
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.683664,
+            "received_bytes": 50359350
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.935619,
+            "received_bytes": 64904062,
+            "asked_again": 4,
+            "redundant_bytes": 683676,
+            "payload_bytes": 64270725
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 127234,
+            "memory_bytes": 1687732224,
+            "throttled_us": 184129,
+            "time_us": 323009207,
+            "loadavg": [
+              0.49,
+              0.86,
+              0.47
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.19,
+                "avg60": 0.89,
+                "avg300": 3.93,
+                "total": 28343564
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 894626
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 130998,
+            "memory_bytes": 1691701248,
+            "throttled_us": 184129,
+            "time_us": 332557675,
+            "loadavg": [
+              0.41,
+              0.83,
+              0.46
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.34,
+                "avg60": 0.81,
+                "avg300": 3.81,
+                "total": 28427223
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 927010
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.876,
+            "full": 0.339
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 61203581,
+          "10.99.0.5": 1071561,
+          "10.99.0.16": 1577262,
+          "10.99.0.17": 3100326
+        }
+      },
+      {
+        "engine": "unverified",
+        "round": 4,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.534192,
+            "received_bytes": 2158375
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.079799,
+            "received_bytes": 9365468
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.744039,
+            "received_bytes": 14654686
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.556032,
+            "received_bytes": 18429026
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 0.877382,
+            "received_bytes": 24666478
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 0.963362,
+            "received_bytes": 31556755,
+            "asked_again": 5,
+            "redundant_bytes": 1474560,
+            "payload_bytes": 30654239
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 130998,
+            "memory_bytes": 1691672576,
+            "throttled_us": 184129,
+            "time_us": 332558748,
+            "loadavg": [
+              0.41,
+              0.83,
+              0.46
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.34,
+                "avg60": 0.81,
+                "avg300": 3.81,
+                "total": 28427225
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 927012
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 133126,
+            "memory_bytes": 1688715264,
+            "throttled_us": 184129,
+            "time_us": 337950081,
+            "loadavg": [
+              0.38,
+              0.82,
+              0.46
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.22,
+                "avg60": 0.76,
+                "avg300": 3.75,
+                "total": 28466741
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 944516
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.733,
+            "full": 0.325
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 32944767,
+          "10.99.0.5": 612807,
+          "10.99.0.16": 900679,
+          "10.99.0.17": 1648836
+        }
+      },
+      {
+        "engine": "0.2.0",
+        "round": 4,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.293128,
+            "received_bytes": 8340997
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.931837,
+            "received_bytes": 22360814
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.077169,
+            "received_bytes": 30273293
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.107774,
+            "received_bytes": 38441120
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.65016,
+            "received_bytes": 50956593
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.726636,
+            "received_bytes": 63914546,
+            "asked_again": 0,
+            "redundant_bytes": 278528,
+            "payload_bytes": 63273931
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 133127,
+            "memory_bytes": 1688682496,
+            "throttled_us": 184129,
+            "time_us": 337951179,
+            "loadavg": [
+              0.38,
+              0.82,
+              0.46
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.22,
+                "avg60": 0.76,
+                "avg300": 3.75,
+                "total": 28466743
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 944518
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 136750,
+            "memory_bytes": 1690664960,
+            "throttled_us": 184129,
+            "time_us": 347154945,
+            "loadavg": [
+              0.32,
+              0.79,
+              0.46
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.23,
+                "avg60": 0.67,
+                "avg300": 3.63,
+                "total": 28549938
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 976226
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.904,
+            "full": 0.345
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 60429098,
+          "10.99.0.5": 1031312,
+          "10.99.0.16": 1527009,
+          "10.99.0.17": 2832622
+        }
+      },
+      {
+        "engine": "TorrServer",
+        "round": 4,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.539077,
+            "received_bytes": 2072441
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.376246,
+            "received_bytes": 12944190
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.954699,
+            "received_bytes": 20481366
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.553029,
+            "received_bytes": 24881682
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 0.804087,
+            "received_bytes": 31259253
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 0.960445,
+            "received_bytes": 38866155
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 136750,
+            "memory_bytes": 1690632192,
+            "throttled_us": 184129,
+            "time_us": 347156170,
+            "loadavg": [
+              0.32,
+              0.79,
+              0.46
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.23,
+                "avg60": 0.67,
+                "avg300": 3.63,
+                "total": 28549940
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 976228
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 142096,
+            "memory_bytes": 1688215552,
+            "throttled_us": 184129,
+            "time_us": 360623051,
+            "loadavg": [
+              0.25,
+              0.75,
+              0.45
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.17,
+                "avg60": 0.56,
+                "avg300": 3.47,
+                "total": 28614065
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1004915
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.476,
+            "full": 0.213
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 38421293,
+          "10.99.0.5": 670254,
+          "10.99.0.16": 975689,
+          "10.99.0.17": 1918651
+        }
+      },
+      {
+        "engine": "TorrServer/verified",
+        "round": 4,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.878421,
+            "received_bytes": 4757294
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.748613,
+            "received_bytes": 18605354
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.878745,
+            "received_bytes": 25564024
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.851339,
+            "received_bytes": 32336348
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.427502,
+            "received_bytes": 43611096
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.850064,
+            "received_bytes": 58250431
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 142096,
+            "memory_bytes": 1688182784,
+            "throttled_us": 184129,
+            "time_us": 360624170,
+            "loadavg": [
+              0.25,
+              0.75,
+              0.45
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.17,
+                "avg60": 0.56,
+                "avg300": 3.47,
+                "total": 28614067
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1004917
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 149793,
+            "memory_bytes": 1687830528,
+            "throttled_us": 184129,
+            "time_us": 380048602,
+            "loadavg": [
+              0.19,
+              0.71,
+              0.44
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.14,
+                "avg60": 0.44,
+                "avg300": 3.27,
+                "total": 28695827
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1043579
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.421,
+            "full": 0.199
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 55236544,
+          "10.99.0.5": 942807,
+          "10.99.0.16": 1413097,
+          "10.99.0.17": 2771428
+        }
+      },
+      {
+        "engine": "unverified",
+        "round": 5,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.512706,
+            "received_bytes": 1548880
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.313694,
+            "received_bytes": 10351902
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.715101,
+            "received_bytes": 15308353
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.016118,
+            "received_bytes": 22620719
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.278493,
+            "received_bytes": 31975095
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.395046,
+            "received_bytes": 43005171,
+            "asked_again": 7,
+            "redundant_bytes": 1359872,
+            "payload_bytes": 42580652
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 149793,
+            "memory_bytes": 1687789568,
+            "throttled_us": 184129,
+            "time_us": 380050021,
+            "loadavg": [
+              0.19,
+              0.71,
+              0.44
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.14,
+                "avg60": 0.44,
+                "avg300": 3.27,
+                "total": 28695831
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1043584
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 152466,
+            "memory_bytes": 1691377664,
+            "throttled_us": 184129,
+            "time_us": 386824202,
+            "loadavg": [
+              0.16,
+              0.69,
+              0.44
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.06,
+                "avg60": 0.39,
+                "avg300": 3.18,
+                "total": 28743209
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1064088
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.699,
+            "full": 0.303
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 41407564,
+          "10.99.0.5": 757234,
+          "10.99.0.16": 1115579,
+          "10.99.0.17": 1884211
+        }
+      },
+      {
+        "engine": "0.2.0",
+        "round": 5,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.295337,
+            "received_bytes": 8771209
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 2.511039,
+            "received_bytes": 24991407
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.258159,
+            "received_bytes": 34804282
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.552562,
+            "received_bytes": 46364162
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.802061,
+            "received_bytes": 60004536
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.953911,
+            "received_bytes": 67317203,
+            "asked_again": 0,
+            "redundant_bytes": 933888,
+            "payload_bytes": 66120149
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 152467,
+            "memory_bytes": 1691340800,
+            "throttled_us": 184129,
+            "time_us": 386825454,
+            "loadavg": [
+              0.16,
+              0.69,
+              0.44
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.06,
+                "avg60": 0.39,
+                "avg300": 3.18,
+                "total": 28743211
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1064090
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 156356,
+            "memory_bytes": 1688240128,
+            "throttled_us": 184129,
+            "time_us": 396704270,
+            "loadavg": [
+              0.3,
+              0.7,
+              0.44
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.14,
+                "avg60": 0.36,
+                "avg300": 3.07,
+                "total": 28829918
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1097066
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.878,
+            "full": 0.334
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 65792407,
+          "10.99.0.5": 1139577,
+          "10.99.0.16": 1525909,
+          "10.99.0.17": 2577636
+        }
+      },
+      {
+        "engine": "TorrServer",
+        "round": 5,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.58484,
+            "received_bytes": 2217884
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.341953,
+            "received_bytes": 12840696
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.525701,
+            "received_bytes": 17004813
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 0.947438,
+            "received_bytes": 24510974
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.146686,
+            "received_bytes": 33599130
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.903249,
+            "received_bytes": 40799378
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 156357,
+            "memory_bytes": 1688203264,
+            "throttled_us": 184129,
+            "time_us": 396705489,
+            "loadavg": [
+              0.3,
+              0.7,
+              0.44
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.14,
+                "avg60": 0.36,
+                "avg300": 3.07,
+                "total": 28829932
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1097080
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 161755,
+            "memory_bytes": 1687945216,
+            "throttled_us": 184129,
+            "time_us": 410331365,
+            "loadavg": [
+              0.41,
+              0.71,
+              0.45
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.25,
+                "avg60": 0.34,
+                "avg300": 2.94,
+                "total": 28899347
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1132246
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.509,
+            "full": 0.258
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 38928229,
+          "10.99.0.5": 663475,
+          "10.99.0.16": 988118,
+          "10.99.0.17": 2003111
+        }
+      },
+      {
+        "engine": "TorrServer/verified",
+        "round": 5,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.231038,
+            "received_bytes": 5891638
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.811006,
+            "received_bytes": 19754472
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.09659,
+            "received_bytes": 28447356
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.498028,
+            "received_bytes": 40310700
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.683126,
+            "received_bytes": 53674718
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.063328,
+            "received_bytes": 62056303
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 161755,
+            "memory_bytes": 1687904256,
+            "throttled_us": 184129,
+            "time_us": 410332575,
+            "loadavg": [
+              0.41,
+              0.71,
+              0.45
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.25,
+                "avg60": 0.34,
+                "avg300": 2.94,
+                "total": 28899349
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1132248
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 169696,
+            "memory_bytes": 1687928832,
+            "throttled_us": 184129,
+            "time_us": 430406091,
+            "loadavg": [
+              0.29,
+              0.66,
+              0.44
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.33,
+                "avg60": 0.33,
+                "avg300": 2.76,
+                "total": 29010700
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1188926
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.555,
+            "full": 0.282
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 59561249,
+          "10.99.0.5": 1043112,
+          "10.99.0.16": 1530502,
+          "10.99.0.17": 2982145
+        }
+      },
+      {
+        "engine": "verified",
+        "round": 5,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.284654,
+            "received_bytes": 8331408
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 2.004523,
+            "received_bytes": 22052673
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.034187,
+            "received_bytes": 29657099
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.920134,
+            "received_bytes": 44300836
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.389279,
+            "received_bytes": 54091911
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.058519,
+            "received_bytes": 61800009,
+            "asked_again": 5,
+            "redundant_bytes": 786432,
+            "payload_bytes": 61115528
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 169697,
+            "memory_bytes": 1688145920,
+            "throttled_us": 184129,
+            "time_us": 430407374,
+            "loadavg": [
+              0.29,
+              0.66,
+              0.44
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.33,
+                "avg60": 0.33,
+                "avg300": 2.76,
+                "total": 29010702
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1188928
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 173398,
+            "memory_bytes": 1688547328,
+            "throttled_us": 184129,
+            "time_us": 439800787,
+            "loadavg": [
+              0.32,
+              0.66,
+              0.44
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.29,
+                "avg60": 0.32,
+                "avg300": 2.69,
+                "total": 29100139
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1218980
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.952,
+            "full": 0.32
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 60192430,
+          "10.99.0.5": 1067435,
+          "10.99.0.16": 1547017,
+          "10.99.0.17": 2889195
+        }
+      },
+      {
+        "engine": "0.2.0",
+        "round": 6,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.54848,
+            "received_bytes": 6283611
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 3.306611,
+            "received_bytes": 22126438
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 2.574446,
+            "received_bytes": 32341347
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.286029,
+            "received_bytes": 39272278
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.272775,
+            "received_bytes": 47017295
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.234641,
+            "received_bytes": 55192169,
+            "asked_again": 0,
+            "redundant_bytes": 81920,
+            "payload_bytes": 54079965
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 173399,
+            "memory_bytes": 1688764416,
+            "throttled_us": 184129,
+            "time_us": 439802282,
+            "loadavg": [
+              0.32,
+              0.66,
+              0.44
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.29,
+                "avg60": 0.32,
+                "avg300": 2.69,
+                "total": 29100144
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1218984
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 178021,
+            "memory_bytes": 1688461312,
+            "throttled_us": 184129,
+            "time_us": 451525935,
+            "loadavg": [
+              0.25,
+              0.62,
+              0.43
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.27,
+                "avg60": 0.29,
+                "avg300": 2.59,
+                "total": 29190898
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1255710
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.774,
+            "full": 0.313
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 49116836,
+          "10.99.0.5": 1402235,
+          "10.99.0.16": 2085253,
+          "10.99.0.17": 3968134
+        }
+      },
+      {
+        "engine": "TorrServer",
+        "round": 6,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.535523,
+            "received_bytes": 1123001
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.807602,
+            "received_bytes": 14786305
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.121261,
+            "received_bytes": 23666337
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.74961,
+            "received_bytes": 29618762
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.726397,
+            "received_bytes": 35377696
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.564216,
+            "received_bytes": 39832612
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 178021,
+            "memory_bytes": 1688416256,
+            "throttled_us": 184129,
+            "time_us": 451527202,
+            "loadavg": [
+              0.25,
+              0.62,
+              0.43
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.27,
+                "avg60": 0.29,
+                "avg300": 2.59,
+                "total": 29190900
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1255712
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 183475,
+            "memory_bytes": 1688100864,
+            "throttled_us": 184129,
+            "time_us": 465307681,
+            "loadavg": [
+              0.21,
+              0.6,
+              0.43
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.33,
+                "avg60": 0.29,
+                "avg300": 2.48,
+                "total": 29266195
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1296944
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.546,
+            "full": 0.299
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 38344562,
+          "10.99.0.5": 780083,
+          "10.99.0.16": 1130610,
+          "10.99.0.17": 1970669
+        }
+      },
+      {
+        "engine": "TorrServer/verified",
+        "round": 6,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.877075,
+            "received_bytes": 4762268
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 2.720834,
+            "received_bytes": 26263315
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.868087,
+            "received_bytes": 41078947
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.179636,
+            "received_bytes": 50426626
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.917656,
+            "received_bytes": 57697900
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.072062,
+            "received_bytes": 66178068
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 183475,
+            "memory_bytes": 1688317952,
+            "throttled_us": 184129,
+            "time_us": 465308972,
+            "loadavg": [
+              0.21,
+              0.6,
+              0.43
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.33,
+                "avg60": 0.29,
+                "avg300": 2.48,
+                "total": 29266197
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1296947
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 191569,
+            "memory_bytes": 1688121344,
+            "throttled_us": 184129,
+            "time_us": 485732961,
+            "loadavg": [
+              0.14,
+              0.55,
+              0.42
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.19,
+                "avg60": 0.24,
+                "avg300": 2.32,
+                "total": 29360516
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1340862
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.462,
+            "full": 0.215
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 61266072,
+          "10.99.0.5": 1060715,
+          "10.99.0.16": 1597647,
+          "10.99.0.17": 3157463
+        }
+      },
+      {
+        "engine": "verified",
+        "round": 6,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.27986,
+            "received_bytes": 8348493
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 2.087691,
+            "received_bytes": 22979504
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.490102,
+            "received_bytes": 34177880
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.503351,
+            "received_bytes": 43894925
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.85439,
+            "received_bytes": 50021100
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.09445,
+            "received_bytes": 56658149,
+            "asked_again": 5,
+            "redundant_bytes": 1310720,
+            "payload_bytes": 55916213
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 191570,
+            "memory_bytes": 1688338432,
+            "throttled_us": 184129,
+            "time_us": 485734251,
+            "loadavg": [
+              0.14,
+              0.55,
+              0.42
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.19,
+                "avg60": 0.24,
+                "avg300": 2.32,
+                "total": 29360518
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1340864
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 195081,
+            "memory_bytes": 1688702976,
+            "throttled_us": 184129,
+            "time_us": 494645776,
+            "loadavg": [
+              0.13,
+              0.54,
+              0.41
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.52,
+                "avg60": 0.3,
+                "avg300": 2.26,
+                "total": 29450447
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1371819
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 1.009,
+            "full": 0.347
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 54247857,
+          "10.99.0.5": 1010148,
+          "10.99.0.16": 1449516,
+          "10.99.0.17": 2697720
+        }
+      },
+      {
+        "engine": "unverified",
+        "round": 6,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.482363,
+            "received_bytes": 1144528
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.238078,
+            "received_bytes": 9328901
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 0.881714,
+            "received_bytes": 15710959
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.74878,
+            "received_bytes": 21042536
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.690664,
+            "received_bytes": 25360483
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.58009,
+            "received_bytes": 29415383,
+            "asked_again": 2,
+            "redundant_bytes": 393216,
+            "payload_bytes": 29053251
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 195082,
+            "memory_bytes": 1688387584,
+            "throttled_us": 184129,
+            "time_us": 494647189,
+            "loadavg": [
+              0.13,
+              0.54,
+              0.41
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.52,
+                "avg60": 0.3,
+                "avg300": 2.26,
+                "total": 29450449
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1371821
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 197132,
+            "memory_bytes": 1689882624,
+            "throttled_us": 184129,
+            "time_us": 499846966,
+            "loadavg": [
+              0.12,
+              0.53,
+              0.41
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.35,
+                "avg60": 0.28,
+                "avg300": 2.23,
+                "total": 29478902
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1387690
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.547,
+            "full": 0.305
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 29485229,
+          "10.99.0.5": 573514,
+          "10.99.0.16": 858852,
+          "10.99.0.17": 1639018
+        }
+      },
+      {
+        "engine": "TorrServer",
+        "round": 7,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.581546,
+            "received_bytes": 2183078
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 2.027217,
+            "received_bytes": 18194390
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.724924,
+            "received_bytes": 23941278
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.711727,
+            "received_bytes": 29606356
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.473679,
+            "received_bytes": 33359915
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 0.836935,
+            "received_bytes": 40004132
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 197133,
+            "memory_bytes": 1689563136,
+            "throttled_us": 184129,
+            "time_us": 499848929,
+            "loadavg": [
+              0.12,
+              0.53,
+              0.41
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.35,
+                "avg60": 0.28,
+                "avg300": 2.23,
+                "total": 29478906
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1387694
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 202531,
+            "memory_bytes": 1688358912,
+            "throttled_us": 184129,
+            "time_us": 513480753,
+            "loadavg": [
+              0.09,
+              0.51,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.35,
+                "avg60": 0.28,
+                "avg300": 2.14,
+                "total": 29548692
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1426854
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.512,
+            "full": 0.287
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 37503550,
+          "10.99.0.5": 707723,
+          "10.99.0.16": 1072947,
+          "10.99.0.17": 1853806
+        }
+      },
+      {
+        "engine": "TorrServer/verified",
+        "round": 7,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.947288,
+            "received_bytes": 5290876
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 2.655407,
+            "received_bytes": 26322329
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.855158,
+            "received_bytes": 33090737
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.870936,
+            "received_bytes": 39985011
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.8389,
+            "received_bytes": 46642258
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.347837,
+            "received_bytes": 57292460
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 202532,
+            "memory_bytes": 1688309760,
+            "throttled_us": 184129,
+            "time_us": 513482116,
+            "loadavg": [
+              0.09,
+              0.51,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.35,
+                "avg60": 0.28,
+                "avg300": 2.14,
+                "total": 29548694
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1426857
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 210190,
+            "memory_bytes": 1688264704,
+            "throttled_us": 184129,
+            "time_us": 532785363,
+            "loadavg": [
+              0.19,
+              0.51,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.31,
+                "avg60": 0.26,
+                "avg300": 2.01,
+                "total": 29637112
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1467472
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.458,
+            "full": 0.21
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 54277496,
+          "10.99.0.5": 926692,
+          "10.99.0.16": 1379320,
+          "10.99.0.17": 2754941
+        }
+      },
+      {
+        "engine": "verified",
+        "round": 7,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.28322,
+            "received_bytes": 8342977
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 2.369687,
+            "received_bytes": 25295868
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.687472,
+            "received_bytes": 30486465
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.930412,
+            "received_bytes": 37293821
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.997932,
+            "received_bytes": 44624202
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.406409,
+            "received_bytes": 55091806,
+            "asked_again": 2,
+            "redundant_bytes": 507904,
+            "payload_bytes": 54424305
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 210190,
+            "memory_bytes": 1688211456,
+            "throttled_us": 184129,
+            "time_us": 532786767,
+            "loadavg": [
+              0.19,
+              0.51,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.31,
+                "avg60": 0.26,
+                "avg300": 2.01,
+                "total": 29637114
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1467474
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 213426,
+            "memory_bytes": 1688784896,
+            "throttled_us": 184129,
+            "time_us": 540991866,
+            "loadavg": [
+              0.24,
+              0.51,
+              0.41
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.47,
+                "avg60": 0.29,
+                "avg300": 1.97,
+                "total": 29716207
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1494509
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.964,
+            "full": 0.329
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 52086050,
+          "10.99.0.5": 917198,
+          "10.99.0.16": 1322957,
+          "10.99.0.17": 2643263
+        }
+      },
+      {
+        "engine": "unverified",
+        "round": 7,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.593684,
+            "received_bytes": 1561977
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.285655,
+            "received_bytes": 10193803
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.696585,
+            "received_bytes": 14948832
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.741124,
+            "received_bytes": 20137644
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.542577,
+            "received_bytes": 23750524
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.078293,
+            "received_bytes": 32212461,
+            "asked_again": 5,
+            "redundant_bytes": 1277952,
+            "payload_bytes": 31799605
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 213427,
+            "memory_bytes": 1688727552,
+            "throttled_us": 184129,
+            "time_us": 540993291,
+            "loadavg": [
+              0.24,
+              0.51,
+              0.41
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.47,
+                "avg60": 0.29,
+                "avg300": 1.97,
+                "total": 29716209
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1494511
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 215573,
+            "memory_bytes": 1690054656,
+            "throttled_us": 184129,
+            "time_us": 546435809,
+            "loadavg": [
+              0.22,
+              0.5,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.44,
+                "avg60": 0.3,
+                "avg300": 1.93,
+                "total": 29750046
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1511579
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.622,
+            "full": 0.314
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 30909069,
+          "10.99.0.5": 614451,
+          "10.99.0.16": 915875,
+          "10.99.0.17": 1582254
+        }
+      },
+      {
+        "engine": "0.2.0",
+        "round": 7,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.314375,
+            "received_bytes": 8382446
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 2.534262,
+            "received_bytes": 26925167
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.257892,
+            "received_bytes": 36207027
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.991271,
+            "received_bytes": 43330874
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.940903,
+            "received_bytes": 50131647
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.498401,
+            "received_bytes": 61349076,
+            "asked_again": 0,
+            "redundant_bytes": 491520,
+            "payload_bytes": 60585486
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 215574,
+            "memory_bytes": 1690001408,
+            "throttled_us": 184129,
+            "time_us": 546437260,
+            "loadavg": [
+              0.22,
+              0.5,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.44,
+                "avg60": 0.3,
+                "avg300": 1.93,
+                "total": 29750048
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1511581
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 219139,
+            "memory_bytes": 1688883200,
+            "throttled_us": 184129,
+            "time_us": 555504543,
+            "loadavg": [
+              0.29,
+              0.51,
+              0.41
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.52,
+                "avg60": 0.32,
+                "avg300": 1.89,
+                "total": 29837051
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1543405
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.96,
+            "full": 0.351
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 59225432,
+          "10.99.0.5": 997145,
+          "10.99.0.16": 1468470,
+          "10.99.0.17": 2465657
+        }
+      },
+      {
+        "engine": "TorrServer/verified",
+        "round": 8,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.961601,
+            "received_bytes": 5462103
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.34743,
+            "received_bytes": 15956488
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.02013,
+            "received_bytes": 24035906
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.855962,
+            "received_bytes": 30816856
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.352288,
+            "received_bytes": 41515888
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 2.032556,
+            "received_bytes": 57537021
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 219139,
+            "memory_bytes": 1688821760,
+            "throttled_us": 184129,
+            "time_us": 555506362,
+            "loadavg": [
+              0.29,
+              0.51,
+              0.41
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.52,
+                "avg60": 0.32,
+                "avg300": 1.89,
+                "total": 29837077
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1543431
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 226778,
+            "memory_bytes": 1688346624,
+            "throttled_us": 184129,
+            "time_us": 574765290,
+            "loadavg": [
+              0.33,
+              0.5,
+              0.41
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.25,
+                "avg60": 0.29,
+                "avg300": 1.78,
+                "total": 29930028
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1581802
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.483,
+            "full": 0.199
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 54756342,
+          "10.99.0.5": 908942,
+          "10.99.0.16": 1374430,
+          "10.99.0.17": 2738805
+        }
+      },
+      {
+        "engine": "verified",
+        "round": 8,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.520406,
+            "received_bytes": 8390171
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.471561,
+            "received_bytes": 18373605
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.883659,
+            "received_bytes": 24680014
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.1186,
+            "received_bytes": 32884729
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.424243,
+            "received_bytes": 43301611
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.419449,
+            "received_bytes": 53825598,
+            "asked_again": 4,
+            "redundant_bytes": 442368,
+            "payload_bytes": 53135748
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 226779,
+            "memory_bytes": 1688289280,
+            "throttled_us": 184129,
+            "time_us": 574766748,
+            "loadavg": [
+              0.33,
+              0.5,
+              0.41
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.25,
+                "avg60": 0.29,
+                "avg300": 1.78,
+                "total": 29930030
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1581804
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 230034,
+            "memory_bytes": 1689079808,
+            "throttled_us": 184129,
+            "time_us": 583023667,
+            "loadavg": [
+              0.28,
+              0.49,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.38,
+                "avg60": 0.31,
+                "avg300": 1.74,
+                "total": 30008528
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1609799
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.951,
+            "full": 0.339
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 51083349,
+          "10.99.0.5": 916219,
+          "10.99.0.16": 1288825,
+          "10.99.0.17": 2269680
+        }
+      },
+      {
+        "engine": "unverified",
+        "round": 8,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.490982,
+            "received_bytes": 1485366
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.00605,
+            "received_bytes": 8453568
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.657738,
+            "received_bytes": 13047099
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.544244,
+            "received_bytes": 16754957
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 0.859475,
+            "received_bytes": 22789083
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 0.924062,
+            "received_bytes": 28878162,
+            "asked_again": 4,
+            "redundant_bytes": 933888,
+            "payload_bytes": 28519155
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 230035,
+            "memory_bytes": 1689018368,
+            "throttled_us": 184129,
+            "time_us": 583025189,
+            "loadavg": [
+              0.28,
+              0.49,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.38,
+                "avg60": 0.31,
+                "avg300": 1.74,
+                "total": 30008530
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1609801
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 231991,
+            "memory_bytes": 1689194496,
+            "throttled_us": 184129,
+            "time_us": 587988420,
+            "loadavg": [
+              0.26,
+              0.48,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.25,
+                "avg60": 0.29,
+                "avg300": 1.72,
+                "total": 30037057
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1623966
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.575,
+            "full": 0.285
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 28278768,
+          "10.99.0.5": 552446,
+          "10.99.0.16": 715295,
+          "10.99.0.17": 1546901
+        }
+      },
+      {
+        "engine": "0.2.0",
+        "round": 8,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.28638,
+            "received_bytes": 8338883
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.927538,
+            "received_bytes": 21818982
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.021359,
+            "received_bytes": 29254330
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.94115,
+            "received_bytes": 36150092
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.416276,
+            "received_bytes": 46802460
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.648883,
+            "received_bytes": 59198437,
+            "asked_again": 0,
+            "redundant_bytes": 278528,
+            "payload_bytes": 58451811
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 231991,
+            "memory_bytes": 1689133056,
+            "throttled_us": 184129,
+            "time_us": 587989902,
+            "loadavg": [
+              0.26,
+              0.48,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.25,
+                "avg60": 0.29,
+                "avg300": 1.72,
+                "total": 30037059
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1623968
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 235397,
+            "memory_bytes": 1688838144,
+            "throttled_us": 184129,
+            "time_us": 596646522,
+            "loadavg": [
+              0.22,
+              0.46,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.36,
+                "avg60": 0.31,
+                "avg300": 1.67,
+                "total": 30117701
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1652987
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.932,
+            "full": 0.335
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 56101818,
+          "10.99.0.5": 989542,
+          "10.99.0.16": 1429887,
+          "10.99.0.17": 2650100
+        }
+      },
+      {
+        "engine": "TorrServer",
+        "round": 8,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.664986,
+            "received_bytes": 3035907
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.363382,
+            "received_bytes": 13840481
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.826173,
+            "received_bytes": 20411397
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.488275,
+            "received_bytes": 24261003
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 0.828946,
+            "received_bytes": 30845720
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.248343,
+            "received_bytes": 40752587
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 235397,
+            "memory_bytes": 1688776704,
+            "throttled_us": 184129,
+            "time_us": 596648130,
+            "loadavg": [
+              0.22,
+              0.46,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.36,
+                "avg60": 0.31,
+                "avg300": 1.67,
+                "total": 30117703
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1652989
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 240815,
+            "memory_bytes": 1688621056,
+            "throttled_us": 184129,
+            "time_us": 610343644,
+            "loadavg": [
+              0.18,
+              0.45,
+              0.39
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.37,
+                "avg60": 0.31,
+                "avg300": 1.62,
+                "total": 30179817
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1693167
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.454,
+            "full": 0.293
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 38655146,
+          "10.99.0.5": 659103,
+          "10.99.0.16": 978000,
+          "10.99.0.17": 1876879
+        }
+      },
+      {
+        "engine": "verified",
+        "round": 9,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.279534,
+            "received_bytes": 8344379
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.849491,
+            "received_bytes": 20230110
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.829765,
+            "received_bytes": 26826168
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.398304,
+            "received_bytes": 37656871
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.48968,
+            "received_bytes": 48859573
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.86498,
+            "received_bytes": 55539428,
+            "asked_again": 5,
+            "redundant_bytes": 1130496,
+            "payload_bytes": 54852801
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 240816,
+            "memory_bytes": 1688555520,
+            "throttled_us": 184129,
+            "time_us": 610345447,
+            "loadavg": [
+              0.18,
+              0.45,
+              0.39
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.37,
+                "avg60": 0.31,
+                "avg300": 1.62,
+                "total": 30179822
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1693171
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 244134,
+            "memory_bytes": 1689239552,
+            "throttled_us": 184129,
+            "time_us": 618765592,
+            "loadavg": [
+              0.23,
+              0.45,
+              0.39
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.46,
+                "avg60": 0.33,
+                "avg300": 1.57,
+                "total": 30258688
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1722505
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.937,
+            "full": 0.348
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 53840655,
+          "10.99.0.5": 952852,
+          "10.99.0.16": 1414656,
+          "10.99.0.17": 2614378
+        }
+      },
+      {
+        "engine": "unverified",
+        "round": 9,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.587649,
+            "received_bytes": 2260904
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.198494,
+            "received_bytes": 10395662
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.626736,
+            "received_bytes": 14556513
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 0.90834,
+            "received_bytes": 21110379
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 0.85258,
+            "received_bytes": 27188166
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.635091,
+            "received_bytes": 32233512,
+            "asked_again": 3,
+            "redundant_bytes": 1097728,
+            "payload_bytes": 31747386
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 244134,
+            "memory_bytes": 1689174016,
+            "throttled_us": 184129,
+            "time_us": 618767252,
+            "loadavg": [
+              0.23,
+              0.45,
+              0.39
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.46,
+                "avg60": 0.33,
+                "avg300": 1.57,
+                "total": 30258691
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1722507
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 246234,
+            "memory_bytes": 1689079808,
+            "throttled_us": 184129,
+            "time_us": 624095693,
+            "loadavg": [
+              0.21,
+              0.44,
+              0.39
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.31,
+                "avg60": 0.31,
+                "avg300": 1.55,
+                "total": 30298350
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1739928
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.744,
+            "full": 0.327
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 31495695,
+          "10.99.0.5": 624280,
+          "10.99.0.16": 864424,
+          "10.99.0.17": 1538964
+        }
+      },
+      {
+        "engine": "0.2.0",
+        "round": 9,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.212305,
+            "received_bytes": 7756419
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 2.732848,
+            "received_bytes": 25952652
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.021897,
+            "received_bytes": 33391887
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.434486,
+            "received_bytes": 43683792
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.483473,
+            "received_bytes": 54791473
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.899807,
+            "received_bytes": 61660347,
+            "asked_again": 0,
+            "redundant_bytes": 311296,
+            "payload_bytes": 60842971
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 246235,
+            "memory_bytes": 1688748032,
+            "throttled_us": 184129,
+            "time_us": 624097360,
+            "loadavg": [
+              0.21,
+              0.44,
+              0.39
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.31,
+                "avg60": 0.31,
+                "avg300": 1.55,
+                "total": 30298353
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1739931
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 249851,
+            "memory_bytes": 1689276416,
+            "throttled_us": 184129,
+            "time_us": 633276517,
+            "loadavg": [
+              0.33,
+              0.46,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.26,
+                "avg60": 0.29,
+                "avg300": 1.51,
+                "total": 30377523
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1770948
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.862,
+            "full": 0.338
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 57981125,
+          "10.99.0.5": 1018092,
+          "10.99.0.16": 1539380,
+          "10.99.0.17": 2777105
+        }
+      },
+      {
+        "engine": "TorrServer",
+        "round": 9,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.556793,
+            "received_bytes": 1107284
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 2.027895,
+            "received_bytes": 11757451
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.574548,
+            "received_bytes": 14645441
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 0.935756,
+            "received_bytes": 19972130
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.291656,
+            "received_bytes": 28471173
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.641098,
+            "received_bytes": 32838857
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 249851,
+            "memory_bytes": 1688944640,
+            "throttled_us": 184129,
+            "time_us": 633278226,
+            "loadavg": [
+              0.33,
+              0.46,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.26,
+                "avg60": 0.29,
+                "avg300": 1.51,
+                "total": 30377526
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1770950
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 255520,
+            "memory_bytes": 1688764416,
+            "throttled_us": 184129,
+            "time_us": 647579300,
+            "loadavg": [
+              0.4,
+              0.47,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.21,
+                "avg60": 0.26,
+                "avg300": 1.44,
+                "total": 30431406
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1800079
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.377,
+            "full": 0.204
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 29241035,
+          "10.99.0.5": 813669,
+          "10.99.0.16": 1239197,
+          "10.99.0.17": 2144288
+        }
+      },
+      {
+        "engine": "TorrServer/verified",
+        "round": 9,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.946342,
+            "received_bytes": 5076962
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.723399,
+            "received_bytes": 18713216
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 0.881463,
+            "received_bytes": 25699468
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 2.05515,
+            "received_bytes": 41967695
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 2.080505,
+            "received_bytes": 58444762
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.845664,
+            "received_bytes": 65148071
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 255520,
+            "memory_bytes": 1688694784,
+            "throttled_us": 184129,
+            "time_us": 647580922,
+            "loadavg": [
+              0.4,
+              0.47,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.21,
+                "avg60": 0.26,
+                "avg300": 1.44,
+                "total": 30431409
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1800082
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 263572,
+            "memory_bytes": 1688109056,
+            "throttled_us": 184129,
+            "time_us": 667901703,
+            "loadavg": [
+              0.36,
+              0.46,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.12,
+                "avg60": 0.21,
+                "avg300": 1.35,
+                "total": 30526442
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1843500
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.468,
+            "full": 0.214
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 61565099,
+          "10.99.0.5": 1030838,
+          "10.99.0.16": 1567448,
+          "10.99.0.17": 3074037
+        }
+      },
+      {
+        "engine": "unverified",
+        "round": 10,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.488034,
+            "received_bytes": 1220285
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.480731,
+            "received_bytes": 11037725
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 0.65989,
+            "received_bytes": 15686239
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 0.97096,
+            "received_bytes": 22645316
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.634462,
+            "received_bytes": 26993686
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.659667,
+            "received_bytes": 32257785,
+            "asked_again": 5,
+            "redundant_bytes": 720896,
+            "payload_bytes": 31861028
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 263573,
+            "memory_bytes": 1688297472,
+            "throttled_us": 184129,
+            "time_us": 667903534,
+            "loadavg": [
+              0.36,
+              0.46,
+              0.4
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.12,
+                "avg60": 0.21,
+                "avg300": 1.35,
+                "total": 30526446
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1843504
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 265708,
+            "memory_bytes": 1690091520,
+            "throttled_us": 184129,
+            "time_us": 673317184,
+            "loadavg": [
+              0.33,
+              0.45,
+              0.39
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.06,
+                "avg60": 0.19,
+                "avg300": 1.32,
+                "total": 30560715
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1860167
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.633,
+            "full": 0.308
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 31794286,
+          "10.99.0.5": 615900,
+          "10.99.0.16": 886791,
+          "10.99.0.17": 1592073
+        }
+      },
+      {
+        "engine": "0.2.0",
+        "round": 10,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.157661,
+            "received_bytes": 7402167
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 2.953409,
+            "received_bytes": 27171635
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.962823,
+            "received_bytes": 42063750
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.561464,
+            "received_bytes": 53632972
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.100553,
+            "received_bytes": 61703555
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.4682,
+            "received_bytes": 72962226,
+            "asked_again": 0,
+            "redundant_bytes": 409600,
+            "payload_bytes": 72066100
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 265708,
+            "memory_bytes": 1690017792,
+            "throttled_us": 184129,
+            "time_us": 673318920,
+            "loadavg": [
+              0.33,
+              0.45,
+              0.39
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.06,
+                "avg60": 0.19,
+                "avg300": 1.32,
+                "total": 30560731
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1860183
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 269917,
+            "memory_bytes": 1689452544,
+            "throttled_us": 184129,
+            "time_us": 683990781,
+            "loadavg": [
+              0.28,
+              0.43,
+              0.39
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.2,
+                "avg60": 0.19,
+                "avg300": 1.28,
+                "total": 30646003
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1896422
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.799,
+            "full": 0.34
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 69426287,
+          "10.99.0.5": 1190755,
+          "10.99.0.16": 1767314,
+          "10.99.0.17": 3306414
+        }
+      },
+      {
+        "engine": "TorrServer",
+        "round": 10,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.601486,
+            "received_bytes": 2534522
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.118895,
+            "received_bytes": 11390070
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.028651,
+            "received_bytes": 19560184
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.295814,
+            "received_bytes": 29795568
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.773184,
+            "received_bytes": 35941782
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.699427,
+            "received_bytes": 41483596
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 269917,
+            "memory_bytes": 1689382912,
+            "throttled_us": 184129,
+            "time_us": 683992553,
+            "loadavg": [
+              0.28,
+              0.43,
+              0.39
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.2,
+                "avg60": 0.19,
+                "avg300": 1.28,
+                "total": 30646005
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1896424
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 275380,
+            "memory_bytes": 1688481792,
+            "throttled_us": 184129,
+            "time_us": 697782937,
+            "loadavg": [
+              0.22,
+              0.41,
+              0.38
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.32,
+                "avg60": 0.21,
+                "avg300": 1.23,
+                "total": 30723223
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1932253
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.56,
+            "full": 0.26
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 39904588,
+          "10.99.0.5": 752726,
+          "10.99.0.16": 1169067,
+          "10.99.0.17": 2209524
+        }
+      },
+      {
+        "engine": "TorrServer/verified",
+        "round": 10,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 0.947962,
+            "received_bytes": 5292882
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.736683,
+            "received_bytes": 19039599
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.794269,
+            "received_bytes": 33255405
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.628653,
+            "received_bytes": 46177079
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 1.376603,
+            "received_bytes": 57056265
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 1.027064,
+            "received_bytes": 65201767
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 275381,
+            "memory_bytes": 1688408064,
+            "throttled_us": 184129,
+            "time_us": 697784791,
+            "loadavg": [
+              0.22,
+              0.41,
+              0.38
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.32,
+                "avg60": 0.21,
+                "avg300": 1.23,
+                "total": 30723226
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1932255
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 283422,
+            "memory_bytes": 1688207360,
+            "throttled_us": 184129,
+            "time_us": 718083030,
+            "loadavg": [
+              0.15,
+              0.38,
+              0.37
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.29,
+                "avg60": 0.21,
+                "avg300": 1.16,
+                "total": 30820733
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1978678
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.48,
+            "full": 0.229
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 60441750,
+          "10.99.0.5": 1027628,
+          "10.99.0.16": 1580597,
+          "10.99.0.17": 3091029
+        }
+      },
+      {
+        "engine": "verified",
+        "round": 10,
+        "samples": [
+          {
+            "seek_s": null,
+            "seconds": 1.287985,
+            "received_bytes": 8336187
+          },
+          {
+            "seek_s": 690.5,
+            "seconds": 1.753547,
+            "received_bytes": 20799772
+          },
+          {
+            "seek_s": 990.5,
+            "seconds": 1.599497,
+            "received_bytes": 32497039
+          },
+          {
+            "seek_s": 840.5,
+            "seconds": 1.487391,
+            "received_bytes": 43643003
+          },
+          {
+            "seek_s": 1290.5,
+            "seconds": 0.995047,
+            "received_bytes": 50880945
+          },
+          {
+            "seek_s": 1140.5,
+            "seconds": 0.991722,
+            "received_bytes": 58099711,
+            "asked_again": 3,
+            "redundant_bytes": 1453724,
+            "payload_bytes": 57424758
+          }
+        ],
+        "host": {
+          "before": {
+            "steal_ticks": 0,
+            "total_ticks": 283423,
+            "memory_bytes": 1688395776,
+            "throttled_us": 184129,
+            "time_us": 718084878,
+            "loadavg": [
+              0.15,
+              0.38,
+              0.37
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.29,
+                "avg60": 0.21,
+                "avg300": 1.16,
+                "total": 30820736
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 1978681
+              }
+            }
+          },
+          "after": {
+            "steal_ticks": 0,
+            "total_ticks": 286774,
+            "memory_bytes": 1690271744,
+            "throttled_us": 184129,
+            "time_us": 726606674,
+            "loadavg": [
+              0.35,
+              0.42,
+              0.38
+            ],
+            "cpu_pressure": {
+              "some": {
+                "avg10": 0.4,
+                "avg60": 0.24,
+                "avg300": 1.13,
+                "total": 30900574
+              },
+              "full": {
+                "avg10": 0.0,
+                "avg60": 0.0,
+                "avg300": 0.0,
+                "total": 2008046
+              }
+            }
+          },
+          "stall_pct": {
+            "some": 0.937,
+            "full": 0.345
+          },
+          "steal_pct": 0.0
+        },
+        "hub_rx_bytes_by_seed": {
+          "10.99.0.4": 55180064,
+          "10.99.0.5": 908468,
+          "10.99.0.16": 1354353,
+          "10.99.0.17": 2398456
+        }
+      }
+    ]
+  },
+  "slice": {
+    "cpu.weight": "50",
+    "cpu.max": "40000 10000",
+    "io.weight": "default 10",
+    "memory.max": "8589934592",
+    "memory.swap.max": "0",
+    "memory.peak": "1870045184"
+  },
+  "revisions": {
+    "0.2.0": "e96a0162c95d15c67b20abf426351b504fde3878",
+    "0.1.0": "356d0c7d22fb0ffdd599520a69b1382ecb6e7148",
+    "head": "6f16233fc751268e82bb4cd2a2e6ce2e4440a3de"
+  },
+  "seed_links": [
+    "s1 10.99.0.4 25 60 tcp",
+    "s2 10.99.0.5 30 1 both",
+    "s3 10.99.0.16 45 1.5 both",
+    "s4 10.99.0.17 60 3 both"
+  ],
+  "infohashes": {
+    "4": "c04cba3d11df62d3ff27bb233a771bc39c3817b6"
+  },
+  "ffmpeg": "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers",
+  "media": {
+    "duration": "1350.021000",
+    "size": "1542057628",
+    "bit_rate": "9137977"
+  },
+  "deadline_s": 20,
+  "targets": [
+    {
+      "seek_s": 690.5,
+      "keyframe_s": 690.0,
+      "offset": 788587478
+    },
+    {
+      "seek_s": 990.5,
+      "keyframe_s": 990.0,
+      "offset": 1131072818
+    },
+    {
+      "seek_s": 840.5,
+      "keyframe_s": 840.0,
+      "offset": 959814789
+    },
+    {
+      "seek_s": 1290.5,
+      "keyframe_s": 1290.0,
+      "offset": 1473544025
+    },
+    {
+      "seek_s": 1140.5,
+      "keyframe_s": 1140.0,
+      "offset": 1302298892
+    }
+  ],
+  "reference_thumbnails": {
+    "start": "48d2a43b9d4fc03d44bb3e9f73afa4ea766ddfae3bb1db5ee3f07f99fab90a98",
+    "690.500": "c4bf97ee9a342a3bd47ef78ccc8b3852f67060a3322dff1b06acddfd2675346b",
+    "990.500": "48d45174669af9c6543d4443e84f729c0325b220c51160864344d0c08ddafb4b",
+    "840.500": "1cb3276fd0cf57f439fe793da6e32c93544a2e1d09dd5226667e794e5c303572",
+    "1290.500": "04d7fd9cea038b71bb7a8000d23afdd6ed9d76b84958b5c0387149cde5fd8858",
+    "1140.500": "7c1b1e291de1a0ddd3ceeb804259bec34d9ba32cb9211b775a4b2b0516801764"
+  },
+  "profile": "thin",
+  "torrserver": "TorrServer MatriX.152"
+}

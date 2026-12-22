@@ -1,65 +1,102 @@
-# HTTP range latency on a simulated swarm
+# Time to the first picture on simulated swarms
 
-On 2026-12-22 we ran four viewings per engine and piece size. Each viewing used a fresh client and empty download directory. All engines read the same 1,600 MiB of deterministic pseudorandom data.
+How long does a viewer wait for a picture, when a film opens and after a jump to a part that is not downloaded yet? We measured spectre-lt and [TorrServer MatriX.152](https://github.com/YouROK/TorrServer/releases/tag/MatriX.152) on 2026-12-22, on the same simulated networks.
+
+**In short:** with its opt-in unverified reads, spectre-lt 0.3.0 is about level with TorrServer's default mode, which also hands over data before a whole piece is checked. By default spectre-lt checks every piece first. That costs time, mostly with large pieces, and TorrServer's own verified mode is as fast or faster there.
 
 ## Results
 
-Times are seconds to receive 4 MiB. Each timing cell shows **median / p90**. All 66 failures hit the eight-second deadline. `timeout` means the statistic includes a timed-out read and its exact value is unknown. Failures count towards the sample size and sort after all successful reads. We use the average of the two middle values for the median and nearest rank for p90. With four starts, p90 is the worst start.
+Seconds until FFmpeg has decoded one picture. Start and far seek show **median / 90th percentile**, the first seek after a start its median. `n` is starts / seeks. One seek failed out of 1,500: TorrServer in verified mode passed the 20-second limit once, on four seeds with 16 MiB pieces.
 
-| Pieces | Engine | Start (s) | Failed / n | Far seek (s) | Failed / n |
+### Four seeds, one of them fast
+
+[One 60 Mbit/s seed and three at 1 to 3 Mbit/s](swarm/thin.txt).
+
+| Pieces | Engine | Start | Far seek | First seek after a start | n |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 MiB | spectre-lt 0.2.0 | 0.859 / 0.917 | 0 / 4 | 1.105 / 1.606 | 0 / 20 |
-| 1 MiB | spectre-lt 0.1.0 | 1.576 / 3.015 | 0 / 4 | 1.736 / 2.219 | 0 / 20 |
-| 1 MiB | Sequential | timeout / timeout | 3 / 4 | timeout / timeout | 20 / 20 |
-| 1 MiB | TorrServer | 0.938 / 1.105 | 0 / 4 | 0.601 / 0.693 | 0 / 20 |
-| 4 MiB | spectre-lt 0.2.0 | 0.906 / 1.373 | 0 / 4 | 1.247 / 1.722 | 0 / 20 |
-| 4 MiB | spectre-lt 0.1.0 | 1.488 / 1.700 | 0 / 4 | 1.232 / 2.059 | 0 / 20 |
-| 4 MiB | Sequential | 2.864 / 3.309 | 0 / 4 | timeout / timeout | 20 / 20 |
-| 4 MiB | TorrServer | 1.086 / 1.341 | 0 / 4 | 0.728 / 0.946 | 0 / 20 |
-| 16 MiB | spectre-lt 0.2.0 | 1.685 / 1.977 | 0 / 4 | 2.329 / 3.484 | 0 / 20 |
-| 16 MiB | spectre-lt 0.1.0 | 3.868 / timeout | 1 / 4 | 2.773 / 3.601 | 0 / 20 |
-| 16 MiB | Sequential | timeout / timeout | 2 / 4 | timeout / timeout | 20 / 20 |
-| 16 MiB | TorrServer | 0.932 / 1.118 | 0 / 4 | 0.790 / 1.118 | 0 / 20 |
+| 1 MiB | TorrServer (default) | 0.57 / 0.59 | 0.66 / 1.08 | 1.13 | 10 / 50 |
+| 1 MiB | spectre-lt 0.3.0, unverified | 0.52 / 0.64 | 0.56 / 1.02 | 0.51 | 10 / 50 |
+| 1 MiB | TorrServer, verified | 0.59 / 0.69 | 0.87 / 1.33 | 1.31 | 10 / 50 |
+| 1 MiB | spectre-lt 0.3.0 (default) | 0.66 / 0.97 | 0.84 / 1.24 | 1.01 | 10 / 50 |
+| 1 MiB | spectre-lt 0.2.0 | 0.90 / 1.01 | 0.87 / 2.03 | 1.04 | 10 / 50 |
+| 4 MiB | TorrServer (default) | 0.58 / 0.60 | 0.87 / 1.38 | 1.47 | 10 / 50 |
+| 4 MiB | spectre-lt 0.3.0, unverified | 0.52 / 0.64 | 0.86 / 1.31 | 1.26 | 10 / 50 |
+| 4 MiB | TorrServer, verified | 0.95 / 1.23 | 1.35 / 2.06 | 1.78 | 10 / 50 |
+| 4 MiB | spectre-lt 0.3.0 (default) | 1.28 / 1.52 | 1.39 / 2.00 | 2.05 | 10 / 50 |
+| 4 MiB | spectre-lt 0.2.0 | 1.29 / 1.32 | 1.43 / 2.53 | 2.53 | 10 / 50 |
+| 16 MiB | TorrServer (default) | 0.57 / 0.60 | 1.81 / 5.74 | 5.34 | 10 / 50 |
+| 16 MiB | spectre-lt 0.3.0, unverified | 0.52 / 0.62 | 1.79 / 3.57 | 3.64 | 10 / 50 |
+| 16 MiB | TorrServer, verified | 2.53 / 2.75 | 2.63 / 5.06 | 5.06 | 10 / 50 |
+| 16 MiB | spectre-lt 0.3.0 (default) | 2.92 / 2.96 | 2.62 / 5.59 | 5.62 | 10 / 50 |
+| 16 MiB | spectre-lt 0.2.0 | 2.67 / 3.02 | 2.62 / 9.22 | 9.22 | 10 / 50 |
 
-Compared with 0.1.0, spectre-lt 0.2.0 started faster at all three piece sizes. Its median seek was lower at 1 and 16 MiB. At 4 MiB the median was 15 ms higher and p90 was 337 ms lower. TorrServer had the lowest median seek at every size. The sequential client kept downloading but missed all 60 seek deadlines.
+### Fourteen seeds
 
-[Raw measurements](swarm.json) include the byte offsets and cumulative bytes received on the client link, including protocol overhead and read-ahead. Recompute the table with Python alone from the repository root.
+[Uploads from 1 to 100 Mbit/s](swarm/seeds.txt), six of them at 3 Mbit/s or less.
 
-```bash
-python3 benchmarks/swarm/run.py benchmarks/swarm.json
-```
+| Pieces | Engine | Start | Far seek | First seek after a start | n |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 MiB | TorrServer (default) | 0.41 / 0.43 | 0.44 / 0.70 | 0.70 | 10 / 50 |
+| 1 MiB | spectre-lt 0.3.0, unverified | 0.43 / 0.46 | 0.49 / 0.72 | 0.53 | 10 / 50 |
+| 1 MiB | TorrServer, verified | 0.52 / 0.59 | 0.57 / 0.75 | 0.75 | 10 / 50 |
+| 1 MiB | spectre-lt 0.3.0 (default) | 0.55 / 0.73 | 0.72 / 1.04 | 0.82 | 10 / 50 |
+| 1 MiB | spectre-lt 0.2.0 | 0.64 / 0.72 | 0.81 / 1.19 | 1.03 | 10 / 50 |
+| 4 MiB | TorrServer (default) | 0.44 / 0.45 | 0.60 / 0.89 | 0.76 | 10 / 50 |
+| 4 MiB | spectre-lt 0.3.0, unverified | 0.38 / 0.55 | 0.60 / 0.88 | 0.69 | 10 / 50 |
+| 4 MiB | TorrServer, verified | 0.71 / 0.81 | 0.69 / 1.09 | 1.08 | 10 / 50 |
+| 4 MiB | spectre-lt 0.3.0 (default) | 0.69 / 0.77 | 0.83 / 1.88 | 1.59 | 10 / 50 |
+| 4 MiB | spectre-lt 0.2.0 | 0.77 / 0.82 | 0.88 / 1.91 | 1.79 | 10 / 50 |
+| 16 MiB | TorrServer (default) | 0.41 / 0.42 | 0.81 / 2.00 | 1.59 | 10 / 50 |
+| 16 MiB | spectre-lt 0.3.0, unverified | 0.34 / 0.40 | 0.87 / 1.63 | 1.54 | 10 / 50 |
+| 16 MiB | TorrServer, verified | 1.11 / 1.20 | 1.02 / 1.76 | 1.81 | 10 / 50 |
+| 16 MiB | spectre-lt 0.3.0 (default) | 1.37 / 1.38 | 1.13 / 2.85 | 2.86 | 10 / 50 |
+| 16 MiB | spectre-lt 0.2.0 | 1.38 / 1.42 | 1.15 / 3.53 | 3.53 | 10 / 50 |
+
+### One 8 MiB/s seed and one at 150 KiB/s
+
+A separate test on the loopback interface, without network delay: 2 MiB pieces, medians of the runs, jumps to 50 % and 75 % of a five-minute film.
+
+| Engine | Start | Jump to 50 % | Jump to 75 % | Runs |
+| --- | ---: | ---: | ---: | ---: |
+| spectre-lt 0.3.0 (default) | 1.17 | 1.44 | 0.98 | 6 |
+| spectre-lt 0.3.0, unverified | 0.81 | 1.27 | 0.99 | 6 |
+| TorrServer (default) | 0.37 | 1.68 | 1.01 | 6 |
+| TorrServer, verified | 0.27 | 2.80 | 1.98 | 6 |
+
+## How it is measured
+
+- Every profile and piece size runs on its own GitHub machine (Ubuntu 26.04, 4 threads, libtorrent 2.0.12). CPU wait inside the benchmark stayed below 3 % and the hypervisor took nothing.
+- All engines get the same 22½-minute Matroska film at 9 Mbit/s with a keyframe every two seconds, the same peers and the same FFmpeg command. Each picture is compared with the same position in the local film. A wrong picture counts as a failure.
+- **Start** begins just before the torrent is added. **Seek** begins just before FFmpeg starts. Each viewing is one start and five seeks from an empty folder. The order of the engines and of the five positions changes from round to round.
+- Before a seek, the piece it lands in must not hold a single block, for both engines. Otherwise the viewing starts again.
+- Linux netem gives each seed its delay (14 to 90 ms round trip) and upload rate. The client has a 300 Mbit/s link with 2 ms jitter and 0.03 % loss.
+- TorrServer runs with its defaults. The verified rows turn `ResponsiveMode` off and nothing else.
+- Every seed has an address that TorrServer's library tells apart from the others, and the traffic of each seed is recorded.
+
+## Withdrawn results
+
+Two earlier comparisons were wrong, in our favour or by accident, and should not be quoted:
+
+- **Seeds that shared an address.** TorrServer's library keeps one waiting peer per [BEP 40](https://www.bittorrent.org/beps/bep_0040.html) priority, which ignores the port. With both loopback seeds on 127.0.0.1 it kept only the slow one and stalled for more than 45 s. On our first 14-seed network it saw 7 of the 14. Peers on the internet rarely collide like that.
+- **An overloaded host.** The first table on this page came from a machine that was busy with other work.
 
 ## Reproduce
 
-Use a full Git clone on Linux with Bash, Git, tar, iproute2 (`ip` and `tc`), util-linux (`setpriv`), Python 3.10+ and `python3-libtorrent` 2.0. Allow roughly 7 GiB of temporary space. Run as an ordinary user with noninteractive sudo access for network namespace and link setup, entry and teardown. Each process drops privileges before running client or seed code. The networks have no route to the host or internet.
-
-We ran the benchmark at `cc0bece` on an Intel Core i7-11800H (8 cores, 16 threads) running Linux 7.0.0-48-generic, Python 3.14.4 and libtorrent 2.0.12.0. Temporary files were on tmpfs. The runner extracts spectre-lt 0.2.0 (`e96a016`) and 0.1.0 (`356d0c7`) from Git. We used the official Linux x86-64 [TorrServer MatriX.152 release](https://github.com/YouROK/TorrServer/releases/tag/MatriX.152).
+Push a branch named `bench/...` to a fork: [the workflow](../.github/workflows/benchmark.yml) runs everything and keeps the raw data. On your own Linux machine with sudo, FFmpeg, `python3-libtorrent` 2.0 and at least 8 GiB of free memory:
 
 ```bash
 curl -fL https://github.com/YouROK/TorrServer/releases/download/MatriX.152/TorrServer-linux-amd64 -o ../TorrServer
 echo '0bb8209079ce8a4babe0ff07f3b92cea01bfe93c8741ecdc1b62d6e250e457bb  ../TorrServer' | sha256sum -c -
 chmod +x ../TorrServer
+TORRSERVER=../TorrServer ENGINES='verified unverified' SIZES='4' ROUNDS=5 OUT=thin.json bash benchmarks/swarm/run.sh thin
+python3 benchmarks/swarm/run.py benchmarks/frames/thin-4.json   # prints the table of a saved run
 ```
-
-We ran this command from the repository root with a writable parent directory.
-
-```bash
-export TMPDIR="$PWD/.."
-TORRSERVER=../TorrServer OUT=../swarm.json bash benchmarks/swarm/run.sh
-```
-
-For the three libtorrent clients alone, run `bash benchmarks/swarm/run.sh`. It prints the table and writes `swarm.json` in the current directory. Set `ROUNDS=1` for a smoke test.
-
-## Workload
-
-- Each piece size runs in its own network at the same time. Each network has one client and [14 full seeds](swarm/seeds.txt). The columns are name, address, nominal RTT in ms, upload Mbit/s and transport. Five accept only TCP, nine accept TCP and uTP. Six upload at 1 to 3 Mbit/s. The fastest uploads at 100 Mbit/s.
-- Linux netem applies the seed delay on egress. The 14 to 90 ms nominal RTT includes 7 ms on the 300 Mbit/s client link. Downstream delay is 4 ms with 2 ms jitter and 0.03% loss. Upstream delay is 3 ms with 1 ms jitter. Seeds use libtorrent's default send buffers. The separate loopback benchmark has no link delay and lets seeds queue up to 4 MiB, which can change the relative performance of the two releases.
-- The engine order rotates each round and starts at a different point for each piece size. Seed processes persist. Clients run at nice +10. All use the same HTTP client and the same peer list. The sequential baseline from [bench_seek.py](bench_seek.py) gives first and last pieces priority 7 and polls `have_piece()` every 20 ms. It never retargets on a seek.
-- **Start** begins immediately before the add, claim or upload and ends after reading bytes 0 through 4,194,303. The spectre-lt daemon and TorrServer are already running. The sequential baseline constructs its session and HTTP server as part of adding the torrent.
-- **Seek** begins at the HTTP request. The five offsets are 769, 1158, 1027, 1533 and 1401 MiB, each plus 700,000 bytes. One of the five ranges crosses a 16 MiB piece boundary. Before each request the runner checks that the landing piece is missing using verified lead, `have_piece()` or TorrServer's cache. A buffered target invalidates the run. After each successful timed read except the last, it reads another 4 MiB in order outside the timer.
-- Each read has an eight-second deadline. The client requires HTTP 206 and the correct Content-Range, length and bytes. It compares against the original after stopping the timer. After a timeout it moves on to the next target without restarting the download.
-- TorrServer used defaults with only the web bind address and state directory specified. Its [default ResponsiveMode](https://github.com/YouROK/TorrServer/blob/MatriX.152/server/settings/btsets.go#L210) allows reads before a whole piece is complete. spectre-lt waits for piece verification. Checking the returned bytes independently does not make those guarantees equivalent.
 
 ## Limits
 
-One shared CI host ran all three simulated networks. Scheduling, jitter, packet loss and peer choices vary across runs. Four starts and 20 seeks per row are small samples, and seeks in one viewing share connections and download state. All peers have the full file. The test measures byte delivery under this workload. It cannot predict public swarm speeds, time to a decoded frame or continuous playback stalls.
+- The swarms are simulated and every peer has the whole film. Real swarms have partial, choking and vanishing peers.
+- FFmpeg is started afresh for every position. A player that stays open behaves differently, and so does a TV that wants several seconds of film before it starts.
+- Stalls during playback are not measured.
+- The samples are small. Differences below about 0.1 s changed sides from one series to the next.
+
+Corrections are welcome, especially from people who know TorrServer better than we do.
