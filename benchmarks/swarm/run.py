@@ -11,7 +11,14 @@ import sys
 import tempfile
 
 
+if __package__:
+    from . import pressure
+else:
+    import pressure
+
+
 def run(root, size, index, rounds, binary):
+    group = pressure.slice_dir()
     frames = root / 'frames.json'
     engines = ['0.2.0', 'sequential'] if frames.exists() else ['0.2.0', '0.1.0', 'sequential']
     seeks = len(json.loads(frames.read_text())['targets']) if frames.exists() else 5
@@ -19,6 +26,8 @@ def run(root, size, index, rounds, binary):
     if binary:
         engines.insert(1, 'TorrServer')
         version = subprocess.check_output([binary, '--version'], cwd=root / size, text=True, stderr=subprocess.STDOUT).strip()
+    if os.environ.get('STREAM_ONLY') == '1':
+        engines.remove('sequential')
     trials = []
     for n in range(int(rounds)):
         k = (int(index) + n) % len(engines)
@@ -26,10 +35,12 @@ def run(root, size, index, rounds, binary):
             first = 0
             while first < seeks:
                 print(f'{size} MiB round {n+1}: {engine} (seek {first+1})', flush=True)
+                before = pressure.snapshot(group)
                 samples = viewing(root, size, engine, binary, first)
+                host = pressure.interval(before, pressure.snapshot(group))
                 if len(samples) < 2:
                     raise RuntimeError('Target already buffered after a fresh start')
-                trials.append(dict(engine=engine, round=n+1, samples=samples))
+                trials.append(dict(engine=engine, round=n+1, samples=samples, host=host))
                 print(size, engine, [s['seconds'] for s in samples], flush=True)
                 (root / f'{size}.json').write_text(json.dumps(dict(torrserver=version, trials=trials)))
                 first += len(samples) - 1
@@ -63,6 +74,8 @@ def report(root, out):
 
     results = dict(date=str(datetime.date.today()), kernel=platform.release(),
                    python=platform.python_version(), libtorrent=lt.version, pieces={})
+    group = pressure.slice_dir()
+    results['slice'] = {k: (group / k).read_text().strip() for k in ('cpu.weight', 'cpu.max', 'io.weight')}
     if (root / 'frames.json').exists():
         results.update(json.loads((root / 'frames.json').read_text()))
     for size in (1, 4, 16):

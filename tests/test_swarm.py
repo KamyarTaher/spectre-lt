@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import Mock, call, patch
 
-from benchmarks.swarm import frames, run, trial
+from benchmarks.swarm import frames, pressure, run, trial
 
 
 class SwarmTests(unittest.TestCase):
@@ -80,8 +80,25 @@ class FrameTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(run, 'viewing', viewing), patch('builtins.print'):
             root = Path(tmp)
             (root / 'frames.json').write_text(json.dumps({'targets': [1, 2, 3, 4, 5]}))
-            run.run(root, '4', 0, 1, '')
+            with patch.object(run, 'pressure') as metrics, patch.dict('os.environ', STREAM_ONLY='0'):
+                metrics.interval.return_value = {}
+                run.run(root, '4', 0, 1, '')
             rows = json.loads((root / '4.json').read_text())['trials']
             for engine in ('0.2.0', 'sequential'):
                 times = [s['seek_s'] for r in rows if r['engine'] == engine for s in r['samples']]
                 self.assertEqual(times, [None, 1, 2, None, 3, 4, 5])
+
+
+class PressureTests(unittest.TestCase):
+    def test_cpu_stall_is_the_difference_of_totals(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pressure.os, 'getloadavg', return_value=(8, 5, 3)), \
+                patch.object(pressure.time, 'monotonic_ns', side_effect=[0, 2_000_000_000]):
+            group = Path(tmp)
+            path = group / 'cpu.pressure'
+            path.write_text('some avg10=4.35 avg60=4.02 avg300=1.20 total=100000\nfull avg10=1.25 total=12500\n')
+            before = pressure.snapshot(group)
+            path.write_text('some avg10=6.60 avg60=4.52 avg300=1.30 total=500000\nfull avg10=2.25 total=32500\n')
+            after = pressure.snapshot(group)
+        self.assertEqual(before['loadavg'], [8, 5, 3])
+        self.assertEqual(after['cpu_pressure']['some']['avg60'], 4.52)
+        self.assertEqual(pressure.interval(before, after)['stall_pct'], {'some': 20.0, 'full': 1.0})

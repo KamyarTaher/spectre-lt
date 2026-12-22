@@ -61,5 +61,8 @@ def seed(root, size, ip, transport):
 
 
 if __name__ == '__main__':
+    import pressure
+
+    pressure.slice_dir()
     command, work, *args = sys.argv[1:]
     {'make': make, 'serve': serve, 'seed': seed}[command](Path(work), *args)

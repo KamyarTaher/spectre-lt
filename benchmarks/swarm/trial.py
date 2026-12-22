@@ -160,6 +160,9 @@ def measure(add, src):
 
 
 if __name__ == '__main__':
+    import pressure
+
+    pressure.slice_dir()
     root, size, engine, binary, first = sys.argv[1:]
     root = Path(root)
     raw = (root / f'{size}.torrent').read_bytes()

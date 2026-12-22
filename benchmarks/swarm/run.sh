@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
-# Run as a regular user. Only namespace and link management use sudo.
+# Run as a regular user. Privileges are required for the slice and network namespaces.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+if [[ ${1:-} != --scoped ]]; then
+    exec bash "$here/scope.sh" "$@"
+fi
+shift
+[[ ${SWARM_SLICE:-} =~ ^slt[0-9a-f]{32}\.slice$ ]]
+grep -qF "0::/$SWARM_SLICE/" /proc/self/cgroup
+[[ $(<"/sys/fs/cgroup/$SWARM_SLICE/cpu.weight") == 10000 ]]
 # bytes (default) measures ranges. thin and busy measure a decoded frame.
 profile=${1:-bytes}
 seeds=$here/seeds.txt
@@ -21,6 +28,10 @@ if [[ -n $binary ]]; then
     test -x "$binary"
 fi
 [[ $EUID != 0 ]] || { echo "Run as a regular user with sudo access" >&2; exit 1; }
+if [[ $STREAM_ONLY == 1 && ( -z $binary || $profile == bytes ) ]]; then
+    echo 'STREAM_ONLY=1 requires thin or busy and TORRSERVER' >&2
+    exit 2
+fi
 sudo -n true
 work=$(mktemp -d "${TMPDIR:-/tmp}/slt.XXXXXXXX")
 names=()
@@ -53,7 +64,8 @@ inside() {
     local ns=$1
     shift
     sudo -n ip netns exec "$ns" setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
-        env HOME="$work" TMPDIR="$work" nice -n 10 python3 -B "$@"
+        env HOME="$work" TMPDIR="$work" SWARM_SLICE="$SWARM_SLICE" STREAM_ONLY="$STREAM_ONLY" \
+        ionice -c 2 -n 7 python3 -B "$@"
 }
 node() {
     local ns=$prefix$1
@@ -102,10 +114,10 @@ if [[ $profile != bytes ]]; then
     if [[ -n ${FRAME_MEDIA:-} ]]; then
         cp --reflink=auto -- "$FRAME_MEDIA" "$work/sample.mkv"
     else
-        nice -n 10 python3 -B "$here/frames.py" "$work/sample.mkv"
+        python3 -B "$here/frames.py" "$work/sample.mkv"
     fi
 fi
-nice -n 10 python3 -B "$here/peers.py" make "$work" "$profile"
+python3 -B "$here/peers.py" make "$work" "$profile"
 sizes=(1 4 16)
 for size in "${sizes[@]}"; do setup "$size"; done
 for index in "${!sizes[@]}"; do

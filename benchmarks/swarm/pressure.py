@@ -1,0 +1,31 @@
+"""Record CPU contention for the whole benchmark slice during each client session."""
+import os
+from pathlib import Path
+import time
+
+
+def slice_dir():
+    name = os.environ['SWARM_SLICE']
+    if not Path('/proc/self/cgroup').read_text().startswith(f'0::/{name}/'):
+        raise RuntimeError(f'Outside benchmark slice {name}')
+    return Path('/sys/fs/cgroup') / name
+
+
+def snapshot(group):
+    psi = {}
+    for line in (group / 'cpu.pressure').read_text().splitlines():
+        kind, *fields = line.split()
+        values = dict(field.split('=') for field in fields)
+        psi[kind] = {key: int(value) if key == 'total' else float(value) for key, value in values.items()}
+    return dict(time_us=time.monotonic_ns() // 1000, loadavg=[round(n, 2) for n in os.getloadavg()],
+                cpu_pressure=psi)
+
+
+def interval(before, after):
+    # PSI totals are in microseconds. Unlike avg10, differences cover exactly this viewing.
+    elapsed = after['time_us'] - before['time_us']
+    pct = {}
+    for kind in ('some', 'full'):
+        delta = after['cpu_pressure'][kind]['total'] - before['cpu_pressure'][kind]['total']
+        pct[kind] = round(100 * delta / elapsed, 3)
+    return dict(before=before, after=after, stall_pct=pct)
