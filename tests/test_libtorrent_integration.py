@@ -12,7 +12,9 @@ import random
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 try:
     import libtorrent as lt
@@ -21,7 +23,8 @@ except ImportError:
 
 from spectre_lt.config import Config
 from spectre_lt.daemon import LtDaemon
-from spectre_lt.ledger import RpcClient
+from spectre_lt.engine import DISK_RETRY_SECONDS, LtEngine
+from spectre_lt.ledger import Ledger, RpcClient
 from spectre_lt.stream import LtPieceFile
 
 
@@ -36,6 +39,40 @@ def _make_real_torrent(file_path, piece_size=64 * 1024):
 
 @unittest.skipUnless(lt is not None, 'python3-libtorrent is not installed')
 class LibtorrentIntegrationTests(unittest.TestCase):
+    def test_disk_error_and_restart_without_a_usable_resume(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = Config(root / 'state', root / 'data', root / 'tmp', root / 'ctl.sock',
+                         port=0, listen_interfaces='127.0.0.1:0', network_mode='ethernet',
+                         enable_dht=False, enable_lsd=False)
+            path = root / 'sample.mkv'
+            path.write_bytes(b'a' * 65536)
+            raw = _make_real_torrent(path)
+            eng = LtEngine(config=cfg)
+            try:
+                h = eng.claim(raw)['hash']
+                mt = eng._lookup_mt(h)
+                flag = lt.torrent_flags.upload_mode
+                mt.handle.set_flags(flag)
+                with self.assertLogs('spectre_lt.engine', 'WARNING'):
+                    eng._on_file_error(SimpleNamespace(handle=mt.handle,
+                                                       error=SimpleNamespace(message=lambda: 'no space')))
+                now = time.monotonic()
+                eng._retry_disk(mt, mt.handle, now)
+                self.assertTrue(mt.handle.flags() & flag)
+                eng._retry_disk(mt, mt.handle, now + DISK_RETRY_SECONDS + 1)
+                self.assertFalse(mt.handle.flags() & flag)
+            finally:
+                eng.shutdown()
+
+            for resume in (b'damaged', None):
+                with self.subTest(resume=resume), patch.object(Ledger, 'read_resume', return_value=resume):
+                    eng = LtEngine(config=cfg)
+                    try:
+                        self.assertFalse(eng.torrents[h].handle.status().paused)
+                    finally:
+                        eng.shutdown()
+
     def test_loopback_stream_seek_and_fastresume_restart(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

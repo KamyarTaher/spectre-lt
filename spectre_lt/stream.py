@@ -257,6 +257,10 @@ class LtPieceFile:
         self.start()
         return self
 
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
     def _rpc(self, cmd, **kwargs):
         """A restarted daemon has no readers. Register once even if status and playback both retry."""
         if self._lost:
@@ -306,10 +310,6 @@ class LtPieceFile:
                 del _verified_only[next(iter(_verified_only))]
             self.early = False
             return True
-
-    def __exit__(self, exc_type, exc, tb):
-        self.close()
-        return False
 
     def piece(self, byte):
         clamped = max(0, min(self.size - 1, int(byte)))
@@ -393,8 +393,9 @@ class LtPieceFile:
             self.fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
 
     def _attach(self, timeout):
+        options = {} if self.first_cuts_seconds == 1 else {'first_cuts_seconds': self.first_cuts_seconds}
         return self.rpc_client.call('attach', timeout=timeout, hash=self.h, reader_id=self.reader_id,
-                                    file_index=self.file_index, first_cuts_seconds=self.first_cuts_seconds)
+                                    file_index=self.file_index, **options)
 
     def start(self):
         """Attach to the spectre-lt daemon and start background status polling."""

@@ -203,6 +203,7 @@ class StreamTests(unittest.TestCase):
             self.assertEqual(pf.read(8, 3), b'new')
         self.assertEqual([c.args[0] for c in rpc.call.call_args_list], ['wait_piece', 'attach', 'wait_piece'])
         self.assertEqual(rpc.call.call_args_list[1].kwargs['reader_id'], 'r')
+        self.assertNotIn('first_cuts_seconds', rpc.call.call_args_list[1].kwargs)
         self.assertFalse(pf.disk_verified)
 
     def test_status_waits_for_restart_but_stops_after_twenty_seconds(self):
@@ -215,6 +216,26 @@ class StreamTests(unittest.TestCase):
             pf.run()
         self.assertEqual(rpc.call.call_count, 6)
         self.assertEqual(pf.error, 'download unavailable')
+
+    def test_close_during_reattach_releases_the_late_registration(self):
+        rpc = Mock()
+        reader = LtPieceFile(self.infohash, rpc_client=rpc, reader_id='viewer')
+        reader._attached = reader._lost = True
+        active = set()
+
+        def call(cmd, **kwargs):
+            if cmd == 'attach':
+                reader.close()  # Its detach reaches the daemon before the outstanding attach.
+                active.add(kwargs['reader_id'])
+            elif cmd == 'detach':
+                active.discard(kwargs['reader_id'])
+            return {'ok': True}
+
+        rpc.call.side_effect = call
+        with self.assertRaises(InterruptedError):
+            reader._rpc('status')
+        self.assertEqual([c.args[0] for c in rpc.call.call_args_list], ['attach', 'detach', 'detach'])
+        self.assertFalse(active)
 
     def test_parse_byte_range(self):
         self.assertIsNone(parse_byte_range(None, 1000))
