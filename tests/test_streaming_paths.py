@@ -618,13 +618,20 @@ class StreamingPaths(unittest.TestCase):
         self.assertIn(39, listed)
         self.eng.need_tail(HASH, 'r')  # Already listed, and pieces 3 and 4 are on their way.
         self.assertTrue(cancels())
+        # Another reader far away needs its piece as much as this one needs the index.
         self.eng.attach(HASH, 'second')
+        self.eng.seek_hint(HASH, 'second', 30 * MIB)
+        self.eng.need_tail(HASH, 'r')
+        self.eng._apply_window(self.mt)
         cancels()
+        self.assertTrue({30, 39} <= listed)
         with self.mt.cond:
-            self.t.drop_tail('r', all_requests=True)  # A reader that only drops the index leaves the other alone.
+            self.t.drop_tail('r', all_requests=True)
         self.eng._apply_window(self.mt)
         self.assertFalse(cancels())
+        self.assertNotIn(39, listed)
         self.eng.detach(HASH, 'second')
+        self.eng._apply_window(self.mt)
         cancels()
         self.eng.seek_hint(HASH, 'r', 20 * MIB)
         self.assertTrue(cancels())
