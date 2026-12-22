@@ -6,6 +6,8 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 
 `spectre-lt` contains no media catalog, no metadata scraper, and no indexer integration.
 
+[Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
+
 ## 0.4.1
 
 A player that paces the session with `set_throttle` can give the limits back to the configuration with `"download_bps": null`.
