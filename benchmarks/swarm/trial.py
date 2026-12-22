@@ -24,7 +24,7 @@ def spectre(stack, root, version, raw, **mode):
     from spectre_lt import Config, HttpRangeBridge, RpcClient, __version__
     from spectre_lt.daemon import LtDaemon
 
-    if version not in ('head', __version__):
+    if version[0].isdigit() and version != __version__:
         raise RuntimeError(f'Expected {version}, imported {__version__}')
     cfg = Config(state_dir=Path.cwd() / 'state', data_dir=Path.cwd() / 'data',
                  stream_tmp_dir=Path.cwd() / 'tmp', sock_path=Path.cwd() / 'ctl.sock',
@@ -171,8 +171,9 @@ if __name__ == '__main__':
             add = sequential(stack, raw)
         elif engine == 'TorrServer':
             add = torrserver(stack, binary, raw)
-        elif engine in ('verified', 'unverified'):
-            add = spectre(stack, root, 'head', raw, verified=engine == 'verified')
+        elif engine.endswith('verified'):
+            tree, _, mode = engine.rpartition('/')
+            add = spectre(stack, root, tree or 'head', raw, verified=mode == 'verified')
         else:
             add = spectre(stack, root, engine, raw)
         if (root / 'frames.json').exists():

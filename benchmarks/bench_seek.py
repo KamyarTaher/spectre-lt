@@ -667,6 +667,7 @@ def run_spectre_lt_trial(
     infohash: str,
     tmp_dir: Path,
     *,
+    verified: bool = True,
     measure_kwargs: dict,
 ) -> dict:
     from spectre_lt.config import Config
@@ -712,7 +713,7 @@ def run_spectre_lt_trial(
         )
         if not claim_res.get('ok'):
             raise RuntimeError(f'spectre-lt claim failed: {claim_res}')
-        bridge = HttpRangeBridge(host='127.0.0.1', port=0, rpc_client=rpc)
+        bridge = HttpRangeBridge(host='127.0.0.1', port=0, rpc_client=rpc, verified=verified)
         http_port = bridge.server_address[1]
         bridge_thread = threading.Thread(target=bridge.serve_forever, daemon=True)
         bridge_thread.start()
@@ -988,9 +989,10 @@ def main(argv=None):
                     run_tmp = Path(tempfile.mkdtemp(prefix='p2p-run-', dir=str(work)))
                     up_before = sum(s.handle.status().total_payload_upload for s in seeders)
                     try:
-                        if eng == 'spectre-lt':
+                        if eng in ('spectre-lt', 'spectre-lt (unverified)'):
                             row = run_spectre_lt_trial(
-                                raw_torrent, infohash, run_tmp, measure_kwargs=measure_kwargs
+                                raw_torrent, infohash, run_tmp, verified=eng == 'spectre-lt',
+                                measure_kwargs=measure_kwargs,
                             )
                         elif eng == 'Sequential download':
                             row = run_sequential_trial(

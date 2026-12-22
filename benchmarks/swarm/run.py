@@ -95,7 +95,8 @@ def summary(results):
     print('Seconds            Start                       Seek')
     print('MiB Engine        median     p90   n fail     median     p90   n fail')
     for size, trials in results['pieces'].items():
-        for engine in ('0.2.0', '0.1.0', 'verified', 'unverified', 'sequential', 'TorrServer'):
+        known = '0.2.0', '0.1.0', 'verified', 'unverified', 'sequential', 'TorrServer'
+        for engine in dict.fromkeys((*known, *(t['engine'] for t in trials))):
             rows = [t['samples'] for t in trials if t['engine'] == engine]
             if rows:
                 starts = stats([r[0] for r in rows])

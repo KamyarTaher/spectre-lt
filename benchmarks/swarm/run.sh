@@ -113,11 +113,12 @@ setup() {
     exit 1
 }
 
-# verified and unverified are the two read modes of the checked out commit.
+# verified and unverified are the two read modes of the checked out commit. REFS="old:<commit>" adds
+# another one to the same run, as the engines old/verified and old/unverified.
 default="0.2.0 unverified sequential"
 [[ $profile != bytes ]] || default="0.2.0 0.1.0 sequential unverified"
 read -ra engines <<< "${ENGINES:-$default}"
-for version in 0.1.0:356d0c7 0.2.0:e96a016 head:HEAD; do
+for version in 0.1.0:356d0c7 0.2.0:e96a016 head:HEAD ${REFS:-}; do
     mkdir "$work/${version%:*}"
     git -C "$here/../.." archive "${version#*:}" spectre_lt | tar -x -C "$work/${version%:*}"
 done
