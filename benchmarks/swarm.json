@@ -1,0 +1,1809 @@
+{
+  "date": "2026-12-22",
+  "kernel": "7.0.0-48-generic",
+  "python": "3.14.4",
+  "libtorrent": "2.0.12.0",
+  "pieces": {
+    "1": [
+      {
+        "engine": "0.2.0",
+        "round": 1,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 0.916654,
+            "received_bytes": 7810833
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.875309,
+            "received_bytes": 24092999
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 0.784529,
+            "received_bytes": 38571010
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 1.003697,
+            "received_bytes": 54819423
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.556704,
+            "received_bytes": 73021720
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 1.114353,
+            "received_bytes": 87921508
+          }
+        ]
+      },
+      {
+        "engine": "TorrServer",
+        "round": 1,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.020658,
+            "received_bytes": 9246721
+          },
+          {
+            "offset": 807054944,
+            "seconds": 0.678495,
+            "received_bytes": 34489873
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 0.665959,
+            "received_bytes": 75101079
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 0.693339,
+            "received_bytes": 112711615
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 0.595242,
+            "received_bytes": 145635369
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 0.772465,
+            "received_bytes": 181074700
+          }
+        ]
+      },
+      {
+        "engine": "0.1.0",
+        "round": 1,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 3.015277,
+            "received_bytes": 8036499
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.471395,
+            "received_bytes": 22994343
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 1.808824,
+            "received_bytes": 37208931
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 2.218889,
+            "received_bytes": 52838390
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 2.706059,
+            "received_bytes": 68015008
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 1.885452,
+            "received_bytes": 82221148
+          }
+        ]
+      },
+      {
+        "engine": "sequential",
+        "round": 1,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 4.01189,
+            "received_bytes": 12431898
+          },
+          {
+            "offset": 807054944,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 246182259
+          },
+          {
+            "offset": 1214951008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 428266299
+          },
+          {
+            "offset": 1077587552,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 630464666
+          },
+          {
+            "offset": 1608167008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 830330000
+          },
+          {
+            "offset": 1469754976,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1066564625
+          }
+        ]
+      },
+      {
+        "engine": "TorrServer",
+        "round": 2,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 0.715334,
+            "received_bytes": 6931572
+          },
+          {
+            "offset": 807054944,
+            "seconds": 0.53375,
+            "received_bytes": 31088853
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 0.499659,
+            "received_bytes": 52051589
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 0.579933,
+            "received_bytes": 80001252
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 0.543253,
+            "received_bytes": 114331450
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 0.646249,
+            "received_bytes": 155990746
+          }
+        ]
+      },
+      {
+        "engine": "0.1.0",
+        "round": 2,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.54852,
+            "received_bytes": 7317127
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.079985,
+            "received_bytes": 18443900
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 1.29378,
+            "received_bytes": 31846621
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 1.765164,
+            "received_bytes": 45964286
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.707278,
+            "received_bytes": 61248277
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 2.202148,
+            "received_bytes": 78463476
+          }
+        ]
+      },
+      {
+        "engine": "sequential",
+        "round": 2,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 116114553
+          },
+          {
+            "offset": 807054944,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 361252970
+          },
+          {
+            "offset": 1214951008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 598637182
+          },
+          {
+            "offset": 1077587552,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 813411583
+          },
+          {
+            "offset": 1608167008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1035390009
+          },
+          {
+            "offset": 1469754976,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1247939400
+          }
+        ]
+      },
+      {
+        "engine": "0.2.0",
+        "round": 2,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 0.84523,
+            "received_bytes": 8143650
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.606092,
+            "received_bytes": 26512982
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 1.127975,
+            "received_bytes": 44176736
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 0.901739,
+            "received_bytes": 60400390
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.414349,
+            "received_bytes": 80284585
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 1.096297,
+            "received_bytes": 97826406
+          }
+        ]
+      },
+      {
+        "engine": "0.1.0",
+        "round": 3,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.602582,
+            "received_bytes": 6402958
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.463009,
+            "received_bytes": 22333622
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 2.111125,
+            "received_bytes": 37997186
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 1.366376,
+            "received_bytes": 49878918
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 2.377438,
+            "received_bytes": 65637371
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 1.765205,
+            "received_bytes": 80286917
+          }
+        ]
+      },
+      {
+        "engine": "sequential",
+        "round": 3,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 117696124
+          },
+          {
+            "offset": 807054944,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 345982378
+          },
+          {
+            "offset": 1214951008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 595605916
+          },
+          {
+            "offset": 1077587552,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 828821259
+          },
+          {
+            "offset": 1608167008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1000346694
+          },
+          {
+            "offset": 1469754976,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1176805349
+          }
+        ]
+      },
+      {
+        "engine": "0.2.0",
+        "round": 3,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 0.873482,
+            "received_bytes": 8812955
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.546095,
+            "received_bytes": 24450365
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 1.089862,
+            "received_bytes": 39271458
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 0.914438,
+            "received_bytes": 56075296
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.067255,
+            "received_bytes": 73097156
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 1.006356,
+            "received_bytes": 88721261
+          }
+        ]
+      },
+      {
+        "engine": "TorrServer",
+        "round": 3,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 0.854458,
+            "received_bytes": 8083110
+          },
+          {
+            "offset": 807054944,
+            "seconds": 0.512987,
+            "received_bytes": 35099132
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 0.598127,
+            "received_bytes": 67376888
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 0.447458,
+            "received_bytes": 86225025
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 0.654454,
+            "received_bytes": 114998749
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 0.603663,
+            "received_bytes": 149280464
+          }
+        ]
+      },
+      {
+        "engine": "sequential",
+        "round": 4,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 123160392
+          },
+          {
+            "offset": 807054944,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 375687892
+          },
+          {
+            "offset": 1214951008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 633793636
+          },
+          {
+            "offset": 1077587552,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 885726668
+          },
+          {
+            "offset": 1608167008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1133263640
+          },
+          {
+            "offset": 1469754976,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1385020150
+          }
+        ]
+      },
+      {
+        "engine": "0.2.0",
+        "round": 4,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 0.738778,
+            "received_bytes": 7416909
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.242024,
+            "received_bytes": 23003675
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 2.295069,
+            "received_bytes": 43627731
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 1.27314,
+            "received_bytes": 56155205
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.017812,
+            "received_bytes": 71732265
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 0.96769,
+            "received_bytes": 87938950
+          }
+        ]
+      },
+      {
+        "engine": "TorrServer",
+        "round": 4,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.104969,
+            "received_bytes": 11524796
+          },
+          {
+            "offset": 807054944,
+            "seconds": 0.639265,
+            "received_bytes": 33891774
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 0.599168,
+            "received_bytes": 59194080
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 0.732917,
+            "received_bytes": 87928367
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 0.558094,
+            "received_bytes": 113384152
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 0.673911,
+            "received_bytes": 144512238
+          }
+        ]
+      },
+      {
+        "engine": "0.1.0",
+        "round": 4,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.438467,
+            "received_bytes": 5918013
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.33622,
+            "received_bytes": 18740457
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 1.57834,
+            "received_bytes": 31301871
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 2.004706,
+            "received_bytes": 44859867
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.698153,
+            "received_bytes": 59410373
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 1.52951,
+            "received_bytes": 75182436
+          }
+        ]
+      }
+    ],
+    "4": [
+      {
+        "engine": "TorrServer",
+        "round": 1,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.10184,
+            "received_bytes": 9357278
+          },
+          {
+            "offset": 807054944,
+            "seconds": 0.581203,
+            "received_bytes": 30207705
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 0.6597,
+            "received_bytes": 55333337
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 0.7572,
+            "received_bytes": 78897123
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 0.879054,
+            "received_bytes": 111421958
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 0.736375,
+            "received_bytes": 142198725
+          }
+        ]
+      },
+      {
+        "engine": "0.1.0",
+        "round": 1,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.620924,
+            "received_bytes": 7080472
+          },
+          {
+            "offset": 807054944,
+            "seconds": 2.059167,
+            "received_bytes": 28552444
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 1.291916,
+            "received_bytes": 49178266
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 1.805838,
+            "received_bytes": 67478065
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.84073,
+            "received_bytes": 87422685
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 2.582185,
+            "received_bytes": 109119237
+          }
+        ]
+      },
+      {
+        "engine": "sequential",
+        "round": 1,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 3.308777,
+            "received_bytes": 11214969
+          },
+          {
+            "offset": 807054944,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 210226572
+          },
+          {
+            "offset": 1214951008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 418536660
+          },
+          {
+            "offset": 1077587552,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 609819073
+          },
+          {
+            "offset": 1608167008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 815509547
+          },
+          {
+            "offset": 1469754976,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1031041258
+          }
+        ]
+      },
+      {
+        "engine": "0.2.0",
+        "round": 1,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 0.998723,
+            "received_bytes": 9154141
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.586142,
+            "received_bytes": 24964369
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 1.570827,
+            "received_bytes": 47144651
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 1.37981,
+            "received_bytes": 65538415
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.083769,
+            "received_bytes": 77580341
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 1.130424,
+            "received_bytes": 96640165
+          }
+        ]
+      },
+      {
+        "engine": "0.1.0",
+        "round": 2,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.313105,
+            "received_bytes": 7689487
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.845266,
+            "received_bytes": 26878229
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 0.96708,
+            "received_bytes": 45842036
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 1.233731,
+            "received_bytes": 65375549
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 0.968449,
+            "received_bytes": 82312642
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 1.367041,
+            "received_bytes": 100625458
+          }
+        ]
+      },
+      {
+        "engine": "sequential",
+        "round": 2,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 2.539554,
+            "received_bytes": 11386750
+          },
+          {
+            "offset": 807054944,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 314549583
+          },
+          {
+            "offset": 1214951008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 557418816
+          },
+          {
+            "offset": 1077587552,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 803204680
+          },
+          {
+            "offset": 1608167008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1048434793
+          },
+          {
+            "offset": 1469754976,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1283089281
+          }
+        ]
+      },
+      {
+        "engine": "0.2.0",
+        "round": 2,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.37262,
+            "received_bytes": 10937110
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.123015,
+            "received_bytes": 24260041
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 0.860528,
+            "received_bytes": 43509765
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 0.811934,
+            "received_bytes": 60892251
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 0.884275,
+            "received_bytes": 73975410
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 1.618749,
+            "received_bytes": 103265542
+          }
+        ]
+      },
+      {
+        "engine": "TorrServer",
+        "round": 2,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.070969,
+            "received_bytes": 8613807
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.198624,
+            "received_bytes": 42469108
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 0.842856,
+            "received_bytes": 81039109
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 0.58522,
+            "received_bytes": 103979402
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 0.719944,
+            "received_bytes": 133913163
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 0.810832,
+            "received_bytes": 162010784
+          }
+        ]
+      },
+      {
+        "engine": "sequential",
+        "round": 3,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 3.187468,
+            "received_bytes": 16752792
+          },
+          {
+            "offset": 807054944,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 234688503
+          },
+          {
+            "offset": 1214951008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 458036476
+          },
+          {
+            "offset": 1077587552,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 677113065
+          },
+          {
+            "offset": 1608167008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 904637263
+          },
+          {
+            "offset": 1469754976,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1124765182
+          }
+        ]
+      },
+      {
+        "engine": "0.2.0",
+        "round": 3,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 0.761897,
+            "received_bytes": 8708133
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.294795,
+            "received_bytes": 26874513
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 0.994897,
+            "received_bytes": 49106378
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 1.004834,
+            "received_bytes": 64646656
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.052514,
+            "received_bytes": 79526604
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 1.2896,
+            "received_bytes": 99945937
+          }
+        ]
+      },
+      {
+        "engine": "TorrServer",
+        "round": 3,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.340554,
+            "received_bytes": 13471505
+          },
+          {
+            "offset": 807054944,
+            "seconds": 0.480615,
+            "received_bytes": 25210312
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 0.651265,
+            "received_bytes": 48297301
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 1.488764,
+            "received_bytes": 89520376
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 0.517082,
+            "received_bytes": 99480014
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 0.465041,
+            "received_bytes": 121172723
+          }
+        ]
+      },
+      {
+        "engine": "0.1.0",
+        "round": 3,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.699835,
+            "received_bytes": 9203232
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.614002,
+            "received_bytes": 25891184
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 1.017384,
+            "received_bytes": 46739800
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 1.025928,
+            "received_bytes": 66014577
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 0.968905,
+            "received_bytes": 83093589
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 0.94124,
+            "received_bytes": 101233937
+          }
+        ]
+      },
+      {
+        "engine": "0.2.0",
+        "round": 4,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 0.813559,
+            "received_bytes": 8935461
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.735307,
+            "received_bytes": 24693689
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 1.205333,
+            "received_bytes": 46906837
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 2.179469,
+            "received_bytes": 70097716
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.721783,
+            "received_bytes": 83776070
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 1.362371,
+            "received_bytes": 106535726
+          }
+        ]
+      },
+      {
+        "engine": "TorrServer",
+        "round": 4,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 0.766232,
+            "received_bytes": 7224332
+          },
+          {
+            "offset": 807054944,
+            "seconds": 0.493571,
+            "received_bytes": 19962529
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 0.791774,
+            "received_bytes": 39182905
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 0.946321,
+            "received_bytes": 58956156
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 0.689002,
+            "received_bytes": 74038786
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 0.768778,
+            "received_bytes": 91480002
+          }
+        ]
+      },
+      {
+        "engine": "0.1.0",
+        "round": 4,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.355584,
+            "received_bytes": 7382204
+          },
+          {
+            "offset": 807054944,
+            "seconds": 2.158771,
+            "received_bytes": 35611206
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 1.200978,
+            "received_bytes": 52007972
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 1.099969,
+            "received_bytes": 71749757
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.099994,
+            "received_bytes": 87698972
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 1.230284,
+            "received_bytes": 105616046
+          }
+        ]
+      },
+      {
+        "engine": "sequential",
+        "round": 4,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 2.036752,
+            "received_bytes": 10689290
+          },
+          {
+            "offset": 807054944,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 231257549
+          },
+          {
+            "offset": 1214951008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 487254808
+          },
+          {
+            "offset": 1077587552,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 748014546
+          },
+          {
+            "offset": 1608167008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 993456453
+          },
+          {
+            "offset": 1469754976,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1233871087
+          }
+        ]
+      }
+    ],
+    "16": [
+      {
+        "engine": "0.1.0",
+        "round": 1,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 4.608204,
+            "received_bytes": 36196025
+          },
+          {
+            "offset": 807054944,
+            "seconds": 3.379926,
+            "received_bytes": 64340301
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 2.768854,
+            "received_bytes": 106671388
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 2.632507,
+            "received_bytes": 139313455
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 2.348741,
+            "received_bytes": 179797621
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 1.427076,
+            "received_bytes": 211548738
+          }
+        ]
+      },
+      {
+        "engine": "sequential",
+        "round": 1,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 132228454
+          },
+          {
+            "offset": 807054944,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 272452570
+          },
+          {
+            "offset": 1214951008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 489059600
+          },
+          {
+            "offset": 1077587552,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 637543618
+          },
+          {
+            "offset": 1608167008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 837167715
+          },
+          {
+            "offset": 1469754976,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1039699417
+          }
+        ]
+      },
+      {
+        "engine": "0.2.0",
+        "round": 1,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.64937,
+            "received_bytes": 33790196
+          },
+          {
+            "offset": 807054944,
+            "seconds": 2.138679,
+            "received_bytes": 68090203
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 5.096502,
+            "received_bytes": 124602304
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 2.658738,
+            "received_bytes": 158394129
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 2.298758,
+            "received_bytes": 198857022
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 2.458325,
+            "received_bytes": 235113987
+          }
+        ]
+      },
+      {
+        "engine": "TorrServer",
+        "round": 1,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 0.654981,
+            "received_bytes": 6670981
+          },
+          {
+            "offset": 807054944,
+            "seconds": 0.683974,
+            "received_bytes": 23073003
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 1.096698,
+            "received_bytes": 46499898
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 0.858569,
+            "received_bytes": 63654848
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.390654,
+            "received_bytes": 90825657
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 1.325891,
+            "received_bytes": 117222677
+          }
+        ]
+      },
+      {
+        "engine": "sequential",
+        "round": 2,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 122237096
+          },
+          {
+            "offset": 807054944,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 366899004
+          },
+          {
+            "offset": 1214951008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 619407665
+          },
+          {
+            "offset": 1077587552,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 864023643
+          },
+          {
+            "offset": 1608167008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1106940933
+          },
+          {
+            "offset": 1469754976,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1309886769
+          }
+        ]
+      },
+      {
+        "engine": "0.2.0",
+        "round": 2,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.976844,
+            "received_bytes": 34154727
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.972934,
+            "received_bytes": 67555975
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 3.29567,
+            "received_bytes": 101712851
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 2.027644,
+            "received_bytes": 137641297
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 2.630932,
+            "received_bytes": 188716686
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 2.359403,
+            "received_bytes": 226233166
+          }
+        ]
+      },
+      {
+        "engine": "TorrServer",
+        "round": 2,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.117574,
+            "received_bytes": 14392292
+          },
+          {
+            "offset": 807054944,
+            "seconds": 0.55953,
+            "received_bytes": 33812673
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 0.759789,
+            "received_bytes": 62724088
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 0.676295,
+            "received_bytes": 96488821
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 0.819363,
+            "received_bytes": 130431321
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 0.870024,
+            "received_bytes": 164273000
+          }
+        ]
+      },
+      {
+        "engine": "0.1.0",
+        "round": 2,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 3.128418,
+            "received_bytes": 33433234
+          },
+          {
+            "offset": 807054944,
+            "seconds": 3.601125,
+            "received_bytes": 70929665
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 3.584633,
+            "received_bytes": 105745366
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 2.523397,
+            "received_bytes": 138839338
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 3.232831,
+            "received_bytes": 176567230
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 3.725191,
+            "received_bytes": 212841020
+          }
+        ]
+      },
+      {
+        "engine": "0.2.0",
+        "round": 3,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.720539,
+            "received_bytes": 34545803
+          },
+          {
+            "offset": 807054944,
+            "seconds": 2.408452,
+            "received_bytes": 72678906
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 1.516846,
+            "received_bytes": 98195033
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 1.927588,
+            "received_bytes": 138919578
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 2.368233,
+            "received_bytes": 182161253
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 3.871725,
+            "received_bytes": 235555155
+          }
+        ]
+      },
+      {
+        "engine": "TorrServer",
+        "round": 3,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 0.940376,
+            "received_bytes": 16049994
+          },
+          {
+            "offset": 807054944,
+            "seconds": 0.432893,
+            "received_bytes": 30686988
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 0.656959,
+            "received_bytes": 57375230
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 0.592524,
+            "received_bytes": 82785915
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.118486,
+            "received_bytes": 128334814
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 0.886519,
+            "received_bytes": 162115318
+          }
+        ]
+      },
+      {
+        "engine": "0.1.0",
+        "round": 3,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 37048141
+          },
+          {
+            "offset": 807054944,
+            "seconds": 7.410894,
+            "received_bytes": 74320112
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 3.280439,
+            "received_bytes": 106613171
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 2.33596,
+            "received_bytes": 146357548
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 2.95857,
+            "received_bytes": 186998734
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 2.776818,
+            "received_bytes": 228309436
+          }
+        ]
+      },
+      {
+        "engine": "sequential",
+        "round": 3,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 6.166976,
+            "received_bytes": 74971074
+          },
+          {
+            "offset": 807054944,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 339593438
+          },
+          {
+            "offset": 1214951008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 601057138
+          },
+          {
+            "offset": 1077587552,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 859629300
+          },
+          {
+            "offset": 1608167008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1115432168
+          },
+          {
+            "offset": 1469754976,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1372559433
+          }
+        ]
+      },
+      {
+        "engine": "TorrServer",
+        "round": 4,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 0.92343,
+            "received_bytes": 14420962
+          },
+          {
+            "offset": 807054944,
+            "seconds": 0.535268,
+            "received_bytes": 33515354
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 0.603491,
+            "received_bytes": 58042302
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 0.645382,
+            "received_bytes": 87145483
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.096921,
+            "received_bytes": 132777432
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 0.849678,
+            "received_bytes": 163372854
+          }
+        ]
+      },
+      {
+        "engine": "0.1.0",
+        "round": 4,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 2.96861,
+            "received_bytes": 33774647
+          },
+          {
+            "offset": 807054944,
+            "seconds": 2.75719,
+            "received_bytes": 69406054
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 1.840776,
+            "received_bytes": 95127307
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 1.471094,
+            "received_bytes": 130070880
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.810086,
+            "received_bytes": 174474210
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 3.359719,
+            "received_bytes": 218126247
+          }
+        ]
+      },
+      {
+        "engine": "sequential",
+        "round": 4,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 3.754845,
+            "received_bytes": 22367247
+          },
+          {
+            "offset": 807054944,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 251782964
+          },
+          {
+            "offset": 1214951008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 508223712
+          },
+          {
+            "offset": 1077587552,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 769607057
+          },
+          {
+            "offset": 1608167008,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1034403698
+          },
+          {
+            "offset": 1469754976,
+            "seconds": null,
+            "error": "TimeoutError: deadline",
+            "received_bytes": 1303009670
+          }
+        ]
+      },
+      {
+        "engine": "0.2.0",
+        "round": 4,
+        "samples": [
+          {
+            "offset": 0,
+            "seconds": 1.343823,
+            "received_bytes": 32953652
+          },
+          {
+            "offset": 807054944,
+            "seconds": 1.166982,
+            "received_bytes": 65419788
+          },
+          {
+            "offset": 1214951008,
+            "seconds": 3.483646,
+            "received_bytes": 103509795
+          },
+          {
+            "offset": 1077587552,
+            "seconds": 1.555155,
+            "received_bytes": 140216520
+          },
+          {
+            "offset": 1608167008,
+            "seconds": 1.7278,
+            "received_bytes": 187691719
+          },
+          {
+            "offset": 1469754976,
+            "seconds": 1.261317,
+            "received_bytes": 223915233
+          }
+        ]
+      }
+    ]
+  },
+  "torrserver": "TorrServer MatriX.152"
+}

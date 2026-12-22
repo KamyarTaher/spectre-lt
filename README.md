@@ -211,6 +211,21 @@ Every request and response is a single newline-delimited JSON object over `AF_UN
 
 ## Reproducible P2P random-seek benchmark
 
+### HTTP ranges on a simulated network
+
+We read 4 MiB over HTTP on a simulated network of 14 seeds with 14 to 90 ms nominal RTT and 1 to 100 Mbit/s upload links. Each cell shows **median start / median far seek** in seconds from four starts and 20 seeks. The client checked each completed range byte for byte. `timeout` means an eight-second timeout affected the median.
+
+| Engine | 1 MiB pieces | 4 MiB pieces | 16 MiB pieces |
+| --- | ---: | ---: | ---: |
+| spectre-lt 0.2.0 | 0.859 / 1.105 | 0.906 / 1.247 | 1.685 / 2.329 |
+| spectre-lt 0.1.0 | 1.576 / 1.736 | 1.488 / 1.232 | 3.868 / 2.773 |
+| Sequential | timeout / timeout | 2.864 / timeout | timeout / timeout |
+| TorrServer | 0.938 / 0.601 | 1.086 / 0.728 | 0.932 / 0.790 |
+
+TorrServer MatriX.152 had the lowest median seek times. Its default responsive reader can return bytes before a full piece is verified. See the [p90s, failure counts, raw data and reproduction steps](benchmarks/RESULTS.md).
+
+### Loopback benchmark
+
 `benchmarks/bench_seek.py` benchmarks `spectre-lt` against a baseline `Sequential download` engine (and optionally a local TorrServer binary via `--torrserver-bin`) on an isolated `127.0.0.1` loopback swarm. For FFmpeg frame-decode mode (default), install FFmpeg first (e.g. `sudo apt-get install -y ffmpeg` on Ubuntu/Debian). Note that each engine begins fetching as soon as claimed/added, and the baseline sequential HTTP bridge polls `have_piece()` every 20 ms:
 
 ```bash
