@@ -57,7 +57,7 @@ jobs:
         env:
           SIZES: ${{ matrix.pieces }}
           ENGINES: 0.2.0 verified unverified
-          ROUNDS: 5  # as many as there are targets, so that each comes first once
+          ROUNDS: 10  # each of the five targets comes first twice
         run: |
           mkdir "$RUNNER_TEMP/work"
           for _ in $(seq 60); do
@@ -102,7 +102,7 @@ jobs:
 
       - name: Measure
         run: |
-          python3 benchmarks/bench_seek.py --runs 3 --fast-mibps 8 --slow-kibps 150 \
+          python3 benchmarks/bench_seek.py --runs 6 --fast-mibps 8 --slow-kibps 150 \
             --slow-ip ${{ matrix.slow_ip }} --torrserver-bin "$RUNNER_TEMP/TorrServer" \
             --engines 'spectre-lt,spectre-lt (unverified),TorrServer (Responsive),TorrServer (SHA-1 verified)' \
             --out-json loopback.json | tee run.log
