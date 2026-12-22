@@ -135,7 +135,7 @@ read -ra sizes <<< "${SIZES:-1 4 16}"
 # Keep only one swarm and one download directory resident at a time.
 for index in "${!sizes[@]}"; do
     size=${sizes[index]}
-    python3 -B "$here/preflight.py"
+    python3 -B "$here/preflight.py" 180
     setup "$size"
     inside "${work##*/}-$size-client" "$here/run.py" "$work" "$size" "$index" "${ROUNDS:-4}" "$binary" "${engines[@]}" &
     wait "$!"
