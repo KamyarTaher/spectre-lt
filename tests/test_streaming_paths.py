@@ -143,7 +143,7 @@ class StreamingPaths(unittest.TestCase):
             with self.subTest(speed=speed):
                 self.mt.line_rate = speed
                 prios, deadlines = self.window()
-                self.assertEqual([i for i, p in enumerate(prios) if p], list(range(10, 10 + count)))
+                self.assertEqual([i for i, p in enumerate(prios) if p], [0] + list(range(10, 10 + count)))
                 self.assertEqual(deadlines, {10: 0, 11: NEXT})
                 self.assertEqual(self.t.landing_windows['r'], tuple(range(10, 34)))
 
@@ -167,9 +167,9 @@ class StreamingPaths(unittest.TestCase):
             self.assertFalse(self.t.verified)
             clock.return_value = 11.0
             self.eng.seek_hint(HASH, 'r', 10 * MIB)
-            self.assertEqual(sum(map(bool, self.window()[0])), 6)
+            self.assertEqual(sum(map(bool, self.window()[0][1:])), 6)
             clock.return_value = 20
-            self.assertEqual(sum(map(bool, self.window()[0])), 6)
+            self.assertEqual(sum(map(bool, self.window()[0][1:])), 6)
 
     def test_small_piece_landing_promotion_and_unselected_pack(self):
         w = MIB // 2
@@ -182,7 +182,7 @@ class StreamingPaths(unittest.TestCase):
             prios, deadlines = self.window()
             self.assertEqual(prios[p:p + 14], expected + [0])
             self.assertEqual(prios[:8] + prios[-8:], [0] * 16)
-            self.assertEqual(prios[8:p], [0] * (p - 8))
+            self.assertEqual(prios[8:p], [2] + [0] * (p - 9))
             urgent = [p + i for i, v in enumerate(expected) if v == 7]
             self.assertEqual(deadlines, {**dict.fromkeys(urgent, 0), urgent[-1] + 1: NEXT})
         with self.mt.cond:
@@ -398,6 +398,81 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual(self.window()[1][15], 0)
         self.assertEqual(self.window()[1][38], 0)
         self.assertNotIn(39, self.window()[1])
+
+    def test_guard_ignores_header_restores_and_old_timer_cannot_clear_a_new_one(self):
+        self.t.verified.add(0)
+        self.t.expand_after = time.monotonic() + 60
+        with patch.object(engine.threading, 'Timer') as timer:
+            self.eng._schedule_expansion_locked(self.mt, 1)
+            old = timer.call_args.args[1]
+            self.eng.seek_hint(HASH, 'r', 0)
+            self.eng.need_tail(HASH, 'r', urgent=False)
+            self.eng.wait_piece(HASH, 'r', 0, timeout=0)
+            self.assertTrue(self.t.expand_after)
+            self.eng.seek_hint(HASH, 'r', 10 * MIB)
+            timer.return_value.cancel.assert_called_once()
+            self.assertIsNone(self.mt.guard_timer)
+            self.mt.guard_timer = later = Mock()
+            old()
+            self.assertIs(self.mt.guard_timer, later)
+
+    def test_tail_request_without_cursor_option_does_not_move_the_picture(self):
+        self.eng.seek_hint(HASH, 'r', 10 * MIB)
+        self.eng.need_tail(HASH, 'r')
+        self.eng.wait_piece(HASH, 'r', self.t.last_piece, timeout=0)
+        self.assertEqual(self.t.reader_cursors, {'r': 10})
+        self.assertEqual(self.t.tail_wait_pieces, {('r', None): {self.t.last_piece}})
+
+    def test_a_background_read_gets_its_block_without_triggering_peer_retries(self):
+        self.eng.seek_hint(HASH, 'r', 25 * MIB)  # Outside the 16 MiB window for partly read pieces.
+        self.write_blocks(4, [0])
+        def arrives(_seconds):
+            self.assertFalse(self.mt.waits)
+            self.assertEqual(self.window()[0][4], 2)
+            self.assertEqual(self.window()[1], {25: 0, 26: NEXT})
+            with patch.object(self.mt.cond, 'notify_all') as wake:
+                self.write_blocks(4, [2])
+                wake.assert_not_called()
+                self.write_blocks(4, [1])
+                wake.assert_called_once()
+        with patch.object(self.mt.cond, 'wait', side_effect=arrives):
+            reply = self.eng.wait_piece(HASH, 'r', 4, 1, read_offset=4 * MIB + 16384, read_size=9,
+                                        raw_ram=True, track_cursor=False, verified=False)
+        self.assertEqual(reply['ram_bytes'], b'b' * 9)
+        self.assertFalse(self.mt.quiet_waits or self.t.secondary_waits)
+        self.assertEqual(self.mt.last_prios[4], 0)
+
+    def test_first_piece_remains_wanted_after_a_jump_until_verified(self):
+        self.t.reader_cursors['r'] = 30
+        self.assertEqual(self.window()[0][:3], [2, 0, 0])
+        self.assertEqual(self.window()[1][30], 0)
+        self.t.record_verified_locked(0, time.monotonic())
+        self.assertEqual(self.window()[0][0], 0)
+
+    def test_early_landing_is_reported_once_before_the_hash(self):
+        self.handle.status = lambda *a: SimpleNamespace(total_payload_download=0)
+        self.eng.seek_hint(HASH, 'r', 12 * MIB)
+        self.eng._join_bg_threads()
+        self.write_blocks(12, [0])
+        with self.assertLogs('spectre_lt.engine', 'INFO') as logs:
+            for offset in (5, 9):
+                reply = self.eng.wait_piece(HASH, 'r', 12, 0, read_offset=12 * MIB + offset,
+                                            read_size=9, verified=False)
+                self.assertTrue(reply['ready'])
+            self.eng._join_bg_threads()
+        self.assertEqual(sum('LT landed' in line and 'early=1' in line for line in logs.output), 1)
+        self.assertFalse(self.t.landings)
+
+    def test_cold_pack_opening_precedes_background_and_prefetch_then_restores_cache(self):
+        self.install(MIB, [('one.mkv', 20 * MIB), ('two.mkv', 20 * MIB), ('three.mkv', MIB)])
+        self.t.readers.clear()
+        with self.mt.cond:
+            sibling, _ = self.mt.ensure_target_locked(1, intent='prefetch')
+            self.assertFalse(any(compute_window_locked(self.mt, [1, 1, 1])[0][20:]))
+            self.mt.record_verified_locked(0, time.monotonic())
+            self.assertTrue(all(compute_window_locked(self.mt, [1, 1, 1])[0][20:]))
+            self.mt.ensure_target_locked(1, intent='play')
+        self.assertTrue(sibling.cache_enabled)
 
     def test_not_track_cursor_inside_two_mib_tail_never_gentle(self):
         self.install(64 * 1024, [('file.mkv', 8 * MIB)])
@@ -1008,6 +1083,10 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual(self.eng.verify_q.qsize(), 1)
         self.t.readers.clear()
         self.handle.get_file_priorities = Mock(side_effect=lambda: outside([1, 1]))
+        self.eng._apply_window(self.mt)
+        self.assertEqual(self.mt.last_prios[-1], 0)
+        with self.mt.cond:
+            self.mt.record_verified_locked(0, time.monotonic())
         self.eng._apply_window(self.mt)
         self.assertEqual(self.mt.last_prios[-1], 1)
 

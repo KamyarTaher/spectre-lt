@@ -383,6 +383,7 @@ class FileTarget:
         self.reader_cursors = {}
         self.reader_offsets = {}
         self.reader_epochs = {}
+        self.secondary_waits = {}  # Background reads want a piece without moving the playback cursor.
         self.tail_wait_pieces = {}  # (reader, request) -> exact blocked piece(s)
         self.tail_requests = {}  # (reader, request) -> (urgent, explicit pieces)
         self.landing_windows = {}  # reader -> tuple of pieces needed for first cuts after a seek
@@ -714,6 +715,7 @@ class ManagedTorrent:
         self.disk_failed = set()
         self.blocks = None  # piece -> indices of its written blocks, None while nobody follows them
         self.waits = {}  # waiter -> (piece, block) a reader is stopped at, block None when it needs them all
+        self.quiet_waits = {}  # Wake these readers too, but never cancel peer requests on their behalf.
         self.proof_only = set()  # failed a hash or left half done by an earlier run: never served unverified
         self.guard_timer = None
         self.last_prios = None
@@ -831,6 +833,7 @@ class ManagedTorrent:
                 t.intent = 'play'
                 t.cap_bytes = 0
                 t.capped = False
+                t.cache_enabled = True
                 t.reset_rate_locked(now)
             elif intent == 'prebuffer' and t.intent == 'prefetch':
                 t.intent = 'prebuffer'
@@ -930,7 +933,8 @@ def compute_window_locked(mt, file_prios=()):
     play = [t for t in mt.targets.values() if t.intent in ('play', 'manual') and not t.complete]
     active = [t for t in play if t.readers]
     active_end = max((t.last_piece for t in active), default=-1)
-    if mt.is_pack and not active:
+    cold = [t for t in play if t.intent == 'play' and not t.available(t.first_piece)]
+    if mt.is_pack and not active and not cold:
         fs = mt.ti.files()
         for i, fp in enumerate(file_prios):
             if fp > 0 and i not in mt.targets and fs.file_size(i) > 0:
@@ -990,13 +994,13 @@ def compute_window_locked(mt, file_prios=()):
     # prio=1 so they finish to 100% seeding.
     if not active:
         for t in play:
-            if t.intent == 'play' and not t.available(t.first_piece):
+            if t in cold:
                 focus(t, t.first_piece, 0, blocked=True)
-            else:
+            elif not cold:
                 prios[t.first_piece:t.last_piece + 1] = [1] * (t.last_piece - t.first_piece + 1)
 
     for t in active or play:
-        if not active and t.intent == 'play' and not t.available(t.first_piece):
+        if not active and t in cold:
             continue
         urgent = set()
         warming = set()
@@ -1034,6 +1038,8 @@ def compute_window_locked(mt, file_prios=()):
             for q in t.early_pieces:
                 if 0 < (cursor - q) * t.piece_length <= max(16 * 1024**2, t.piece_length) and not t.available(q):
                     offer(q, 2)
+            if cursor > t.first_piece and not t.available(t.first_piece):
+                offer(t.first_piece, 2)  # A jump can still need the header before its hash arrives.
             aim = t.aim_locked(rid, now)
             if aim is not None and (cursor > t.last_piece or t.available(cursor)):
                 # The reader is safe for now, the position it aims at is not.
@@ -1051,10 +1057,14 @@ def compute_window_locked(mt, file_prios=()):
             else:
                 p = max(cursor, frontier)
             if p > t.last_piece:
+                ensure_keepalive(t, frontier)
                 continue
             blocked = not t.available(cursor) if cursor <= t.last_piece else False
             offset = t.reader_offsets.get(rid, t.span(p)[0]) if cursor == p else None
             focus(t, p, offset, blocked=blocked)
+        for p in t.secondary_waits.values():
+            if not t.available(p):
+                offer(p, 2)
         # Warm exact Cues piece immediately once piece 0 is verified (and not remote-seeking)
         # so the very first timeline seek finds Cues hot in RAM or disk without stealing
         # priority-7/deadline-0 focus from the immediate playback frontier.
@@ -1066,6 +1076,8 @@ def compute_window_locked(mt, file_prios=()):
                     offer(p, 6, TAIL_WARM_DEADLINE_MS)
                     break
 
+    if cold and not active:
+        return prios, deadlines
     for t in mt.targets.values():
         if t.complete or t.intent not in ('prebuffer', 'prefetch'):
             continue
@@ -1571,24 +1583,26 @@ class LtEngine:
         """One line per wait: how long it took, how much came in meanwhile and from how many peers."""
         now = time.monotonic()
         with mt.cond:
-            done = [(t, rid, *wait) for t in mt.targets.values() for rid, wait in t.landings.items() if t.available(wait[0])]
+            done = [(t, rid, *wait, wait[0] in t.early_pieces)
+                    for t in mt.targets.values() for rid, wait in t.landings.items()
+                    if t.available(wait[0]) or wait[0] in t.early_pieces]
             for t, rid, *_ in done:
                 del t.landings[rid]
             handle = mt.handle
-        for t, _, piece, began, before in done:
+        for t, _, piece, began, before, early in done:
             self._spawn_bg(self._log_landing, mt.hash, handle, t.file_index, piece, now - began, before,
-                           mt.piece_length, name='lt-landed')
+                           mt.piece_length, early, name='lt-landed')
 
-    def _log_landing(self, h, handle, file_index, piece, wait, before, width):
+    def _log_landing(self, h, handle, file_index, piece, wait, before, width, early=False):
         got = max(0, self._payload(handle) - before) / 1024**2
         try:
             peers = handle.get_peer_info()
         except RuntimeError:
             return  # Removed meanwhile.
-        log.info('LT landed %s f=%d p=%d wait=%.2fs got=%.1fMiB for=%.1fMiB peers=%d utp=%d sending=%d',
+        log.info('LT landed %s f=%d p=%d wait=%.2fs got=%.1fMiB for=%.1fMiB peers=%d utp=%d sending=%d early=%d',
                  h[:8], file_index, piece, wait, got, width / 1024**2, len(peers),
                  sum(1 for q in peers if int(q.flags) & UTP_SOCKET),
-                 sum(1 for q in peers if q.payload_down_speed > 64 * 1024))
+                 sum(1 for q in peers if q.payload_down_speed > 64 * 1024), early)
 
     def _apply_window_serialized(self, mt, force=False, full=False):
         """force empties the deadline list first, full only sends every priority again."""
@@ -1824,7 +1838,8 @@ class LtEngine:
                 mt.seeding = True
                 mt.seed_shrink_at = time.monotonic() + 60.0
                 for t in mt.targets.values():
-                    t.clear_cache()
+                    if not t.readers:
+                        t.clear_cache()
         self._reconcile_download_limits()
         if newly_complete:
             self._check_completion_announce(mt, handle)
@@ -2263,7 +2278,7 @@ class LtEngine:
             if mt.blocks is None:
                 return
             mt.blocks.setdefault(idx, set()).add(block)
-            if (idx, block) in mt.waits.values():
+            if (idx, block) in mt.waits.values() or (idx, block) in mt.quiet_waits.values():
                 mt.cond.notify_all()
 
     def _on_hash_failed(self, alert):
@@ -2307,6 +2322,9 @@ class LtEngine:
             if idx in mt.proof_only:
                 return None
             target.early_pieces.add(idx)
+            landed = bool(target.landings)
+        if landed:
+            self._report_landings(mt)
         return data
 
     def _on_piece_finished(self, alert):
@@ -2451,9 +2469,18 @@ class LtEngine:
         if mt.guard_timer is None:
             self._schedule_expansion_locked(mt, TAIL_GUARD_SECONDS)
 
+    @staticmethod
+    def _cancel_expansion_locked(mt, target):
+        target.expand_after = 0.0
+        if mt.guard_timer and not any(t.expand_after for t in mt.targets.values()):
+            mt.guard_timer.cancel()
+            mt.guard_timer = None
+
     def _schedule_expansion_locked(self, mt, delay):
         def expand():
             with mt.cond:
+                if mt.guard_timer is not timer:
+                    return
                 mt.guard_timer = None
                 if mt.stopping or mt.removed or self.shutdown_ev.is_set():
                     return
@@ -2470,9 +2497,9 @@ class LtEngine:
                     self._schedule_expansion_locked(mt, min(pending))
             self._apply_window(mt)
 
-        mt.guard_timer = threading.Timer(delay, expand)
-        mt.guard_timer.daemon = True
-        mt.guard_timer.start()
+        timer = mt.guard_timer = threading.Timer(delay, expand)
+        timer.daemon = True
+        timer.start()
 
     def _on_tracker_reply(self, alert):
         mt = self._find_by_alert(alert)
@@ -2712,6 +2739,7 @@ class LtEngine:
             mt.handle = None
             if mt.guard_timer:
                 mt.guard_timer.cancel()
+                mt.guard_timer = None
             for target in mt.targets.values():
                 target.clear_cache()
             mt.cond.notify_all()
@@ -3423,7 +3451,7 @@ class LtEngine:
                 t.aims.pop(rid, None)
                 t.landings.pop(rid, None)
                 t.drop_tail(rid, all_requests=True)
-                t.expand_after = 0.0
+                self._cancel_expansion_locked(mt, t)
                 if not t.readers:
                     t.cache_enabled = False
                     t.clear_cache()
@@ -3490,7 +3518,8 @@ class LtEngine:
             target.aims.pop(rid, None)
             target.landings.pop(rid, None)
             missing = not target.available(p)
-            target.expand_after = 0.0
+            if missing:
+                self._cancel_expansion_locked(mt, target)
             target.drop_tail(rid, all_requests=True)
             frontier = target.frontier_piece
             target.landing_windows.pop(rid, None)
@@ -3546,7 +3575,8 @@ class LtEngine:
             extras = {int(p) for p in extra_pieces or () if target.first_piece <= int(p) <= target.last_piece}
             token = str(request_id) if request_id is not None else None
             target.tail_requests[rid, token] = (urgent, extras)
-            target.expand_after = 0.0
+            if urgent:
+                self._cancel_expansion_locked(mt, target)
         self._apply_window(mt)
         return {'ok': True}
 
@@ -3608,9 +3638,12 @@ class LtEngine:
                 or b > tail_start(target.file_size, target.piece_length)
                 or idx in target.tail_pieces(include_waits=False)
             )
-            reapply = bool(target.expand_after and not probe and missing)
+            reapply = bool(target.expand_after and not probe and missing and not target.available(idx))
             if reapply:
-                target.expand_after = 0.0
+                self._cancel_expansion_locked(mt, target)
+            if track_cursor and key in target.tail_requests and idx in target.tail_pieces(include_waits=False):
+                track_cursor = False  # Older callers omit track_cursor on explicit index reads.
+                is_tail = not probe
             if track_cursor:
                 reapply |= target.reader_cursors.get(rid) != idx
                 target.reader_cursors[rid] = idx
@@ -3628,6 +3661,10 @@ class LtEngine:
                 # on demand without delaying a verified response or busy-looping.
                 self._queue_disk_locked(mt, target, idx, blocking=True)
             waiter = object()
+            secondary = not track_cursor and not is_tail and not probe and missing and not target.available(idx)
+            if secondary:
+                target.secondary_waits[waiter] = idx
+                reapply = True
             slot = WaitingSlice(buf, pinned=buf is not None)
             if missing and (shared or accept_ram):
                 target.wait_buffers.setdefault(idx, {})[waiter] = slot
@@ -3654,7 +3691,8 @@ class LtEngine:
             with mt.cond:
                 if missing and not probe:
                     block = (pos - idx * mt.piece_length + target.file_offset) // min(BLOCK, mt.piece_length)
-                    mt.waits[waiter] = idx, block if early and idx not in mt.proof_only else None
+                    waits = mt.quiet_waits if secondary else mt.waits
+                    waits[waiter] = idx, block if early and idx not in mt.proof_only else None
                 while True:
                     if target.stale_reader(rid, cursor_epoch) or (
                         is_tail and missing and key not in target.tail_wait_pieces
@@ -3708,12 +3746,17 @@ class LtEngine:
                 if slot.pinned:
                     target.ram_verified.release(idx)
                 mt.waits.pop(waiter, None)
+                if secondary:
+                    mt.quiet_waits.pop(waiter, None)
+                    target.secondary_waits.pop(waiter, None)
                 slots = target.wait_buffers.get(idx)
                 if slots is not None:
                     slots.pop(waiter, None)
                     if not slots:
                         del target.wait_buffers[idx]
                 mt.active_waiters -= 1
+            if secondary:
+                self._apply_window(mt)
 
     def status(self, infohash, *, lead_from_byte=None, file_index=None, compact=False):
         h = (infohash or '').lower()
@@ -4455,6 +4498,7 @@ class LtEngine:
             with mt.cond:
                 if mt.guard_timer:
                     mt.guard_timer.cancel()
+                    mt.guard_timer = None
                 for target in mt.targets.values():
                     target.clear_cache()
         while True:
