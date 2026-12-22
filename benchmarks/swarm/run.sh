@@ -67,7 +67,10 @@ new_ns() {
 inside() {
     local ns=$1
     shift
-    sudo -n ip netns exec "$ns" setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+    # ip netns exec mounts a new /sys, without the cgroup files the pressure records come from.
+    # shellcheck disable=SC2016
+    sudo -n ip netns exec "$ns" sh -c 'mount -t cgroup2 none /sys/fs/cgroup && exec "$@"' sh \
+        setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
         env HOME="$work" TMPDIR="$work" SWARM_SLICE="$SWARM_SLICE" STREAM_ONLY="$STREAM_ONLY" \
         ionice -c 2 -n 7 python3 -B "$@"
 }

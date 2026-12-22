@@ -17,6 +17,10 @@ env:
   TORRSERVER_URL: https://github.com/YouROK/TorrServer/releases/download/MatriX.152/TorrServer-linux-amd64
   TORRSERVER_SHA256: 0bb8209079ce8a4babe0ff07f3b92cea01bfe93c8741ecdc1b62d6e250e457bb
 
+defaults:
+  run:
+    shell: bash  # with pipefail, so that tee does not hide a failure
+
 jobs:
   first-frame:
     name: First frame (${{ matrix.profile }}, ${{ matrix.pieces }} MiB pieces)
