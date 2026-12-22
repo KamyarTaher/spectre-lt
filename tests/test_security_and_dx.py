@@ -871,6 +871,16 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(err, '')
 
+        with patch.object(bench_seek.subprocess, 'run', return_value=good_proc):
+            references = bench_seek.reference_frames('ffmpeg', 'local.mkv', [1.5])
+            for seek in (None, 1.5):
+                _, ok, _ = bench_seek.ffmpeg_decode_frame('ffmpeg', 'http://127.0.0.1/x', seek, references=references)
+                self.assertTrue(ok)
+            references['1.500'] = 'incorrect'
+            _, ok, err = bench_seek.ffmpeg_decode_frame('ffmpeg', 'http://127.0.0.1/x', 1.5, references=references)
+            self.assertFalse(ok)
+            self.assertIn('wrong decoded frame', err)
+
         # Continuous decode exiting 0 with only 0.25s decoded (expected 10s) must fail closed.
         short_proc = SimpleNamespace(returncode=0, stdout='frame=6\nout_time_us=250000\nprogress=end\n', stderr='')
         with patch.object(bench_seek.subprocess, 'run', return_value=short_proc):

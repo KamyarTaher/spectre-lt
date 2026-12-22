@@ -1,6 +1,7 @@
 """One new client, one add, one start and five far seeks."""
 import base64
 from contextlib import ExitStack
+from functools import partial
 from http.client import HTTPException
 import json
 import logging
@@ -228,7 +229,9 @@ if __name__ == '__main__':
 
             targets = json.loads((root / f'order-{size}.json').read_text())
             counter = Path('/sys/class/net/v0/statistics/rx_bytes')
-            samples = frames.measure(add, targets[int(first):], ffmpeg_decode_frame, counter)
+            hashes = json.loads((root / 'frames.json').read_text())['reference_thumbnails']
+            decode = partial(ffmpeg_decode_frame, references=hashes)
+            samples = frames.measure(add, targets[int(first):], decode, counter)
         else:
             with (root / 'sample.mkv').open('rb') as src:
                 samples = measure(add, src)

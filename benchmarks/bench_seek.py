@@ -13,6 +13,7 @@ Matroska-framed synthetic blob with valid EBML SeekHead -> Cues (--no-ffmpeg).
 """
 import argparse
 import base64
+from functools import partial
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -417,6 +418,9 @@ def ffmpeg_decode_frame(
     url: str,
     seek_s: float | None = None,
     timeout_s: float = 45.0,
+    *,
+    references=None,
+    capture=None,
 ) -> tuple[float, bool, str]:
     """Measure exact wall-clock seconds to decode 1 real video frame from HTTP Range URL.
 
@@ -426,8 +430,9 @@ def ffmpeg_decode_frame(
     cmd = [ffmpeg_bin, '-hide_banner', '-loglevel', 'error', '-nostdin']
     if seek_s is not None:
         cmd += ['-ss', f'{seek_s:.3f}']
+    if capture is None:
+        cmd += ['-reconnect', '1', '-reconnect_streamed', '1']
     cmd += [
-        '-reconnect', '1', '-reconnect_streamed', '1',
         '-i', url,
         '-map', '0:v:0', '-frames:v', '1',
         '-vf', 'scale=16:16,format=gray',
@@ -440,11 +445,27 @@ def ffmpeg_decode_frame(
         if proc.returncode != 0:
             err = proc.stderr.decode('utf-8', 'replace').strip()[:200]
             return dt, False, err or f'exit={proc.returncode}'
-        if len(proc.stdout) < 256:
+        if len(proc.stdout) != 256:
             return dt, False, f'no_decoded_frame(bytes={len(proc.stdout)})'
+        key = 'start' if seek_s is None else f'{seek_s:.3f}'
+        digest = hashlib.sha256(proc.stdout).hexdigest()
+        if capture is not None:
+            capture[key] = digest
+        if references is not None and references.get(key) != digest:
+            return dt, False, f'wrong decoded frame at {key}'
         return dt, True, ''
     except subprocess.TimeoutExpired:
         return timeout_s, False, f'timeout>{timeout_s}s'
+
+
+def reference_frames(ffmpeg_bin, path, targets):
+    """Collect reference thumbnails once, before any engine or playback timer starts."""
+    hashes = {}
+    for seconds in [None, *targets]:
+        _, ok, err = ffmpeg_decode_frame(ffmpeg_bin, str(path), seconds, capture=hashes)
+        if not ok:
+            raise RuntimeError(f'Cannot decode reference frame at {seconds}: {err}')
+    return hashes
 
 
 def _parse_ffmpeg_progress(text: str) -> tuple[int, float]:
@@ -510,6 +531,7 @@ def _measure_url(
     use_ffmpeg: bool,
     ffmpeg_bin: str | None,
     src_path: Path,
+    ffmpeg_decode_frame,
     file_size: int,
     seek_targets_s: list[float],
     timeout_s: float,
@@ -956,6 +978,7 @@ def main(argv=None):
         piece_size = args.piece_kib * 1024
         seek_targets_s = [round(duration_s * 0.50, 3), round(duration_s * 0.75, 3)] if duration_s > 0 else []
 
+        hashes = reference_frames(ffmpeg_bin, media_path, seek_targets_s) if use_ffmpeg else None
         bind_ip = '127.0.0.1'
         tracker = LocalTracker(bind_ip, [])
         tracker.start()
@@ -988,6 +1011,7 @@ def main(argv=None):
             measure_kwargs = {
                 'use_ffmpeg': use_ffmpeg,
                 'ffmpeg_bin': ffmpeg_bin,
+                'ffmpeg_decode_frame': partial(ffmpeg_decode_frame, references=hashes),
                 'src_path': media_path,
                 'file_size': file_size,
                 'seek_targets_s': seek_targets_s,
@@ -1091,6 +1115,7 @@ def main(argv=None):
                     'size_mib': round(file_size / 1024**2, 2),
                     'duration_s': round(float(duration_s), 3),
                     'encoder': encoder,
+                    'reference_thumbnails': hashes,
                     'piece_kib': args.piece_kib,
                     'infohash': infohash,
                 },

@@ -39,7 +39,12 @@ def probe(path):
         'packet=pts_time,pos,flags:format=duration,size,bit_rate', '-of', 'json', path,
     ]))
     version = subprocess.check_output(['ffmpeg', '-version'], text=True).splitlines()[0]
-    return dict(ffmpeg=version, media=data['format'], deadline_s=DEADLINE, targets=targets(data['packets']))
+    from bench_seek import reference_frames
+
+    keys = targets(data['packets'])
+    hashes = reference_frames('ffmpeg', path, [t['seek_s'] for t in keys])
+    return dict(ffmpeg=version, media=data['format'], deadline_s=DEADLINE, targets=keys,
+                reference_thumbnails=hashes)
 
 
 def measure(add, targets, decode, counter):
