@@ -856,6 +856,11 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument('--piece-kib', type=int, default=2048, help='BitTorrent piece length in KiB (default: 2048)')
     ap.add_argument('--fast-mibps', type=float, default=8.0, help='Fast loopback seeder upload cap in MiB/s (default: 8.0)')
     ap.add_argument('--slow-kibps', type=float, default=150.0, help='Slow straggler seeder cap in KiB/s; 0 disables (default: 150.0)')
+    ap.add_argument(
+        '--slow-ip', default='127.0.0.2',
+        help='Loopback address of the slow seeder (default: 127.0.0.2). With both seeders on one address, '
+             'TorrServer keeps only the last one until the next announce a minute later',
+    )
     ap.add_argument('--runs', type=int, default=3, help='Alternating runs per engine (default: 3)')
     ap.add_argument('--timeout-s', type=float, default=45.0, help='Per-operation timeout in seconds (default: 45.0)')
     ap.add_argument('--torrserver-bin', type=Path, help='Optional path to TorrServer binary for 3-way/4-way comparison')
@@ -953,10 +958,10 @@ def main(argv=None):
             slow_seeder = None
             if args.slow_kibps > 0:
                 slow_seeder = LocalSeeder(
-                    bind_ip, raw_torrent, media_dir, int(args.slow_kibps * 1024), 'slow'
+                    args.slow_ip, raw_torrent, media_dir, int(args.slow_kibps * 1024), 'slow'
                 )
                 seeders.append(slow_seeder)
-                tracker.peers.append((bind_ip, slow_seeder.port))
+                tracker.peers.append((args.slow_ip, slow_seeder.port))
 
             print(
                 f'Swarm ready: mode={"ffmpeg" if use_ffmpeg else "synthetic"} '

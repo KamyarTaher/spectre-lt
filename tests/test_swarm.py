@@ -1,12 +1,13 @@
 """The raw swarm report can be checked without libtorrent or namespaces."""
 import io
+import json
 from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
-from benchmarks.swarm import run, trial
+from benchmarks.swarm import frames, preflight, pressure, run, trial
 
 
 class SwarmTests(unittest.TestCase):
@@ -40,3 +41,79 @@ class SwarmTests(unittest.TestCase):
                     else:
                         with self.assertRaises(OSError):
                             trial.read(*args)
+
+
+class FrameTests(unittest.TestCase):
+    def test_seek_checks_keyframe_before_target(self):
+        packets = [
+            dict(flags='K__', pts_time='2.021', pos='100'),
+            dict(flags='___', pts_time='2.460', pos='200'),
+            dict(flags='K__', pts_time='4.021', pos='300'),
+        ]
+        with patch.object(frames, 'TARGETS', (2.5,)):
+            self.assertEqual(frames.targets(packets), [dict(seek_s=2.5, keyframe_s=2.021, offset=100)])
+        with patch.object(frames, 'TARGETS', (7.5,)), self.assertRaises(ValueError):
+            frames.targets(packets)
+
+    def test_start_includes_add_and_cached_seek_is_never_timed(self):
+        targets = [dict(seek_s=2.5, offset=100), dict(seek_s=4.5, offset=300)]
+        cached = Mock(side_effect=[False, True])
+        decode = Mock(side_effect=[(1, True, ''), (20, False, 'timeout')])
+        counter = Mock()
+        counter.read_text.side_effect = ['0', '100', '300']
+        with patch.object(frames.time, 'monotonic', side_effect=[0, 3, 4, 5, 5, 25]):
+            result = frames.measure(lambda: ('url', cached), targets, decode, counter)
+        self.assertEqual([s['seconds'] for s in result], [4, None])
+        self.assertEqual(result[1]['error'], 'timeout>20s')
+        self.assertEqual(cached.call_args_list, [call(100), call(300)])
+        self.assertEqual(decode.call_args_list, [
+            call('ffmpeg', 'url', seek_s=None, timeout_s=17),
+            call('ffmpeg', 'url', seek_s=2.5, timeout_s=20),
+        ])
+
+    def test_resumes_at_first_cached_target_and_keeps_both_starts(self):
+        def viewing(root, size, engine, binary, first):
+            return [{'seconds': 1, 'seek_s': None}] + [
+                {'seconds': 2, 'seek_s': s} for s in ((1, 2) if first == 0 else (3, 4, 5))
+            ]
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(run, 'viewing', viewing), patch('builtins.print'):
+            root = Path(tmp)
+            (root / 'frames.json').write_text(json.dumps({'targets': [1, 2, 3, 4, 5]}))
+            with patch.object(run, 'pressure') as metrics, patch.dict('os.environ', STREAM_ONLY='0'):
+                metrics.interval.return_value = {}
+                run.run(root, '4', 0, 1, '', '0.2.0', 'sequential')
+            rows = json.loads((root / '4.json').read_text())['trials']
+            for engine in ('0.2.0', 'sequential'):
+                times = [s['seek_s'] for r in rows if r['engine'] == engine for s in r['samples']]
+                self.assertEqual(times, [None, 1, 2, None, 3, 4, 5])
+
+
+class PressureTests(unittest.TestCase):
+    def test_cpu_stall_is_the_difference_of_totals(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pressure.os, 'getloadavg', return_value=(8, 5, 3)), \
+                patch.object(pressure.time, 'monotonic_ns', side_effect=[0, 2_000_000_000]):
+            group = Path(tmp)
+            (group / 'cpu.stat').write_text('throttled_usec 500\n')
+            (group / 'memory.current').write_text('128000000\n')
+            path = group / 'cpu.pressure'
+            path.write_text('some avg10=4.35 avg60=4.02 avg300=1.20 total=100000\nfull avg10=1.25 total=12500\n')
+            before = pressure.snapshot(group)
+            path.write_text('some avg10=6.60 avg60=4.52 avg300=1.30 total=500000\nfull avg10=2.25 total=32500\n')
+            after = pressure.snapshot(group)
+        self.assertEqual(before['loadavg'], [8, 5, 3])
+        self.assertEqual(after['cpu_pressure']['some']['avg60'], 4.52)
+        self.assertEqual(pressure.interval(before, after)['stall_pct'], {'some': 20.0, 'full': 1.0})
+
+
+class PreflightTests(unittest.TestCase):
+    def test_exact_minimum_and_full_load_are_allowed(self):
+        preflight.check('MemAvailable: 8388608 kB', 16, 16)
+
+    def test_rejects_low_memory_or_excess_load(self):
+        with self.assertRaisesRegex(SystemExit, '8 GiB'):
+            preflight.check('MemTotal: 33554432 kB\nMemAvailable: 8388607 kB', 0, 16)
+        with self.assertRaisesRegex(SystemExit, 'load'):
+            preflight.check('MemAvailable: 16777216 kB', 16.01, 16)
+        with self.assertRaisesRegex(SystemExit, 'MemAvailable'):
+            preflight.check('MemFree: 16777216 kB', 0, 16)

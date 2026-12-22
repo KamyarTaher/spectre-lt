@@ -1,4 +1,4 @@
-"""One new client, one add, one opening range and five distant ranges."""
+"""One new client, one add, one start and five far seeks."""
 import base64
 from contextlib import ExitStack
 from http.client import HTTPException
@@ -160,10 +160,13 @@ def measure(add, src):
 
 
 if __name__ == '__main__':
-    root, size, engine, binary = sys.argv[1:]
+    import pressure
+
+    pressure.slice_dir()
+    root, size, engine, binary, first = sys.argv[1:]
     root = Path(root)
     raw = (root / f'{size}.torrent').read_bytes()
-    with ExitStack() as stack, (root / 'sample.mkv').open('rb') as src:
+    with ExitStack() as stack:
         if engine == 'sequential':
             add = sequential(stack, raw)
         elif engine == 'TorrServer':
@@ -172,4 +175,16 @@ if __name__ == '__main__':
             add = spectre(stack, root, 'head', raw, verified=engine == 'verified')
         else:
             add = spectre(stack, root, engine, raw)
-        print(json.dumps(measure(add, src)), flush=True)
+        if (root / 'frames.json').exists():
+            import frames
+
+            sys.path.append(str(Path(__file__).resolve().parents[1]))
+            from bench_seek import ffmpeg_decode_frame
+
+            targets = json.loads((root / 'frames.json').read_text())['targets']
+            counter = Path('/sys/class/net/v0/statistics/rx_bytes')
+            samples = frames.measure(add, targets[int(first):], ffmpeg_decode_frame, counter)
+        else:
+            with (root / 'sample.mkv').open('rb') as src:
+                samples = measure(add, src)
+        print(json.dumps(samples), flush=True)

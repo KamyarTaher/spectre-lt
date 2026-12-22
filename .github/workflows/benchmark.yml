@@ -1,0 +1,108 @@
+name: Benchmark
+
+# Every job gets its own machine, so that no other work competes with the engines.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["bench/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TORRSERVER_URL: https://github.com/YouROK/TorrServer/releases/download/MatriX.152/TorrServer-linux-amd64
+  TORRSERVER_SHA256: 0bb8209079ce8a4babe0ff07f3b92cea01bfe93c8741ecdc1b62d6e250e457bb
+
+jobs:
+  first-frame:
+    name: First frame (${{ matrix.profile }}, ${{ matrix.pieces }} MiB pieces)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [thin, busy]
+        pieces: [1, 4, 16]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg "linux-modules-extra-$(uname -r)"
+          sudo modprobe sch_netem
+          curl -fsSL "$TORRSERVER_URL" -o "$RUNNER_TEMP/TorrServer"
+          echo "$TORRSERVER_SHA256  $RUNNER_TEMP/TorrServer" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/TorrServer"
+
+      - name: Measure
+        env:
+          SIZES: ${{ matrix.pieces }}
+          ENGINES: 0.2.0 verified unverified
+          ROUNDS: 4
+        run: |
+          mkdir "$RUNNER_TEMP/work"
+          for _ in $(seq 60); do
+            awk -v n="$(nproc)" '{exit !($1 < n / 2)}' /proc/loadavg && break
+            sleep 2
+          done
+          TMPDIR="$RUNNER_TEMP/work" TORRSERVER="$RUNNER_TEMP/TorrServer" \
+            OUT="$GITHUB_WORKSPACE/frames-${{ matrix.profile }}-${{ matrix.pieces }}.json" \
+            bash benchmarks/swarm/run.sh ${{ matrix.profile }} | tee run.log
+          { echo '```'; tail -8 run.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the raw data
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: frames-${{ matrix.profile }}-${{ matrix.pieces }}
+          path: |
+            frames-*.json
+            run.log
+
+  loopback:
+    name: Loopback, slow seed on ${{ matrix.slow_ip }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        slow_ip: [127.0.0.1, 127.0.0.2]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg
+          curl -fsSL "$TORRSERVER_URL" -o "$RUNNER_TEMP/TorrServer"
+          echo "$TORRSERVER_SHA256  $RUNNER_TEMP/TorrServer" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/TorrServer"
+
+      - name: Measure
+        run: |
+          python3 benchmarks/bench_seek.py --runs 3 --fast-mibps 8 --slow-kibps 150 \
+            --slow-ip ${{ matrix.slow_ip }} --torrserver-bin "$RUNNER_TEMP/TorrServer" \
+            --engines 'spectre-lt,TorrServer (Responsive),TorrServer (SHA-1 verified)' \
+            --out-json loopback.json | tee run.log
+          { echo '```'; tail -20 run.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the raw data
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: loopback-${{ matrix.slow_ip }}
+          path: |
+            loopback.json
+            run.log
