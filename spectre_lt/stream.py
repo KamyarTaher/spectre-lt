@@ -230,6 +230,7 @@ class LtPieceFile:
         self.last_read_byte = 0
         self._last_hint_piece = -1
         self._last_hint = None
+        self._early = -1, 0  # piece last served before its hash, and the end of what was served of it
         self._cursor_epoch = 0
         self._resume_after_tail = False
         self._evict_cursor = 0
@@ -445,6 +446,7 @@ class LtPieceFile:
             self._cursor_epoch += 1
             self._last_hint = None
             self._last_hint_piece = -1
+            self._early = -1, 0
             self.last_read_byte = 0
             self.changed.notify_all()
 
@@ -461,6 +463,7 @@ class LtPieceFile:
             self._cursor_epoch += 1
             epoch = self._cursor_epoch
             self._last_hint = (epoch, off)
+            self._early = -1, 0
             self._resume_after_tail = False
             self._urgent_tail_waiting = False
             if self.size > 0 and self.width > 0:
@@ -696,6 +699,10 @@ class LtPieceFile:
             if 'data_offset' in res:
                 if res['data_offset'] != start or not (1 if early else stop - start) <= len(buf) <= stop - start:
                     raise InterruptedError('invalid verified slice')
+                if early and track_cursor:
+                    with self.changed:
+                        if cursor_epoch is None or cursor_epoch == self._cursor_epoch:
+                            self._early = idx, max(start + len(buf), self._early[1] if self._early[0] == idx else 0)
                 return memoryview(buf)
             if early or len(buf) != b - a:
                 raise InterruptedError('short verified piece')
@@ -717,7 +724,9 @@ class LtPieceFile:
                              and (self._last_hint_piece > first_i + 1 or self._urgent_tail_waiting))
                 if not head_only:
                     self.last_read_byte = start
-                    if first_i not in self.ready and self._last_hint != (epoch, start):
+                    # Reading on in a piece served before its hash is no jump either.
+                    known = first_i in self.ready or (first_i == self._early[0] and start <= self._early[1])
+                    if not known and self._last_hint != (epoch, start):
                         if cancelled():
                             raise InterruptedError()
                         seek_offset = start
@@ -725,6 +734,7 @@ class LtPieceFile:
                             self._cursor_epoch += 1
                             epoch = self._cursor_epoch
                             self._last_hint = epoch, start
+                            self._early = -1, 0
                             self._last_hint_piece = first_i
                             self._urgent_tail_waiting = False
         if seek_offset is not None and not self._combined_wait:

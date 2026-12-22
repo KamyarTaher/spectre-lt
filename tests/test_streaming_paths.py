@@ -430,8 +430,11 @@ class StreamingPaths(unittest.TestCase):
         self.assertFalse(served(1))
         self.mt.disk_failed.add(2)
         self.assertFalse(served(2))
+        self.assertTrue(served(4))
+        del self.mt.blocks[5]  # Nobody followed that one yet when the failure got lost.
         self.eng._on_alerts_dropped()
-        self.assertFalse(served(3))
+        self.write_blocks(5, range(64))
+        self.assertFalse(served(3) or served(5))
 
     def test_block_alerts_run_only_while_an_unverified_reader_waits(self):
         self.write_blocks(5, [0, 1])
@@ -530,9 +533,11 @@ class StreamingPaths(unittest.TestCase):
 
         run(0.18)
         # The next piece of the window, wanted anyway, is what makes libtorrent cancel the rest.
-        self.assertEqual(calls[:3], [('clear_piece_deadlines',), ('set_piece_deadline', 1, NEXT),
-                                     ('clear_piece_deadlines',)])
-        self.assertIn(('set_piece_deadline', 0, 0), calls[3:])
+        # The list is emptied once: a second time would cancel what the next piece keeps.
+        self.assertEqual(calls[:2], [('clear_piece_deadlines',), ('set_piece_deadline', 1, NEXT)])
+        self.assertEqual(calls[2:], [('prioritize_pieces', self.mt.last_prios), ('set_piece_deadline', 0, 0)])
+        self.assertEqual(self.mt.active_deadlines, {0, 1})
+        self.assertFalse(self.mt.window_dirty)
         self.assertEqual(len(asks), 1)  # Then the new requests get their chance.
 
         # Asking again does not help: less and less often, once a second in the end.
@@ -569,7 +574,115 @@ class StreamingPaths(unittest.TestCase):
 
         # The piece arrived while the check was under way: nothing to cancel.
         self.assertFalse(self.eng._ask_again(self.mt, self.handle, {7}))
+        with self.mt.cond:
+            self.mt.record_verified_locked(0, clock[0])
+        self.assertFalse(self.eng._ask_again(self.mt, self.handle, {0}))
         self.assertEqual(calls, [])
+        self.assertTrue(engine.Stall(0, tries=5000, asked_at=0).rested(1.0))
+
+    def test_slow_holders_are_found_beside_an_index_read(self):
+        # The window then holds nothing but the two pieces that are waited for.
+        self.eng.need_tail(HASH, 'r')
+        self.eng._apply_window(self.mt)
+        self.mt.waits.update(a=(0, None), b=(1, None), c=(39, None))
+        self.assertEqual([p for p, v in enumerate(self.mt.last_prios) if v], [0, 39])
+        self.handle.calls.clear()
+        self.assertTrue(self.eng._ask_again(self.mt, self.handle, {39}))
+        self.assertEqual(self.handle.calls[1], ('set_piece_deadline', 38, NEXT))
+        self.assertEqual(self.mt.last_prios[38], 0)  # Not wanted: the window gives it up at once.
+        self.assertIn(('prioritize_pieces', self.mt.last_prios), self.handle.calls)
+        self.assertIn(('set_piece_deadline', 39, 0), self.handle.calls)
+
+    def test_a_failed_request_leaves_the_window_to_be_repaired(self):
+        self.eng._apply_window(self.mt)
+        self.mt.waits['a'] = 0, None
+        with patch.object(self.handle, 'set_piece_deadline', side_effect=RuntimeError), \
+                self.assertRaises(RuntimeError):
+            self.eng._ask_again(self.mt, self.handle, {0})
+        self.handle.calls.clear()
+        self.eng._apply_window(self.mt)
+        self.assertIn(('set_piece_deadline', 0, 0), self.handle.calls)
+
+    def test_finished_subtitle_does_not_freeze_the_film(self):
+        self.install(MIB, [('movie.mkv', 40 * MIB), ('movie.srt', 2 * MIB)])
+        self.eng._apply_window(self.mt)
+        self.eng.attach(HASH, 'subs', file_index=1)
+        with self.mt.cond:
+            for piece in (40, 41):
+                self.mt.record_verified_locked(piece, time.monotonic())
+        self.assertTrue(self.mt.primary.complete)
+        self.eng.detach(HASH, 'subs')
+        self.handle.calls.clear()
+        self.eng.seek_hint(HASH, 'r', 20 * MIB)
+        self.assertIn(('set_piece_deadline', 20, 0), self.handle.calls)
+
+    def test_the_check_for_slow_peers_never_takes_over(self):
+        waits, clock = [], [0.0]
+        self.mt.waits['a'] = 0, None
+
+        def wait(seconds):
+            waits.append(seconds)
+            clock[0] += seconds
+            return len(waits) > 2
+
+        def check(*_args):
+            clock[0] += 0.03
+
+        with patch.object(engine.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(self.eng, '_check_late', side_effect=check), \
+                patch.object(self.eng, 'shutdown_ev', SimpleNamespace(wait=wait)):
+            self.eng._late_loop()
+        self.assertEqual([round(w, 6) for w in waits], [engine.LATE_POLL_SECONDS, 0.3, 0.3])
+        # With peers of one kind there is nothing to look up at all.
+        self.handle.get_download_queue = Mock(side_effect=AssertionError)
+        self.handle.get_peer_info = lambda: [
+            SimpleNamespace(ip=('10.0.0.1', i), total_download=int(300_000 * clock[0]), flags=engine.SEED, rtt=0)
+            for i in range(3)]
+        stall = engine.Stall(clock[0])
+        for _ in range(3):
+            clock[0] += 0.05
+            self.eng._check_late(self.mt, self.handle, {(0, None)}, stall, clock[0])
+
+    def test_reading_on_in_a_piece_served_early_is_not_a_seek(self):
+        rpc = LocalRPC(self.eng)
+        pf = LtPieceFile(HASH, meta=self.t.metadata_dict(self.mt), reader_id='r', rpc_client=rpc, verified=False)
+        self.addCleanup(pf.close)
+        self.write_blocks(3, range(8))
+        first = pf.chunks(3 * MIB, 3 * MIB + 200_000)
+        next(first)
+        epoch = pf._cursor_epoch
+        for start in (3 * MIB + 4096, 3 * MIB + 8192):  # A second connection, a bit further, then on.
+            self.assertEqual(pf.read(start, 4096), b'b' * 4096)
+        self.assertEqual(pf._cursor_epoch, epoch)
+        self.write_blocks(3, range(16))
+        self.assertGreater(sum(len(v) for v, *_ in first), 0)  # The first connection is still served.
+        hints = [p['seek_offset'] for c, p in rpc.calls if c == 'wait_piece' and p.get('seek_offset') is not None]
+        self.assertEqual(hints, [3 * MIB])
+        self.write_blocks(9, range(8))
+        pf.read(9 * MIB, 10)
+        self.assertEqual(pf._cursor_epoch, epoch + 1)
+
+    def test_unverified_reader_recovers_from_a_failed_snapshot(self):
+        self.write_blocks(5, [0])
+        self.mt.blocks = None
+        self.eng._alert_settings = {'alert_mask': 1, 'alert_queue_size': 2000}
+        snapshots = []
+
+        def pump(_seconds):
+            if len(snapshots) > 1:  # The pump is stuck during the first one.
+                self.eng._pump_pass += 1
+
+        def queue():
+            snapshots.append(1)
+            return [{'piece_index': 5, 'blocks': [{'state': 3}]}]
+
+        clock = itertools.count(100, 0.02)
+        self.handle.get_download_queue = queue
+        with patch.object(engine.time, 'monotonic', side_effect=lambda: next(clock)), \
+                patch.object(self.eng.shutdown_ev, 'wait', side_effect=pump):
+            res = self.eng.wait_piece(HASH, 'r', 5, 1, read_offset=5 * MIB, read_size=9, raw_ram=True, verified=False)
+        self.assertEqual(res.get('ram_bytes'), b'b' * 9)
+        self.assertEqual(len(snapshots), 2)
 
     def test_two_threads_never_read_the_download_queue_at_once(self):
         # libtorrent hands both the same buffer, whatever the torrent.
@@ -660,6 +773,10 @@ class StreamingPaths(unittest.TestCase):
         with self.mt.cond:
             self.mt.record_verified_locked(10, time.monotonic())
         self.assertFalse(self.t.early_pieces)
+        self.install(32 * MIB)  # Pieces beyond the reach of 16 MiB: the last one left still counts.
+        self.t.early_pieces.add(10)
+        self.t.reader_cursors['r'] = 11
+        self.assertEqual(self.window()[0][10], 2)
 
     def test_lru_bounds_global_eviction_and_in_use_slice(self):
         self.assertEqual(_ram.STREAM_LIMIT, 16 * MIB)

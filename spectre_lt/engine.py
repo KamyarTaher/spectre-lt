@@ -1008,7 +1008,7 @@ def compute_window_locked(mt, file_prios=()):
             # A reader served before the hash can leave a piece that still lacks its first blocks, or
             # that fails. Keep it wanted while the reader is near, or it would stay unverified.
             for q in t.early_pieces:
-                if 0 < (cursor - q) * t.piece_length <= 16 * 1024**2 and not t.available(q):
+                if 0 < (cursor - q) * t.piece_length <= max(16 * 1024**2, t.piece_length) and not t.available(q):
                     offer(q, 2)
             aim = t.aim_locked(rid, now)
             if aim is not None and (cursor > t.last_piece or t.available(cursor)):
@@ -1108,7 +1108,7 @@ class Stall:
 
     def rested(self, now):
         """Requests need some time to bear fruit, and more each time they did not free the piece."""
-        return now - self.asked_at >= min(LATE_PAUSE_LIMIT, LATE_PAUSE * 2 ** max(0, self.tries - 1))
+        return now - self.asked_at >= min(LATE_PAUSE_LIMIT, LATE_PAUSE * 2 ** min(max(0, self.tries - 1), 10))
 
     def pace(self, peers, now):
         """libtorrent refreshes its own rates once a second, too late for a start."""
@@ -1561,7 +1561,8 @@ class LtEngine:
         with mt.cond:
             if mt.stopping or mt.removed or mt.ti is None or mt.intent == 'manual':
                 return
-            if not mt.is_pack and mt.targets and mt.primary.complete:
+            # All of them: a finished subtitle beside the film must not freeze the window of the film.
+            if not mt.is_pack and mt.targets and all(t.complete for t in mt.targets.values()):
                 return
             if mt.adopted and not mt.all_readers and mt.seeding:
                 return
@@ -1650,8 +1651,10 @@ class LtEngine:
         an average piece time, or never before a first piece is complete. Meanwhile the fast peers
         have nothing left to fetch in that piece and go on to the next one.
         """
-        stalls = {}
-        while not self.shutdown_ev.wait(LATE_POLL_SECONDS):
+        stalls, cost = {}, 0.0
+        # The binding builds the block list with the GIL held, and it grows with every piece a seek left
+        # unfinished: never spend more than a tenth of the time here.
+        while not self.shutdown_ev.wait(max(LATE_POLL_SECONDS, 10 * cost)):
             now = time.monotonic()
             for mt in self._iter_mts():
                 with mt.cond:
@@ -1664,14 +1667,18 @@ class LtEngine:
                 except Exception as exc:
                     log.debug('Late blocks not checked for %s: %s', mt.hash[:8], type(exc).__name__)
             stalls = {h: stall for h, stall in stalls.items() if now - stall.seen < 60}
+            cost = time.monotonic() - now
 
     def _check_late(self, mt, handle, waits, stall, now):
-        partial = {p['piece_index']: p['blocks'] for p in self._partial_pieces(handle)}
         peers = {tuple(peer.ip): peer for peer in handle.get_peer_info()}
         rates = stall.pace(peers, now)
         stall.pieces &= {idx for idx, _ in waits}
         if not stall.pieces:
             stall.tries = 0
+        if max(rates.values(), default=0) <= max(LATE_MIN_RATE, 3 * min(rates.values(), default=0)):
+            stall.since = {}  # Nobody is much faster than the others.
+            return
+        partial = {p['piece_index']: p['blocks'] for p in self._partial_pieces(handle)}
         late, since = set(), {}
         for idx, block in waits:
             holders = slow_holders(partial.get(idx, ()), block, rates, lambda key, idx=idx: can_send(peers[key], idx))
@@ -1693,21 +1700,37 @@ class LtEngine:
         with mt.window_lock:
             with mt.cond:
                 waited = {idx for idx, _ in mt.waits.values()}
-                if mt.handle is not handle or mt.stopping or mt.removed or not late & waited:
+                if mt.handle is not handle or mt.stopping or mt.removed or not any(
+                        idx in late and not any(t.available(idx) for t in mt.targets_covering_piece_locked(idx))
+                        for idx in waited):
                     return False
-                # The next piece, usually. It keeps its own requests.
+                # The next piece, usually. Failing that, one that nobody wants yet, close to the late one.
                 spare = min((p for p, prio in enumerate(mt.last_prios or ())
                              if prio and p not in waited and p not in mt.verified_all),
                             key=lambda p: (mt.deadline_due.get(p, float('inf')), p), default=None)
-            if spare is None:
-                return False
+                if spare is None:
+                    spare = min((p for t in mt.targets.values() for p in range(t.first_piece, t.last_piece + 1)
+                                 if p not in waited and p not in mt.verified_all),
+                                key=lambda p: abs(p - min(late)), default=None)
+                if spare is None:
+                    return False
+                kept = spare in mt.deadline_due
+                mt.window_dirty = True  # Until the window is back, whatever happens below.
             # A deadline that enters an empty list cancels the requests of all other pieces, a moment
             # later. The first round trip sees it posted, the second one sees it done.
             handle.clear_piece_deadlines()
             handle.set_piece_deadline(spare, NEXT_DEADLINE_MS)
             handle.have_piece(spare)
             handle.have_piece(spare)
-            self._apply_window_serialized(mt, force=True)
+            if kept:
+                # The list holds that piece now. Emptying it once more would cancel its requests too.
+                with mt.cond:
+                    mt.active_deadlines = {spare}
+                    mt.deadline_due = {spare: time.monotonic() + NEXT_DEADLINE_MS / 1000}
+                    mt.armed_pieces = set()
+                    mt.last_prios = None
+                    mt.window_dirty = False
+            self._apply_window_serialized(mt, force=not kept)
         log.info('LT asked again %s', mt.hash[:8])
         return True
 
@@ -2131,7 +2154,8 @@ class LtEngine:
             if mt.blocks is not blocks:
                 return
             if partial is None or self._pump_pass < seen:
-                mt.blocks = None  # The next wait takes another snapshot.
+                mt.blocks = None  # The readers that wait take another snapshot.
+                mt.cond.notify_all()
                 return
             finished = 3  # partial_piece_info's block_info::finished: written to disk
             for piece in partial:
@@ -2170,10 +2194,11 @@ class LtEngine:
                 mt.proof_only.add(int(alert.piece_index))
 
     def _on_alerts_dropped(self):
-        """A hash failure may be among them, so the pieces followed so far wait for their hash."""
+        """A hash failure may be among them, for any piece: all of them wait for their hash from now on."""
+        log.warning('LT dropped alerts, early reads are off for the torrents loaded now')
         for mt in self._iter_mts():
             with mt.cond:
-                mt.proof_only.update(mt.blocks or ())
+                mt.proof_only.update(range(mt.num_pieces))
 
     def _read_blocks(self, mt, target, idx, start, stop):
         """Read blocks reported as written, or None if the file does not hold them after all."""
@@ -3564,6 +3589,14 @@ class LtEngine:
                     if (ready or written > pos or mt.error or mt.removed or mt.stopping or self._rpc_closing.is_set()
                             or self.shutdown_ev.is_set() or rem <= 0):
                         break
+                    if missing and early and mt.blocks is None and mt.handle is not None:
+                        # The snapshot failed, and block alerts mean nothing without one.
+                        mt.cond.release()
+                        try:
+                            self._watch_blocks(mt, rem)
+                        finally:
+                            mt.cond.acquire()
+                        continue
                     mt.cond.wait(rem)
                 result = {
                     'ok': True, 'ready': ready, 'piece': idx, 'disk_verified': disk,
