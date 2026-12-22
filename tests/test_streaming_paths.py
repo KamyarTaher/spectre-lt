@@ -508,7 +508,7 @@ class StreamingPaths(unittest.TestCase):
             self.mt.waits[reader] = 0, step
             self.handle.get_download_queue = lambda: [
                 {'piece_index': 0, 'blocks': blocks(*[True] * step, *[slow] * 5)}]
-            return clock[0] > 100.27
+            return clock[0] > 100.18
 
         with patch.object(engine.time, 'monotonic', side_effect=lambda: clock[0]), \
                 patch.object(self.eng, 'shutdown_ev', SimpleNamespace(wait=tick)):
