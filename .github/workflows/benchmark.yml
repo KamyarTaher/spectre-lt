@@ -37,8 +37,12 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg "linux-modules-extra-$(uname -r)"
-          sudo modprobe sch_netem
+          sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg
+          # Part of the base kernel package or of a separate one, depending on the image.
+          sudo modprobe sch_netem || {
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
+            sudo modprobe sch_netem
+          }
           curl -fsSL "$TORRSERVER_URL" -o "$RUNNER_TEMP/TorrServer"
           echo "$TORRSERVER_SHA256  $RUNNER_TEMP/TorrServer" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/TorrServer"
