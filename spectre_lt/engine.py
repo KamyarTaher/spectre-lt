@@ -1133,6 +1133,7 @@ class LtEngine:
         )
         self.session = lt.session(cfg)
         self._blocks_lock = threading.Lock()
+        self._queue_lock = threading.Lock()
         self._blocks_until = 0.0  # block alerts are on until then, 0 while they are off
         self._alert_settings = {
             'alert_mask': cfg['alert_mask'],
@@ -1623,7 +1624,7 @@ class LtEngine:
                 if not waits or handle is None:
                     continue
                 try:
-                    partial = {p['piece_index']: p['blocks'] for p in handle.get_download_queue()}
+                    partial = {p['piece_index']: p['blocks'] for p in self._partial_pieces(handle)}
                     # libtorrent refreshes its own rates once a second, too late for a start.
                     pace = measured[mt.hash] = {}
                     peers = {tuple(peer.ip): peer for peer in handle.get_peer_info()}
@@ -2051,10 +2052,19 @@ class LtEngine:
             with mt.cond:
                 mt.pending_reads.discard(idx)
 
+    def _partial_pieces(self, handle):
+        """The unfinished pieces of a torrent, with the state of their blocks.
+
+        libtorrent keeps the blocks in one buffer for the whole session, and its binding copies them
+        without the GIL held throughout. A second call, for any torrent, would overwrite the first.
+        """
+        with self._queue_lock:
+            return handle.get_download_queue()
+
     def _watch_blocks(self, mt, seconds):
         """Follow the block writes of a torrent for as long as an unverified reader waits.
 
-        One alert per block costs less than polling get_download_queue(), which describes every block
+        One alert per block costs less than polling the download queue, which describes every block
         of every partial piece each time. A single snapshot covers the blocks written before the alerts.
         """
         with self._blocks_lock:
@@ -2070,7 +2080,7 @@ class LtEngine:
                 blocks = mt.blocks = {}
                 handle = mt.handle
         try:
-            partial = handle.get_download_queue()
+            partial = self._partial_pieces(handle)
         except Exception:
             partial = None
         # A piece may have failed and be on its way again. Its hash_failed_alert is then older than the

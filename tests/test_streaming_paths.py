@@ -3,6 +3,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 import errno
 import hashlib
+import inspect
 import itertools
 import json
 import os
@@ -86,6 +87,7 @@ class StreamingPaths(unittest.TestCase):
         eng._explicit_rates = {}
         eng._pump_pass = 0
         eng._blocks_lock = threading.Lock()
+        eng._queue_lock = threading.Lock()
         eng._blocks_until = float('inf')
         eng.session = Mock()
         eng.config = Config(self.root / 'state', self.root / 'data', self.root / 'tmp', self.root / 'sock')
@@ -539,6 +541,27 @@ class StreamingPaths(unittest.TestCase):
         flags, pieces = 0, [False] * 40
         run(clock[0] + 2)
         self.assertEqual(calls, [])
+
+    def test_two_threads_never_read_the_download_queue_at_once(self):
+        # libtorrent hands both the same buffer, whatever the torrent.
+        inside, overlaps = [], []
+
+        def queue():
+            inside.append(1)
+            overlaps.append(len(inside))
+            time.sleep(0.01)
+            inside.pop()
+            return []
+
+        handles = [SimpleNamespace(get_download_queue=queue) for _ in range(4)]
+        threads = [threading.Thread(target=self.eng._partial_pieces, args=(h,)) for h in handles]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(overlaps, [1] * 4)
+        source = inspect.getsource(engine)
+        self.assertEqual(source.count('.get_download_queue()'), 1, 'Go through _partial_pieces')
 
     def test_only_a_jump_cancels_what_is_in_flight(self):
         listed = set()
