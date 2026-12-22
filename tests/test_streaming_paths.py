@@ -546,6 +546,12 @@ class StreamingPaths(unittest.TestCase):
         self.assertGreater(min(b - a for a, b in zip(asks[5:], asks[6:])), 0.99)
         stuck = True
 
+        # The next piece starts afresh: it does not pay for the pauses of the last one.
+        stall = engine.Stall(0, tries=5, asked_at=50.0)
+        self.assertFalse(stall.rested(50.9))
+        stall.tries = 0
+        self.assertTrue(stall.rested(50.2))
+
         # A peer that has sent nothing yet may only be far away.
         swarm[slow], rtt = 0, 150
         run(0.18)

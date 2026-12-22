@@ -1103,8 +1103,12 @@ class Stall:
     paces: dict = field(default_factory=dict)  # peer -> (bytes, time, rate)
     since: dict = field(default_factory=dict)  # piece -> when only slow peers were first seen to hold it
     pieces: set = field(default_factory=set)  # asked again and still waited for
-    tries: int = 0
-    not_before: float = 0.0
+    tries: int = 0  # for these pieces
+    asked_at: float = float('-inf')
+
+    def rested(self, now):
+        """Requests need some time to bear fruit, and more each time they did not free the piece."""
+        return now - self.asked_at >= min(LATE_PAUSE_LIMIT, LATE_PAUSE * 2 ** max(0, self.tries - 1))
 
     def pace(self, peers, now):
         """libtorrent refreshes its own rates once a second, too late for a start."""
@@ -1678,8 +1682,8 @@ class LtEngine:
                 if now - since[idx] >= LATE_SECONDS + min(LATE_RTT_LIMIT, silent / 1000):
                     late.add(idx)
         stall.since = since
-        if late and now >= stall.not_before and self._ask_again(mt, handle, late):
-            stall.not_before = now + min(LATE_PAUSE_LIMIT, LATE_PAUSE * 2 ** stall.tries)
+        if late and stall.rested(now) and self._ask_again(mt, handle, late):
+            stall.asked_at = now
             stall.tries += 1
             stall.pieces |= late
             stall.since = {}
