@@ -27,8 +27,7 @@ def make(root):
 
 def serve(root):
     peers = [(line.split()[1], 6881) for line in (HERE / 'seeds.txt').read_text().splitlines()]
-    directory = bench_seek.LocalTracker('10.99.0.1', peers)
-    directory.port = 7000
+    directory = bench_seek.LocalTracker('10.99.0.1', peers, port=7000)
     directory.start()
     (root / 'hub.ready').touch()
     threading.Event().wait()

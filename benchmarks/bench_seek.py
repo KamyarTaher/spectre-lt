@@ -241,11 +241,11 @@ def make_torrent(media_path: Path, tracker_url: str, piece_size: int) -> tuple[b
 
 
 class LocalTracker:
-    """Minimal compact HTTP BitTorrent tracker bound strictly to 127.0.0.1."""
+    """Serve a fixed peer list on loopback or inside an isolated network namespace."""
 
-    def __init__(self, bind_ip: str, peers: list[tuple[str, int]]):
+    def __init__(self, bind_ip: str, peers: list[tuple[str, int]], *, port: int = 0):
         self.bind_ip = bind_ip
-        self.port = _pick_port(bind_ip)
+        self.port = port or _pick_port(bind_ip)
         self.peers = list(peers)
         self.url = f'http://{bind_ip}:{self.port}/announce'
         self._srv = None

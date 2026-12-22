@@ -11,7 +11,6 @@ import sys
 import tempfile
 
 
-
 def run(root, size, index, rounds, binary):
     engines = ['0.2.0', '0.1.0', 'sequential']
     version = None
@@ -41,8 +40,10 @@ def stats(samples):
     values = sorted(s['seconds'] if s['seconds'] is not None else math.inf for s in samples)
     n = len(values)
     median, p90 = statistics.median(values), values[math.ceil(0.9 * n) - 1]
+
     def fmt(x):
         return f'{x:.3f}' if math.isfinite(x) else 'FAIL'
+
     return f'{fmt(median):>7} {fmt(p90):>7} {n:3} {values.count(math.inf):4}'
 
 
@@ -51,19 +52,30 @@ def report(root, out):
 
     results = dict(date=str(datetime.date.today()), kernel=platform.release(),
                    python=platform.python_version(), libtorrent=lt.version, pieces={})
-    print('MiB Engine      Start median  p90   n fail   Seek median  p90   n fail')
     for size in (1, 4, 16):
         data = json.loads((root / f'{size}.json').read_text())
         results['torrserver'] = data['torrserver']
-        trials = results['pieces'][size] = data['trials']
-        for engine in sorted({t['engine'] for t in trials}, reverse=True):
-            rows = [t['samples'] for t in trials if t['engine'] == engine]
-            print(f'{size:3} {engine:12} {stats([r[0] for r in rows])}    {stats([s for r in rows for s in r[1:]])}')
+        results['pieces'][str(size)] = data['trials']
     Path(out).write_text(json.dumps(results, indent=2) + '\n')
+    summary(results)
+
+
+def summary(results):
+    print('Seconds            Start                       Seek')
+    print('MiB Engine        median     p90   n fail     median     p90   n fail')
+    for size, trials in results['pieces'].items():
+        for engine in ('0.2.0', '0.1.0', 'sequential', 'TorrServer'):
+            rows = [t['samples'] for t in trials if t['engine'] == engine]
+            if rows:
+                starts = stats([r[0] for r in rows])
+                seeks = stats([s for r in rows for s in r[1:]])
+                print(f'{size:>3} {engine:12} {starts}    {seeks}')
 
 
 if __name__ == '__main__':
-    if sys.argv[1] == 'report':
+    if len(sys.argv) == 2:
+        summary(json.loads(Path(sys.argv[1]).read_text()))
+    elif sys.argv[1] == 'report':
         report(Path(sys.argv[2]), sys.argv[3])
     else:
         run(Path(sys.argv[1]), *sys.argv[2:])

@@ -14,22 +14,27 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/slt.XXXXXXXX")
 names=()
 workers=()
 cleanup() {
-    trap - EXIT INT TERM HUP
+    trap - EXIT
+    trap '' INT TERM HUP
     set +e
-    for pid in "${workers[@]}"; do kill "$pid" 2>/dev/null; done
     for ns in "${names[@]}"; do
         sudo -n ip netns pids "$ns" | xargs -r kill -KILL 2>/dev/null
         sudo -n ip netns del "$ns"
     done
-    wait
+    wait 2>/dev/null
     rm -rf -- "$work"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 
 new_ns() {
+    # Finish recording ownership before handling an interrupt.
+    local interrupted=0
+    trap 'interrupted=1' INT TERM HUP
     sudo -n ip netns add "$1"
     names+=("$1")
+    trap 'exit 130' INT TERM HUP
+    if (( interrupted )); then exit 130; fi
     sudo -n ip -n "$1" link set lo up
 }
 inside() {
@@ -88,5 +93,4 @@ for index in "${!sizes[@]}"; do
     workers+=("$!")
 done
 for pid in "${workers[@]}"; do wait "$pid"; done
-workers=()
 python3 -B "$here/run.py" report "$work" "$out"
