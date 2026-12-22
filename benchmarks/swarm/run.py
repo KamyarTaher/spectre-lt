@@ -12,7 +12,9 @@ import tempfile
 
 
 def run(root, size, index, rounds, binary):
-    engines = ['0.2.0', '0.1.0', 'sequential']
+    frames = root / 'frames.json'
+    engines = ['0.2.0', 'sequential'] if frames.exists() else ['0.2.0', '0.1.0', 'sequential']
+    seeks = len(json.loads(frames.read_text())['targets']) if frames.exists() else 5
     version = None
     if binary:
         engines.insert(1, 'TorrServer')
@@ -21,19 +23,28 @@ def run(root, size, index, rounds, binary):
     for n in range(int(rounds)):
         k = (int(index) + n) % len(engines)
         for engine in engines[k:] + engines[:k]:
-            with tempfile.TemporaryDirectory(dir=root / size) as tmp:
-                print(f'{size} MiB round {n+1}: {engine}', flush=True)
-                cmd = [sys.executable, '-B', Path(__file__).with_name('trial.py'), root, size, engine, binary]
-                env = dict(os.environ, HOME=tmp, TMPDIR=tmp)
-                result = subprocess.run(cmd, cwd=tmp, env=env, stdout=subprocess.PIPE, timeout=130)
-                log = Path(tmp) / 'server.log'
-                if result.returncode and log.exists():
-                    print(log.read_text(errors='replace')[-2000:], file=sys.stderr)
-                result.check_returncode()
-                samples = json.loads(result.stdout)
+            first = 0
+            while first < seeks:
+                print(f'{size} MiB round {n+1}: {engine} (seek {first+1})', flush=True)
+                samples = viewing(root, size, engine, binary, first)
+                if len(samples) < 2:
+                    raise RuntimeError('Target already buffered after a fresh start')
                 trials.append(dict(engine=engine, round=n+1, samples=samples))
                 print(size, engine, [s['seconds'] for s in samples], flush=True)
                 (root / f'{size}.json').write_text(json.dumps(dict(torrserver=version, trials=trials)))
+                first += len(samples) - 1
+
+
+def viewing(root, size, engine, binary, first):
+    with tempfile.TemporaryDirectory(dir=root / size) as tmp:
+        cmd = [sys.executable, '-B', Path(__file__).with_name('trial.py'), root, size, engine, binary, str(first)]
+        env = dict(os.environ, HOME=tmp, TMPDIR=tmp)
+        result = subprocess.run(cmd, cwd=tmp, env=env, stdout=subprocess.PIPE, timeout=160)
+        log = Path(tmp) / 'server.log'
+        if result.returncode and log.exists():
+            print(log.read_text(errors='replace')[-2000:], file=sys.stderr)
+        result.check_returncode()
+        return json.loads(result.stdout)
 
 
 def stats(samples):
@@ -52,6 +63,8 @@ def report(root, out):
 
     results = dict(date=str(datetime.date.today()), kernel=platform.release(),
                    python=platform.python_version(), libtorrent=lt.version, pieces={})
+    if (root / 'frames.json').exists():
+        results.update(json.loads((root / 'frames.json').read_text()))
     for size in (1, 4, 16):
         data = json.loads((root / f'{size}.json').read_text())
         results['torrserver'] = data['torrserver']
@@ -61,6 +74,8 @@ def report(root, out):
 
 
 def summary(results):
+    if 'profile' in results:
+        print(f"First decoded frame, {results['profile']} swarm")
     print('Seconds            Start                       Seek')
     print('MiB Engine        median     p90   n fail     median     p90   n fail')
     for size, trials in results['pieces'].items():

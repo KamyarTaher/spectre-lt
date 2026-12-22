@@ -1,4 +1,5 @@
 """Synthetic fixture and isolated peers. Run via run.sh."""
+import json
 from pathlib import Path
 import random
 import sys
@@ -10,23 +11,29 @@ import libtorrent as lt
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bench_seek
 
-HERE = Path(__file__).resolve().parent
 MIB = 1 << 20
 
 
-def make(root):
+def make(root, profile):
     src = root / 'sample.mkv'
-    rng = random.Random(42)
-    with src.open('wb') as f:
-        for _ in range(1600):
-            f.write(rng.randbytes(MIB))
+    if profile == 'bytes':
+        rng = random.Random(42)
+        with src.open('wb') as f:
+            for _ in range(1600):
+                f.write(rng.randbytes(MIB))
+    else:
+        from frames import probe
+
+        meta = probe(src)
+        meta.update(profile=profile)
+        (root / 'frames.json').write_text(json.dumps(meta))
     for size in (1, 4, 16):
         data, _ = bench_seek.make_torrent(src, 'http://10.99.0.1:7000/announce', size * MIB)
         (root / f'{size}.torrent').write_bytes(data)
 
 
-def serve(root):
-    peers = [(line.split()[1], 6881) for line in (HERE / 'seeds.txt').read_text().splitlines()]
+def serve(root, seeds):
+    peers = [(line.split()[1], 6881) for line in Path(seeds).read_text().splitlines()]
     directory = bench_seek.LocalTracker('10.99.0.1', peers, port=7000)
     directory.start()
     (root / 'hub.ready').touch()

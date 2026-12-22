@@ -2,7 +2,19 @@
 # Run as a regular user. Only namespace and link management use sudo.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-out=${OUT:-swarm.json}
+# bytes (default) measures ranges. thin and busy measure a decoded frame.
+profile=${1:-bytes}
+seeds=$here/seeds.txt
+case $profile in
+    bytes) out=${OUT:-swarm.json} ;;
+    thin|busy)
+        command -v ffmpeg >/dev/null
+        command -v ffprobe >/dev/null
+        out=${OUT:-frames-$profile.json}
+        if [[ $profile == thin ]]; then seeds=$here/thin.txt; fi
+        ;;
+    *) echo 'Usage: run.sh [bytes|busy|thin]' >&2; exit 2 ;;
+esac
 binary=${TORRSERVER:-}
 if [[ -n $binary ]]; then
     binary=$(realpath "$binary")
@@ -64,16 +76,18 @@ setup() {
         delay 4ms 2ms distribution normal loss 0.03% rate 300mbit limit 4000
     sudo -n ip netns exec "${prefix}client" tc qdisc add dev v0 root netem \
         delay 3ms 1ms distribution normal rate 300mbit limit 4000
-    inside "$hub" "$here/peers.py" serve "$dir" </dev/null &
+    inside "$hub" "$here/peers.py" serve "$dir" "$seeds" </dev/null &
+    local expected=1
     while read -r name ip rtt rate transport; do
+        ((++expected))
         node "$name" "$ip"
         sudo -n ip netns exec "$prefix$name" tc qdisc add dev v0 root netem \
             delay "$((rtt - 7))ms" rate "${rate}mbit" limit 20000
         inside "$prefix$name" "$here/peers.py" seed "$dir" "$1" "$ip" "$transport" </dev/null &
-    done < "$here/seeds.txt"
+    done < "$seeds"
     for ((i=0; i<200; i++)); do
         ready=("$dir"/*.ready)
-        if (( ${#ready[@]} == 15 )); then return; fi
+        if (( ${#ready[@]} == expected )); then return; fi
         sleep 0.1
     done
     echo "Peers failed to start" >&2
@@ -84,7 +98,14 @@ for version in 0.1.0:356d0c7 0.2.0:e96a016; do
     mkdir "$work/${version%:*}"
     git -C "$here/../.." archive "${version#*:}" spectre_lt | tar -x -C "$work/${version%:*}"
 done
-nice -n 10 python3 -B "$here/peers.py" make "$work"
+if [[ $profile != bytes ]]; then
+    if [[ -n ${FRAME_MEDIA:-} ]]; then
+        cp --reflink=auto -- "$FRAME_MEDIA" "$work/sample.mkv"
+    else
+        nice -n 10 python3 -B "$here/frames.py" "$work/sample.mkv"
+    fi
+fi
+nice -n 10 python3 -B "$here/peers.py" make "$work" "$profile"
 sizes=(1 4 16)
 for size in "${sizes[@]}"; do setup "$size"; done
 for index in "${!sizes[@]}"; do

@@ -1,12 +1,13 @@
 """The raw swarm report can be checked without libtorrent or namespaces."""
 import io
+import json
 from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
-from benchmarks.swarm import run, trial
+from benchmarks.swarm import frames, run, trial
 
 
 class SwarmTests(unittest.TestCase):
@@ -40,3 +41,47 @@ class SwarmTests(unittest.TestCase):
                     else:
                         with self.assertRaises(OSError):
                             trial.read(*args)
+
+
+class FrameTests(unittest.TestCase):
+    def test_seek_checks_keyframe_before_target(self):
+        packets = [
+            dict(flags='K__', pts_time='2.021', pos='100'),
+            dict(flags='___', pts_time='2.460', pos='200'),
+            dict(flags='K__', pts_time='4.021', pos='300'),
+        ]
+        with patch.object(frames, 'TARGETS', (2.5,)):
+            self.assertEqual(frames.targets(packets), [dict(seek_s=2.5, keyframe_s=2.021, offset=100)])
+        with patch.object(frames, 'TARGETS', (7.5,)), self.assertRaises(ValueError):
+            frames.targets(packets)
+
+    def test_start_includes_add_and_cached_seek_is_never_timed(self):
+        targets = [dict(seek_s=2.5, offset=100), dict(seek_s=4.5, offset=300)]
+        cached = Mock(side_effect=[False, True])
+        decode = Mock(side_effect=[(1, True, ''), (20, False, 'timeout')])
+        counter = Mock()
+        counter.read_text.side_effect = ['0', '100', '300']
+        with patch.object(frames.time, 'monotonic', side_effect=[0, 3, 4, 5, 5, 25]):
+            result = frames.measure(lambda: ('url', cached), targets, decode, counter)
+        self.assertEqual([s['seconds'] for s in result], [4, None])
+        self.assertEqual(result[1]['error'], 'timeout>20s')
+        self.assertEqual(cached.call_args_list, [call(100), call(300)])
+        self.assertEqual(decode.call_args_list, [
+            call('ffmpeg', 'url', seek_s=None, timeout_s=17),
+            call('ffmpeg', 'url', seek_s=2.5, timeout_s=20),
+        ])
+
+    def test_resumes_at_first_cached_target_and_keeps_both_starts(self):
+        def viewing(root, size, engine, binary, first):
+            return [{'seconds': 1, 'seek_s': None}] + [
+                {'seconds': 2, 'seek_s': s} for s in ((1, 2) if first == 0 else (3, 4, 5))
+            ]
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(run, 'viewing', viewing), patch('builtins.print'):
+            root = Path(tmp)
+            (root / 'frames.json').write_text(json.dumps({'targets': [1, 2, 3, 4, 5]}))
+            run.run(root, '4', 0, 1, '')
+            rows = json.loads((root / '4.json').read_text())['trials']
+            for engine in ('0.2.0', 'sequential'):
+                times = [s['seek_s'] for r in rows if r['engine'] == engine for s in r['samples']]
+                self.assertEqual(times, [None, 1, 2, None, 3, 4, 5])
