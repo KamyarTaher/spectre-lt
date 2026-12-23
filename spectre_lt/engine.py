@@ -1892,13 +1892,13 @@ class LtEngine:
         with self.lock:
             if not self.direct:
                 return
+            self._late_thread.start()  # First: shutdown() waits for it as soon as the module is out of use.
             self.direct = False
         log.warning('Native scheduler given up: %s', str(exc).partition('\n')[0])
         with contextlib.suppress(Exception):
             _swarm.give_up(str(exc))
         with contextlib.suppress(Exception):
             self.session.apply_settings(self._plain)
-        self._late_thread.start()
         for mt in self._iter_mts():
             with mt.cond:
                 mt.last_order = mt.last_prios = None

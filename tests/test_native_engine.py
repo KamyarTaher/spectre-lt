@@ -656,6 +656,19 @@ class NativeEngineTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'broken'):
             self.native.attach(self.engine.session)  # Nor does the next engine of this process use it.
 
+    def test_a_module_that_fails_while_the_engine_ends(self):
+        self.addCleanup(self.native.give_up, '')
+        self.start(self.big)
+        reached, go_on = threading.Event(), threading.Event()
+        self.addCleanup(go_on.set)
+        engine._swarm.give_up = lambda _: reached.set() or go_on.wait(10)
+        failing = threading.Thread(target=self.engine._leave_native, args=('broken',))
+        failing.start()
+        self.assertTrue(reached.wait(5))
+        self.engine.shutdown()  # It waits for the thread of the ordinary scheduler.
+        go_on.set()
+        failing.join()
+
     def test_no_dht_for_those_who_switched_it_off(self):
         lookups = []
 
