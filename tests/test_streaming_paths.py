@@ -2,6 +2,7 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import errno
+import gc
 import hashlib
 import inspect
 import itertools
@@ -18,6 +19,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from urllib.request import Request, urlopen
+import weakref
 
 from spectre_lt import _matroska, _ram, engine
 from spectre_lt.config import Config, PLAY_BUFFER_DL_LIMIT, PLAY_UPLOAD_RATE_LIMIT
@@ -582,6 +584,19 @@ class StreamingPaths(unittest.TestCase):
             self.mt.guard_timer = later = Mock()
             old()
             self.assertIs(self.mt.guard_timer, later)
+
+    def test_a_film_that_is_gone_does_not_wait_for_the_garbage_collector(self):
+        self.addCleanup(gc.enable)
+        gc.disable()
+        with self.mt.cond:
+            self.eng._schedule_expansion_locked(self.mt, 0.01)
+            timer = self.mt.guard_timer
+        timer.join(5)
+        self.assertIsNone(self.mt.guard_timer)
+        gone = weakref.ref(self.mt)
+        del timer
+        self.install()
+        self.assertIsNone(gone())
 
     def test_tail_request_without_cursor_option_does_not_move_the_picture(self):
         self.eng.seek_hint(HASH, 'r', 10 * MIB)

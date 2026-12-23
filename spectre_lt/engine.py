@@ -2806,7 +2806,8 @@ class LtEngine:
     def _schedule_expansion_locked(self, mt, delay):
         def expand():
             with mt.cond:
-                if mt.guard_timer is not timer:
+                # Not by its name: a timer that refers to itself keeps the film until the garbage collector comes.
+                if mt.guard_timer is not threading.current_thread():
                     return
                 mt.guard_timer = None
                 if mt.stopping or mt.removed or self.shutdown_ev.is_set():
@@ -2824,9 +2825,9 @@ class LtEngine:
                     self._schedule_expansion_locked(mt, min(pending))
             self._apply_window(mt)
 
-        timer = mt.guard_timer = threading.Timer(delay, expand)
-        timer.daemon = True
-        timer.start()
+        mt.guard_timer = threading.Timer(delay, expand)
+        mt.guard_timer.daemon = True
+        mt.guard_timer.start()
 
     def _on_tracker_reply(self, alert):
         mt = self._find_by_alert(alert)

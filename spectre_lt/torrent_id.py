@@ -77,6 +77,8 @@ def _decode(raw):
         return obj, info
     except (IndexError, KeyError, OverflowError) as exc:
         raise ValueError('Malformed bencoded torrent') from exc
+    finally:
+        read = None  # It refers to itself, and with it the torrent would stay until the garbage collector comes.
 
 
 def _reject_symlink_entry(attrs):

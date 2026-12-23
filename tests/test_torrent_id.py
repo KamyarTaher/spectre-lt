@@ -1,6 +1,9 @@
 """Unit tests for spectre_lt.torrent_id bencode parsing and infohash extraction."""
 import base64
+import contextlib
+import gc
 import hashlib
+import sys
 import unittest
 
 from spectre_lt import torrent_id
@@ -136,6 +139,16 @@ class TorrentIdTests(unittest.TestCase):
             torrent_id.magnet_ids('https://example.org/not-a-magnet')
         with self.assertRaises(ValueError):
             torrent_id.magnet_ids('magnet:?dn=BigBuckBunny')
+
+    def test_a_torrent_that_has_been_read_does_not_wait_for_the_garbage_collector(self):
+        self.addCleanup(gc.enable)
+        gc.disable()
+        good, *_ = make_v1_single_torrent()
+        for raw in (good, good + b'e'):
+            before = sys.getrefcount(raw)
+            with contextlib.suppress(ValueError):
+                torrent_id.inspect(raw)
+            self.assertEqual(sys.getrefcount(raw), before)
 
     def test_malformed_bencode_rejected(self):
         bad_payloads = [
