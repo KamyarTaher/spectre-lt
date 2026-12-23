@@ -480,6 +480,39 @@ class NativeEngineTests(unittest.TestCase):
         self.assertIn(first, [(piece, block) for _, what, piece, block in mute.heard if what == CANCEL])
         self.assertGreater(mute.requests().count(first), 1)
 
+    def test_what_libtorrent_asks_of_peers_on_parole_does_not_hold_the_viewer(self):
+        """After a bad piece libtorrent picks a whole piece for everybody who had a part in it, sends those requests bit by bit, and
+        again when they are cancelled. A viewer who looked for a place got nothing meanwhile."""
+        for fast in (True, False):
+            with self.subTest(fast=fast):
+                spoil = threading.Event()
+                spoil.set()
+                bad = Stranger(self, self.big, lambda peer, *block: spoil.is_set() and peer.give(*block, garbage=True), pace=0.004)
+                good = [Stranger(self, self.big, pace=0.01, fast=fast) for _ in range(2)]
+                self.start(self.big, bad, *good)
+                handle = self.mt.handle
+
+                def busy_on_parole():
+                    state = {p.ip: p for p in handle.get_peer_info()}
+                    return all(peer.address in state and state[peer.address].flags & lt.peer_info.on_parole
+                               and state[peer.address].download_queue_length > 4 for peer in good)
+
+                self.until(busy_on_parole, 20)
+                spoil.clear()
+                bad.say(CHOKE)
+                time.sleep(0.1)
+                before, viewer = [len(peer.requests()) for peer in good], self.viewer()
+                for n in range(10):
+                    began = time.monotonic()
+                    with contextlib.suppress(InterruptedError):
+                        viewer.read((20 + n) * MIB, MIB, cancelled=lambda: time.monotonic() > began + 0.1)
+                self.read(viewer, 25 * MIB, 2 * MIB, 10)
+                for peer, n in zip(good, before):
+                    asked = collections.Counter(what for what in peer.requests()[n:] if 1 < what[0] < 20)
+                    self.assertLessEqual(max(asked.values(), default=0), 1)
+                viewer.close()
+                self.engine.shutdown()
+
     def test_a_block_that_is_arriving_is_not_cancelled(self):
         """It is too late for that. And libtorrent takes a cancelled block off the list of a peer that cannot refuse: it threw
         away what still came of it, and counted it as under way for ever."""

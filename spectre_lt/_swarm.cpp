@@ -201,6 +201,7 @@ struct member final : lt::peer_plugin
 	void hurry();
 	void ask(lt::peer_request const& r);
 	void cancel(lt::peer_request const& r);
+	void off_parole();
 	void pass();
 	bool over(lt::peer_request r, fate how, request* found = nullptr);
 	void leave();
@@ -555,6 +556,7 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 	bool reads = false;  // somebody does
 	bool full = false;  // the disk is
 	bool due = false;  // share_out() is
+	bool theirs = false;  // libtorrent has asked for something that no reader needs
 	bool failing = false;
 	std::shared_ptr<lt::torrent_info const> info;
 	int block_size = 0x4000;
@@ -635,8 +637,16 @@ void member::cancel(lt::peer_request const& r)
 		over(r, fate::cancelled);
 		return;
 	}
+	off_parole();
 	pass();
 	peer_access::cancel(peer, r);
+}
+
+// After a bad piece libtorrent asks everybody who had a part in it again for whatever they refuse, or we cancel. It finds the
+// culprit by leaving each of them alone with a piece. While somebody reads that rests, like its picker.
+void member::off_parole()
+{
+	if (auto* const p = peer.peer_info_struct()) p->on_parole = false;
 }
 
 // ---- The life of a request. It begins here, also when it is one of libtorrent's own picker,
@@ -653,6 +663,9 @@ void member::sent_request(lt::peer_request const& r)
 		}
 		asked.push_back({r, now, received, asking});
 		if (auto* const b = s.find(r)) b->from.push_back(this);
+		if (asking || !s.asks() || s.in_order(r)) return;
+		s.theirs = true;
+		s.share_out_soon();
 	});
 }
 
@@ -714,6 +727,7 @@ bool member::on_reject(lt::peer_request const& r)
 {
 	return owner->guarded([&](swarm& s)
 	{
+		if (s.reads) off_parole();
 		if (!fast) return;  // The peer cannot say that. libtorrent does, with each cancel and after a choke.
 		if (!take(cancelled, r)) over(r, fate::refused);
 		s.let_go(*this);
@@ -1111,6 +1125,9 @@ bool swarm::give(member& m, moment const now)
 void swarm::share_out()
 {
 	if (!asks()) return;
+	// What libtorrent had picked before the viewer came goes out bit by bit. For a peer on parole that is a whole piece.
+	if (std::exchange(theirs, false)) for (auto* const m : members)
+		cancel(*m, [&](member::request const& q) { return !q.ours && !in_order(q.what); });
 	auto const now = steady::now();
 	std::vector<member*> able;
 	for (auto* const m : members)
