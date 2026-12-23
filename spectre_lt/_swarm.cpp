@@ -1175,11 +1175,15 @@ struct waiting
 	int urgent = 0;
 };
 
+using states = std::vector<std::pair<int, std::string>>;  // unfinished pieces, with a byte for the state of each block
+using question = std::shared_ptr<std::promise<states>>;
+
 struct registry
 {
 	std::mutex mutex;
 	std::map<lt::torrent_handle, std::weak_ptr<swarm>> swarms;
 	std::map<lt::torrent_handle, waiting> orders;  // that libtorrent's thread has not taken yet
+	std::multimap<lt::torrent_handle, question> questions;  // that it has not answered yet
 } known;
 
 std::shared_ptr<swarm> find_swarm(lt::torrent_handle const& handle)
@@ -1302,6 +1306,74 @@ void read_order(lt::torrent_handle handle, boost::python::list const& ranges, in
 	}
 }
 
+// The unfinished pieces of a torrent, with the state of their blocks: [(piece, bytes)]. libtorrent keeps the blocks of all
+// torrents in a single buffer, and its own binding reads that after the call. By then compare() may have filled it anew,
+// and moved it. So with this plugin they are copied in libtorrent's thread, where nothing comes between.
+boost::python::list partial_pieces(lt::torrent_handle handle)
+{
+	auto const mine = std::make_shared<std::promise<states>>();
+	auto future = mine->get_future();
+	auto const forget = [&]
+	{
+		std::lock_guard<std::mutex> lock(known.mutex);
+		for (auto it = known.questions.begin(); it != known.questions.end();)
+			it = it->second == mine ? known.questions.erase(it) : std::next(it);
+	};
+	{
+		std::lock_guard<std::mutex> lock(known.mutex);
+		known.questions.emplace(handle, mine);
+	}
+	try
+	{
+		// It carries nothing with it, see read_order().
+		handle.add_extension([](lt::torrent_handle const& h, lt::client_data_t) -> std::shared_ptr<lt::torrent_plugin>
+		{
+			for (;;)
+			{
+				question next;
+				{
+					std::lock_guard<std::mutex> lock(known.mutex);
+					auto const found = known.questions.find(h);
+					if (found == known.questions.end()) return {};
+					next = std::move(found->second);
+					known.questions.erase(found);
+				}
+				try
+				{
+					states all;
+					for (auto const& p : h.get_download_queue())
+					{
+						std::string blocks(std::size_t(p.blocks_in_piece), '\0');
+						for (int i = 0; i < p.blocks_in_piece; ++i) blocks[std::size_t(i)] = char(p.blocks[i].state);
+						all.emplace_back(static_cast<int>(p.piece_index), std::move(blocks));
+					}
+					next->set_value(std::move(all));
+				}
+				catch (...) { next->set_exception(std::current_exception()); }
+			}
+		});
+	}
+	catch (...)  // The torrent is gone.
+	{
+		forget();
+		throw;
+	}
+	auto status = std::future_status::timeout;
+	Py_BEGIN_ALLOW_THREADS
+	status = future.wait_for(std::chrono::seconds(5));
+	Py_END_ALLOW_THREADS
+	if (status != std::future_status::ready)
+	{
+		forget();
+		throw std::runtime_error("libtorrent's thread does not answer");
+	}
+	boost::python::list result;
+	for (auto const& [piece, blocks] : future.get())
+		result.append(boost::python::make_tuple(piece, boost::python::object(boost::python::handle<>(
+			PyBytes_FromStringAndSize(blocks.data(), Py_ssize_t(blocks.size()))))));
+	return result;
+}
+
 // What the plugin holds of a torrent, for tests and for whoever looks for a leak. Waits for libtorrent's thread.
 boost::python::dict look(lt::torrent_handle handle)
 {
@@ -1346,6 +1418,7 @@ BOOST_PYTHON_MODULE(_swarm)
 	boost::python::def("failure", failure);
 	boost::python::def("give_up", give_up);
 	boost::python::def("start_over", start_over);
+	boost::python::def("partial_pieces", partial_pieces);
 	boost::python::def("look", look);
 	boost::python::def("library", library);
 #ifdef MEMORY_RUNS_OUT

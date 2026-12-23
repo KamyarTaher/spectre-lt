@@ -279,7 +279,8 @@ class NativeEngineTests(unittest.TestCase):
             self.native.read_order(handle, ranges, waited)
 
         module = patch.object(engine, '_swarm', SimpleNamespace(
-            attach=self.native.attach, read_order=read_order, failure=self.native.failure, give_up=self.native.give_up))
+            attach=self.native.attach, read_order=read_order, failure=self.native.failure, give_up=self.native.give_up,
+            partial_pieces=self.native.partial_pieces))
         module.start()
         self.addCleanup(module.stop)
         self.engine = engine.LtEngine(config, apply_loopback_rate_limit=limits, on_complete=on_complete, extra_settings={
