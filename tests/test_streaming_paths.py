@@ -1019,6 +1019,55 @@ class StreamingPaths(unittest.TestCase):
         pf.read(9 * MIB, 10)
         self.assertEqual(pf._cursor_epoch, epoch + 1)
 
+    def test_going_back_to_the_start_asks_for_what_follows(self):
+        # A player reads the header again at every jump, so a read from what is already there moves nothing.
+        # One that goes on and waits is a viewer who went back.
+        for verified in (True, False):
+            with self.subTest(verified=verified):
+                self.install()
+                self.mt.blocks = {}
+                rpc = LocalRPC(self.eng)
+                pf = LtPieceFile(HASH, meta=self.t.metadata_dict(self.mt), reader_id='r', rpc_client=rpc,
+                                 verified=verified)
+                self.addCleanup(pf.close)
+                if verified:
+                    self.t.file_path.write_bytes(b'b' * MIB)
+                    with self.mt.cond:
+                        self.t.disk_verified.add(0)
+                        self.mt.record_verified_locked(0, time.monotonic())
+                else:
+                    self.write_blocks(0, range(8))
+                there = MIB if verified else 8 * 16384
+                self.assertEqual(pf.read(0, there), b'b' * there)
+                pf.seek_hint(20 * MIB)
+
+                gone = threading.Event()
+
+                def header():
+                    for _, _, end in pf.chunks(0, 3 * MIB, cancelled=gone.is_set):
+                        if end == there:
+                            gone.set()  # The player has what it wanted and closes the connection.
+
+                with self.assertRaises(InterruptedError):
+                    header()
+                self.assertEqual(self.t.reader_cursors, {'r': 20})
+                self.assertEqual(self.window()[0][20], 7)
+
+                left = threading.Event()
+                with ThreadPoolExecutor(1) as pool:
+                    back = pool.submit(lambda: list(pf.chunks(0, 3 * MIB, cancelled=left.is_set)))
+                    limit = time.monotonic() + 2
+                    missing = there // MIB
+                    try:
+                        while self.t.reader_cursors != {'r': missing} and time.monotonic() < limit:
+                            time.sleep(0.005)
+                        cursors, wanted = dict(self.t.reader_cursors), self.window()[0][missing]
+                    finally:
+                        left.set()
+                    with self.assertRaises(InterruptedError):
+                        back.result(2)
+                self.assertEqual((cursors, wanted), ({'r': missing}, 7))
+
     def test_unverified_reader_recovers_from_a_failed_snapshot(self):
         self.write_blocks(5, [0])
         self.mt.blocks = None
