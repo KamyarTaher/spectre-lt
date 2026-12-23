@@ -553,37 +553,44 @@ class NativeEngineTests(unittest.TestCase):
                 self.engine.shutdown()
 
     def test_a_second_request_for_a_block_is_cancelled_when_the_first_is_answered(self):
-        """The viewer has jumped away and come back while the block was arriving."""
-        block, half, again = (8, 0), threading.Event(), threading.Event()
+        """The viewer has jumped away and come back while the block was arriving, and perhaps jumped away again."""
+        block = 8, 0
+        for fast, places in itertools.product((True, False), ((2, 8, 20, 8), (2, 8, 20, 8, 20))):
+            with self.subTest(fast=fast, places=places):
+                half, again = threading.Event(), threading.Event()
 
-        def answer(peer, *what):
-            if what != block:
-                return peer.give(*what)
-            if half.is_set():
-                peer.free = time.monotonic() + 3
-                again.set()
-                return peer.give(*what)
-            data = self.big.block(*what)
-            message = struct.pack('>IBII', 9 + len(data), PIECE, *block) + data
-            peer._put(message[:9000], key=what)
-            peer._put(message[9000:], time.monotonic() + 1.5)
-            half.set()
+                def answer(peer, *what):
+                    if what != block:
+                        return peer.give(*what)
+                    if half.is_set():
+                        peer.free = time.monotonic() + 3
+                        again.set()
+                        return peer.give(*what)
+                    data = self.big.block(*what)
+                    message = struct.pack('>IBII', 9 + len(data), PIECE, *block) + data
+                    peer._put(message[:9000], key=what)
+                    peer._put(message[9000:], time.monotonic() + 1.5)
+                    half.set()
 
-        peer = Stranger(self, self.big, answer, pace=0.002)
-        self.start(self.big, peer)
-        handle = self.mt.handle
-        for piece in (2, 8, 20, 8):
-            self.native.read_order(handle, [(piece, 0, 64)], 1)
-            if piece == 2:
-                self.until(lambda: handle.have_piece(2), 10)
-            else:
-                self.assertTrue(half.wait(5))
-                time.sleep(0.1)
-        self.assertTrue(again.wait(5))
-        self.until(lambda: handle.have_piece(8), 10)
-        self.assertEqual((peer.requests().count(block), peer.cancels().count(block)), (2, 1))
-        time.sleep(1)
-        self.assertEqual(handle.status().total_redundant_bytes, 0)
+                peer = Stranger(self, self.big, answer, pace=0.002, fast=fast)
+                self.start(self.big, peer)
+                handle = self.mt.handle
+                for piece in places:
+                    self.native.read_order(handle, [(piece, 0, 64)], 1)
+                    if piece == 2:
+                        self.until(lambda: handle.have_piece(2), 10)
+                    else:
+                        self.assertTrue(half.wait(5))
+                        time.sleep(0.1)
+                self.assertTrue(again.wait(5))
+                self.until(lambda: handle.have_piece(places[-1]), 10)
+                handle.prioritize_pieces([0] * self.big.count)
+                self.native.read_order(handle, [], 0)
+                self.until(lambda: not peer.owed, 5)
+                time.sleep(0.3)
+                self.assertEqual((peer.requests().count(block), peer.cancels().count(block)), (2, 1))
+                self.assertEqual((handle.status().total_redundant_bytes, [p.queue_bytes for p in handle.get_peer_info()]), (0, [0]))
+                self.engine.shutdown()
 
     def test_a_peer_that_takes_two_requests_never_has_more(self):
         def order(*pieces):
