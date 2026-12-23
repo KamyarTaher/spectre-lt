@@ -301,13 +301,23 @@ class UnverifiedReadTests(unittest.TestCase):
         with self.daemon() as (eng, client):
             mt, pf = self.reader(eng, client)
             mt.handle.connect_peer(('127.0.0.1', slow.listen_port()))
-            while not any(block['state'] == 1 for piece in mt.handle.get_download_queue() for block in piece['blocks']):
+
+            def asked():
+                if eng.direct:  # What the native scheduler asks for does not show in the download queue.
+                    return any(not int(p.flags) & lt.peer_info.remote_choked for p in mt.handle.get_peer_info())
+                return any(b['state'] == 1 for piece in mt.handle.get_download_queue() for b in piece['blocks'])
+
+            while not asked():
                 time.sleep(0.02)
             mt.handle.connect_peer(('127.0.0.1', fast.listen_port()))
+            began = time.monotonic()
             with self.assertLogs('spectre_lt.engine', 'INFO') as logs:
                 self.assertEqual(pf.read(0, self.PIECE), self.payload[:self.PIECE])
                 logging.getLogger('spectre_lt.engine').info('read')
-            self.assertTrue(any('asked again' in line for line in logs.output), logs.output)
+            if eng.direct:
+                self.assertLess(time.monotonic() - began, 3.8)
+            else:
+                self.assertTrue(any('asked again' in line for line in logs.output), logs.output)
 
     @writes_blocks
     def test_corrupt_block_may_be_read_once_and_the_file_ends_up_right(self):

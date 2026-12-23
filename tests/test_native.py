@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import Mock, patch
 import urllib.parse
 
 try:
@@ -28,7 +29,7 @@ try:
 except ImportError:
     lt = None
 
-from spectre_lt import build_native
+from spectre_lt import build_native, engine
 from spectre_lt.config import Config
 from spectre_lt.engine import build_settings
 
@@ -376,6 +377,25 @@ class NativeTests(unittest.TestCase):
             for viewer in viewers:
                 viewer.join()
         self.assertFalse(errors)
+
+    def test_an_engine_whose_module_does_not_fit_works_without_it(self):
+        def refuse(session):
+            raise TypeError('Python argument types did not match\nsecond line')
+
+        config = Config(*(self.root / 'engine' / name for name in ('state', 'data', 'tmp', 'sock')),
+                        listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False)
+        for module, missing in ((Mock(attach=refuse), None), (None, ImportError('built for libtorrent 1.0'))):
+            with (patch.object(engine, '_swarm', module), patch.object(engine, '_swarm_missing', missing, create=True),
+                  self.assertLogs('spectre_lt.engine', 'WARNING') as logs):
+                eng = engine.LtEngine(config)
+                try:
+                    self.assertFalse(eng.direct)
+                    self.assertFalse(eng.health()['native_scheduler'])
+                    self.assertTrue(eng._late_thread.is_alive())
+                finally:
+                    eng.shutdown()
+            self.assertIn('Native scheduler not in use', logs.output[0])
+            self.assertNotIn('second line', ''.join(logs.output))
 
     def test_a_piece_that_is_gone_is_fetched_again(self):
         self.client(self.seed())

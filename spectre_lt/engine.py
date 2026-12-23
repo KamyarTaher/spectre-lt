@@ -34,6 +34,11 @@ try:
 except ImportError:  # pragma: no cover - guarded for environments without python3-libtorrent
     lt = None
 
+try:
+    from spectre_lt import _swarm
+except ImportError as exc:  # Not built, or built for another libtorrent. See build_native.py.
+    _swarm, _swarm_missing = None, exc
+
 from spectre_lt import _matroska
 from spectre_lt._ram import VerifiedRAM, WaitingSlice
 from spectre_lt.config import (
@@ -71,6 +76,9 @@ MIN_READ_AHEAD = 1024**2
 READ_AHEAD_SECONDS = 0.2
 FAST_RATE = 2 * MIN_READ_AHEAD / READ_AHEAD_SECONDS
 NEXT_DEADLINE_MS = 1500
+PICTURE_BYTES = 1024**2         # what a player reads from the keyframe on before it shows a picture, at least
+ORDER_STEP = 256 * 1024         # how far a reader moves within a piece before the order of blocks follows
+INDEX_BYTES = 1024**2           # of an index whose size is not known yet
 AIM_SECONDS = 2.5               # how long an aimed position stays wanted without a new sign
 ALONE_SECONDS = 2.0             # without a single peer before uTP is tried as well
 # Where the DHT is entered. libtorrent itself knows only the last one, which tells whoever asks again three nodes.
@@ -406,6 +414,7 @@ class FileTarget:
         self.cache_enabled = intent == 'play'
         self.cues_offset = None
         self.cues_end = None
+        self.cues_hint = None  # the same from a start of the file without a hash yet: good for an order of blocks only
         self._cues_header = b''
         self._opening = b''
         self.prefix = 0
@@ -422,6 +431,9 @@ class FileTarget:
         self.landing_windows = {}  # reader -> tuple of pieces needed for first cuts after a seek
         self.aims = {}  # reader -> (byte, expiry): where the viewer points before deciding to seek
         self.early_pieces = set()  # handed to an unverified reader and not verified yet
+        self.early_readers = set()  # those that take blocks before the hash of their piece
+        self.tail_blocks = {}  # (reader, request) -> the bytes of the index it waits for, for such readers
+        self.ordered_at = {}  # reader -> its position in the last order of blocks
         self.landings = {}  # reader -> (piece, time, session bytes): a wait to report once it is over
         self.playback_bps = 0.0
         self.container_bps = 0
@@ -518,7 +530,7 @@ class FileTarget:
         return pieces
 
     def drop_tail(self, rid, token=None, *, all_requests=False):
-        for mapping in (self.tail_requests, self.tail_wait_pieces):
+        for mapping in (self.tail_requests, self.tail_wait_pieces, self.tail_blocks):
             for key in list(mapping):
                 if key == (rid, token) or (all_requests and key[0] == rid):
                     del mapping[key]
@@ -725,6 +737,7 @@ class ManagedTorrent:
         self.piece_length = 0
         self.total_size = 0
         self.is_pack = False
+        self.web_seeded = False
         self.tracker_urls = []
 
         if ti is not None:
@@ -754,6 +767,7 @@ class ManagedTorrent:
         self.proof_only = set()  # failed a hash or left half done by an earlier run: never served unverified
         self.guard_timer = None
         self.last_prios = None
+        self.last_order = None
         self.play_baseline = None
         self.window_dirty = False
         self.stopping = False
@@ -792,6 +806,7 @@ class ManagedTorrent:
         self.piece_length = int(ti.piece_length())
         self.total_size = int(ti.total_size())
         video_count = sum(1 for i in range(self.num_files) if torrent_id.is_video_name(fs.file_path(i)))
+        self.web_seeded = bool(getattr(ti, 'web_seeds', list)())
         self.is_pack = video_count > 1
         self.tracker_urls = [t.url for t in ti.trackers() if getattr(t, 'url', '')]
         fidx = int(file_index or 0)
@@ -1145,6 +1160,79 @@ def compute_window_locked(mt, file_prios=()):
     return prios, deadlines
 
 
+def reading_order_locked(mt, prios):
+    """(ranges, waited): the blocks of a torrent in the order its readers need them, for the native scheduler.
+
+    A range is (piece, first block, end). The first `waited` ranges hold what a reader is stopped at and what
+    a picture needs after it. Then come the rest of its piece and the other pieces of the window. The list is
+    empty when nobody reads: libtorrent then downloads by itself.
+    """
+    size = min(BLOCK, mt.piece_length)
+    width = mt.piece_length
+
+    def end_of(p):
+        return -(-min(width, mt.total_size - p * width) // size)
+
+    def cut(t, start, stop):
+        """The blocks that hold these bytes of a file."""
+        a, b = t.file_offset + start, t.file_offset + stop
+        return [(p, max(0, a - p * width) // size, min(end_of(p), -(-(b - p * width) // size)))
+                for p in range(a // width, (b - 1) // width + 1)]
+
+    waited, index, rest = [], [], []
+    if not mt.all_readers:
+        return [], 0
+    for t in mt.targets.values():
+        if t.complete or t.intent not in ('play', 'manual'):
+            continue
+        # The first jump reads the index at the end of the file. It is small: fetch it behind the first picture.
+        cues = t.cues_offset if t.cues_offset is not None else t.cues_hint
+        if cues is not None and t.readers:
+            whole = t.readers - t.early_readers
+            index += [(p, 0, end_of(p)) if whole or p in mt.proof_only or p in t.shared_pieces else (p, first, end)
+                      for p, first, end in cut(t, cues, min(t.file_size, t.cues_end or cues + INDEX_BYTES))]
+        for key, pieces in t.tail_wait_pieces.items():
+            waited += cut(t, *t.tail_blocks[key]) if key in t.tail_blocks else [(p, 0, end_of(p)) for p in pieces]
+        for rid in t.readers:
+            p = t.reader_cursors.get(rid, t.frontier_piece)
+            if p > t.last_piece or t.available(p):
+                t.ordered_at.pop(rid, None)
+                continue
+            # A player reads the index again at every jump. Its position can wait, but what is under way there goes on.
+            first_of_all = rest if any(key[0] == rid for key in t.tail_wait_pieces) else waited
+            offset = max(t.span(p)[0], t.reader_offsets.get(rid, 0))
+            t.ordered_at[rid] = offset
+            seconds = t.reader_seconds.get(rid, FIRST_CUTS_SECONDS)
+            stop = min(t.file_size, offset + max(PICTURE_BYTES, seconds * int(t.playback_bps or t.container_bps)))
+            for q, first, end in cut(t, offset, stop):
+                if rid in t.early_readers and q not in mt.proof_only and q not in t.shared_pieces:
+                    first_of_all.append((q, first, end))
+                    rest += [(q, end, end_of(q)), (q, 0, end_of(q))]
+                else:
+                    first_of_all.append((q, 0, end_of(q)))
+    # Pieces behind the reader, like the first one of the film, only need their hash. They come last.
+    here = min((t.reader_cursors.get(rid, t.frontier_piece) for t in mt.targets.values() for rid in t.readers),
+               default=0)
+    ahead = [(p, 0, end_of(p)) for p in sorted((p for p, prio in enumerate(prios) if prio),
+                                               key=lambda p: (prios[p] != 7, p < here, p))]
+    ahead = [r for r in ahead if r[0] not in mt.verified_all and r not in waited][:64]
+    # The whole of a large piece can take seconds. Then the next two pieces of the film go first.
+    at = 0 if sum(end - first for _, first, end in index) * size <= 4 * 1024**2 else 2
+    # Reads beside the picture, of subtitles for example, come right behind it.
+    beside = [r for p, b in mt.quiet_waits.values() for r in ((p, b or 0, end_of(p)), (p, 0, b or 0))]
+    # A block has one place, the first: a peer too slow for what is waited for must not find it again further on.
+    order, taken, urgent = [], {}, 0
+    for n, (p, first, end) in enumerate(waited + beside + ahead[:at] + index + rest + ahead[at:], 1):
+        parts = [(first, end)] if first < end and p not in mt.verified_all else []
+        for a, b in taken.get(p, ()):
+            parts = [(x, y) for c, d in parts for x, y in ((c, min(d, a)), (max(c, b), d)) if x < y]
+        order += [(p, *part) for part in parts]
+        taken.setdefault(p, []).extend(parts)
+        if n <= len(waited):
+            urgent = len(order)
+    return order, urgent
+
+
 def can_send(peer, idx):
     flags = int(peer.flags)
     return not flags & IDLE_PEER and bool(flags & SEED or (idx < len(have := peer.pieces) and have[idx]))
@@ -1200,6 +1288,8 @@ class Stall:
 class LtEngine:
     """Standalone libtorrent 2.0 streaming and seeding engine."""
 
+    direct = False  # the native scheduler asks the peers for the blocks of the readers
+
     def __init__(
         self,
         config=None,
@@ -1242,6 +1332,17 @@ class LtEngine:
             family = socket.AF_UNSPEC if '[' in cfg['listen_interfaces'] else socket.AF_INET
             cfg['dht_bootstrap_nodes'] = _dht_addresses(cfg['dht_bootstrap_nodes'], family)
         self.session = lt.session(cfg)
+        if _swarm is None and isinstance(_swarm_missing, ModuleNotFoundError):
+            log.info('No native scheduler, starts and jumps take longer. '
+                     'To build it: python3 -m spectre_lt.build_native')
+        else:
+            try:
+                if _swarm is None:
+                    raise _swarm_missing
+                _swarm.attach(self.session)
+                self.direct = True
+            except Exception as exc:  # Built for another libtorrent than the one Python has loaded.
+                log.warning('Native scheduler not in use: %s', str(exc).partition('\n')[0])
         self._blocks_lock = threading.Lock()
         self._queue_lock = threading.Lock()
         self._blocks_until = 0.0  # block alerts are on until then, 0 while they are off
@@ -1289,7 +1390,8 @@ class LtEngine:
         self._pump_thread.start()
         self._verify_thread.start()
         self._supervise_thread.start()
-        self._late_thread.start()
+        if not self.direct:
+            self._late_thread.start()
         self._lifecycle_thread.start()
 
         if load_persistent:
@@ -1661,6 +1763,8 @@ class LtEngine:
             file_prios = list(handle.get_file_priorities()) if need_files else ()
         except Exception:
             file_prios = ()
+        if self.direct and self._apply_order(mt, handle, file_prios, force or full):
+            return
         with mt.cond:
             if mt.stopping or mt.removed or mt.handle is not handle:
                 return
@@ -1732,6 +1836,71 @@ class LtEngine:
             mt.window_dirty = False
         if idle:
             self._call_peers(mt, handle)
+
+    def _apply_order(self, mt, handle, file_prios, full):
+        """The window for the native scheduler: the blocks its readers need, in order.
+
+        libtorrent's picker rests while there is an order, so nothing needs a deadline, what a reader leaves
+        behind is cancelled block by block, and priorities only say which peers are of use. Returns False when
+        nobody reads: then nothing differs from an engine without the native scheduler.
+        """
+        with mt.cond:
+            if mt.stopping or mt.removed or mt.handle is not handle:
+                return True
+            if not mt.all_readers and not mt.last_order:
+                return False  # Nobody reads, and there is nothing to hand back.
+            prios, _ = compute_window_locked(mt, file_prios)
+            order = reading_order_locked(mt, prios)
+            if mt.web_seeded:
+                for p, *_ in order[0]:
+                    prios[p] = prios[p] or 1
+            elif order[0]:
+                # libtorrent tells a peer whenever it has nothing we want, and the peer chokes. With a window that
+                # moves, that happens to everyone who lacks some pieces, again and again. So the whole file stays
+                # wanted while somebody reads it. (Not with web seeds: they are asked by libtorrent's own picker.)
+                for t in mt.targets.values():
+                    if t.readers and not t.complete:
+                        prios[t.first_piece:t.last_piece + 1] = [1] * (t.last_piece - t.first_piece + 1)
+            last = mt.last_prios if len(mt.last_prios or ()) == len(prios) else None
+            idle = not any(mt.last_prios or ()) and any(prios)
+            changed = () if last is None else [p for p, (a, b) in enumerate(zip(last, prios)) if a != b]
+            full = full or mt.window_dirty or last is None or len(changed) > 64
+            new = order != mt.last_order and (order[0] or mt.last_order) or full and order[0]
+            deadlines = bool(mt.active_deadlines and order[0])
+        try:
+            if deadlines:  # From a time without a reader.
+                handle.clear_piece_deadlines()
+            if new:
+                _swarm.read_order(handle, *order)
+            if order[0]:
+                if full:
+                    handle.prioritize_pieces(prios)
+                else:
+                    # Enable newly selected pieces before filtering old selections.
+                    for p in sorted(changed, key=lambda i: -prios[i]):
+                        handle.piece_priority(p, prios[p])
+        except Exception as exc:
+            with mt.cond:
+                mt.last_prios = None
+                mt.window_dirty = True
+            log.debug('Window apply skipped for %s: %s', mt.hash[:8], type(exc).__name__)
+            return True
+        if not order[0]:
+            with mt.cond:
+                mt.last_order = None
+            return False
+        with mt.cond:
+            mt.last_prios = prios
+            mt.last_order = order
+            mt.window_dirty = False
+            if deadlines:
+                mt.active_deadlines.clear()
+                mt.deadline_due.clear()
+                mt.armed_pieces.clear()
+                mt.urgent.clear()
+        if idle:
+            self._call_peers(mt, handle)
+        return True
 
     def _late_loop(self):
         """Take back the blocks a reader waits for once only slow peers hold them.
@@ -2365,8 +2534,14 @@ class LtEngine:
                 return None
             target.early_pieces.add(idx)
             landed = bool(target.landings)
+            hinted = not start and self.direct and target.cues_offset is None and target.cues_hint is None
+            if hinted:
+                target.cues_hint = _matroska.cues_offset(data[:_matroska.OPENING_LIMIT], target.file_size)
+                hinted = target.cues_hint is not None
         if landed:
             self._report_landings(mt)
+        if hinted:
+            self._apply_window(mt)
         return data
 
     def _on_piece_finished(self, alert):
@@ -2384,7 +2559,8 @@ class LtEngine:
                 mt.resume_dirty = True
                 return
             if idx not in matching[0].shared_pieces:
-                self._queue_disk_locked(mt, matching[0], idx, blocking=idx in mt.armed_pieces)
+                waited = idx in mt.armed_pieces or any(idx == piece for piece, _ in mt.waits.values())
+                self._queue_disk_locked(mt, matching[0], idx, blocking=waited)
                 return
             if all(idx in t.verified for t in matching):
                 return
@@ -3509,6 +3685,8 @@ class LtEngine:
                 t.reader_seconds.pop(rid, None)
                 t.landing_windows.pop(rid, None)
                 t.reader_offsets.pop(rid, None)
+                t.ordered_at.pop(rid, None)
+                t.early_readers.discard(rid)
                 t.aims.pop(rid, None)
                 t.landings.pop(rid, None)
                 t.drop_tail(rid, all_requests=True)
@@ -3673,6 +3851,11 @@ class LtEngine:
         idx, rid = int(piece_index), str(reader_id)
         key = rid, str(request_id) if request_id is not None else None
         stale = {'ok': True, 'stale': True, 'ready': False}
+        if track_cursor and not probe:
+            with mt.cond:
+                target = mt.target_for(file_index=file_index, reader_id=rid)
+                if target is not None:
+                    (target.early_readers.discard if verified else target.early_readers.add)(rid)
         if seek_offset is not None and track_cursor:
             hint = self.seek_hint(infohash, rid, int(seek_offset), file_index=file_index, cursor_epoch=cursor_epoch)
             if hint.get('stale') or not hint.get('ok'):
@@ -3712,10 +3895,16 @@ class LtEngine:
                 if read_offset is not None or not a <= target.reader_offsets.get(rid, -1) < b:
                     last = target.reader_offsets.get(rid, a)
                     reapply |= (b - last < SHORT_SLICE) != (b - pos < SHORT_SLICE)
+                    reapply |= self.direct and early and missing and (
+                        not 0 <= pos - target.ordered_at.get(rid, -ORDER_STEP) < ORDER_STEP)
                     target.reader_offsets[rid] = pos
             elif is_tail and missing:
                 reapply |= target.tail_wait_pieces.get(key) != {idx}
                 target.tail_wait_pieces[key] = {idx}
+                if early and not 0 <= pos - target.tail_blocks.get(key, (-ORDER_STEP, 0))[0] < ORDER_STEP:
+                    # An index can be long, and spread over pieces: that of an MP4 often takes several MiB.
+                    target.tail_blocks[key] = pos, min(target.file_size, pos + INDEX_BYTES)
+                    reapply = True
             handle = mt.handle
             known = idx in target.verified
             if not shared and not disk and buf is not None and idx in mt.disk_failed:
@@ -3723,9 +3912,12 @@ class LtEngine:
                 # on demand without delaying a verified response or busy-looping.
                 self._queue_disk_locked(mt, target, idx, blocking=True)
             waiter = object()
+            block = (pos - idx * mt.piece_length + target.file_offset) // min(BLOCK, mt.piece_length)
+            wait = idx, block if early and idx not in mt.proof_only else None
             secondary = not track_cursor and not is_tail and not probe and missing and not target.available(idx)
             if secondary:
                 target.secondary_waits[waiter] = idx
+                mt.quiet_waits[waiter] = wait
                 reapply = True
             slot = WaitingSlice(buf, pinned=buf is not None)
             if missing and (shared or accept_ram):
@@ -3751,10 +3943,8 @@ class LtEngine:
             if missing and early:
                 self._watch_blocks(mt, timeout)
             with mt.cond:
-                if missing and not probe:
-                    block = (pos - idx * mt.piece_length + target.file_offset) // min(BLOCK, mt.piece_length)
-                    waits = mt.quiet_waits if secondary else mt.waits
-                    waits[waiter] = idx, block if early and idx not in mt.proof_only else None
+                if missing and not probe and not secondary:
+                    mt.waits[waiter] = wait
                 while True:
                     if target.stale_reader(rid, cursor_epoch) or (
                         is_tail and missing and key not in target.tail_wait_pieces
@@ -4536,6 +4726,7 @@ class LtEngine:
             'wireless': self._wireless,
             'dht_enabled': self.config.enable_dht,
             'boot_id': self.boot_id,
+            'native_scheduler': self.direct,
             'kill_switch': self.ledger.kill_switch(),
             'libtorrent': lt.__version__,
         }
@@ -4561,7 +4752,8 @@ class LtEngine:
         self._pump_thread.join(timeout=2.0)
         self._verify_thread.join(timeout=2.0)
         self._supervise_thread.join(timeout=2.0)
-        self._late_thread.join(timeout=2.0)
+        if not self.direct:
+            self._late_thread.join(timeout=2.0)
         self._ram_workers.shutdown(wait=True)
         self._resume_writer.shutdown(wait=True)
         self._join_bg_threads()

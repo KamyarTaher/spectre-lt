@@ -1166,6 +1166,248 @@ class StreamingPaths(unittest.TestCase):
         self.eng._apply_window(self.mt)
         self.assertFalse(cancels())
 
+    def direct(self, **install):
+        """The native scheduler, as far as the engine sees it. Returns the orders it gets."""
+        self.install(**install)
+        native = Mock()
+        for name, value in (('_swarm', native), ('PICTURE_BYTES', 1536 * 1024), ('ORDER_STEP', 512 * 1024)):
+            binding = patch.object(engine, name, value)
+            binding.start()
+            self.addCleanup(binding.stop)
+        self.eng.direct = True
+        return native.read_order
+
+    def order(self):
+        with self.mt.cond:
+            return engine.reading_order_locked(self.mt, compute_window_locked(self.mt)[0])
+
+    def test_order_of_a_verified_reader(self):
+        orders = self.direct()
+        # Before anybody reads there is no order. Then come the pieces of the picture, whole, and the window.
+        self.t.readers.clear()
+        self.assertEqual(self.order(), ([], 0))
+        self.t.readers.add('r')
+        ranges, waited = self.order()
+        self.assertEqual((ranges[:waited], waited), ([(0, 0, 64), (1, 0, 64)], 2))
+        self.assertEqual(ranges[waited:], [(p, 0, 64) for p in range(2, 6)])
+        self.eng.seek_hint(HASH, 'r', 20 * MIB + 900_000)
+        handle, ranges, waited = orders.call_args.args
+        self.assertIs(handle, self.handle)
+        self.assertEqual(ranges[:waited], [(20, 0, 64), (21, 0, 64), (22, 0, 64)])
+        # The first piece has no hash yet and stays wanted, behind everything else.
+        self.assertEqual([p for p, *_ in ranges[waited:]][-1], 0)
+        self.assertEqual({p for p, *_ in ranges}, {0, *range(20, 27)})
+        # Nothing cancels by deadline. The whole file stays wanted, or libtorrent would tell every peer without a
+        # piece of the window that it is not interested, and be choked for that.
+        self.assertFalse({'set_piece_deadline', 'clear_piece_deadlines'} & {c[0] for c in self.handle.calls})
+        self.assertEqual(self.mt.last_prios, [1] * 40)
+        self.handle.calls.clear()
+        self.eng.seek_hint(HASH, 'r', 5 * MIB)
+        self.eng.seek_hint(HASH, 'r', 20 * MIB + 900_000)
+        self.assertFalse(self.handle.calls)
+        # With web seeds libtorrent's own picker goes on for them, and needs the window.
+        self.mt.web_seeded = True
+        self.eng._apply_window(self.mt)
+        self.assertEqual({p for p, prio in enumerate(self.mt.last_prios) if prio}, {p for p, *_ in ranges})
+        self.mt.web_seeded = False
+        self.eng._apply_window(self.mt)
+        # The same window is not sent twice.
+        orders.reset_mock()
+        self.eng._apply_window(self.mt)
+        orders.assert_not_called()
+        # The reader goes on: nothing is waited for, the pieces ahead follow in order, the index before them.
+        with self.mt.cond:
+            for p in (0, 20):
+                self.mt.record_verified_locked(p, time.monotonic())
+        self.t.landing_windows.clear()
+        ranges, waited = self.order()
+        self.assertEqual((ranges[0], waited), ((21, 0, 64), 0))
+        # Nobody reads any more: libtorrent finishes the file by itself.
+        self.eng.detach(HASH, 'r')
+        self.assertEqual(orders.call_args.args[1:], ([], 0))
+
+    def test_without_a_reader_nothing_differs(self):
+        def window(direct, **install):
+            orders = self.direct(**install)
+            self.eng.direct = direct
+            self.t.readers.clear()
+            with patch.object(engine, 'compute_window_locked', wraps=compute_window_locked) as work:
+                for p in (None, 0, 1, 2):
+                    if p is not None:
+                        with self.mt.cond:
+                            self.mt.record_verified_locked(p, time.monotonic())
+                    self.eng._apply_window(self.mt)
+            orders.assert_not_called()
+            return [c[:2] for c in self.handle.calls], self.mt.last_prios, self.mt.active_deadlines, work.call_count
+
+        for install in (dict(), dict(intent='prebuffer', cap_bytes=8 * MIB), dict(intent='prefetch'),
+                        dict(intent='prefetch', cap_bytes=3 * MIB)):
+            with self.subTest(**install):
+                before, now = window(False, **install), window(True, **install)
+                self.assertTrue(before[0])
+                self.assertEqual(before, now)
+
+    def test_deadlines_end_when_a_reader_comes_and_return_when_it_leaves(self):
+        orders = self.direct(intent='prebuffer', cap_bytes=8 * MIB)
+        self.t.readers.clear()
+        self.eng._apply_window(self.mt)
+        self.assertTrue(self.mt.active_deadlines)
+        calls = self.handle.calls
+        calls.clear()
+        orders.side_effect = lambda handle, ranges, waited: calls.append(('order', len(ranges), waited))
+        self.t.intent = 'play'
+        self.eng.attach(HASH, 'r')
+        self.eng.seek_hint(HASH, 'r', 0)
+        names = [c[0] for c in calls]
+        self.assertLess(names.index('clear_piece_deadlines'), names.index('order'))
+        self.assertNotIn('set_piece_deadline', names)
+        self.assertFalse(self.mt.active_deadlines or self.mt.deadline_due or self.mt.armed_pieces or self.mt.urgent)
+        calls.clear()
+        self.t.intent = 'prebuffer'
+        self.eng.detach(HASH, 'r')
+        self.assertEqual([c for c in calls if c[0] == 'order'], [('order', 0, 0)])
+        self.assertTrue(self.mt.active_deadlines)
+
+    def test_order_starts_in_the_middle_of_a_piece_without_hashes(self):
+        orders = self.direct(width=16 * MIB)
+        at = 16 * MIB * 10 + 9 * MIB + 5
+        wait = dict(read_offset=at, read_size=MIB, raw_ram=True, cursor_epoch=1)
+        self.eng.wait_piece(HASH, 'r', 10, 0, seek_offset=at, verified=False, **wait)
+        ranges, waited = orders.call_args.args[1:]
+        self.assertEqual(ranges[:waited], [(10, 576, 673)])  # 1.5 MiB from its first block on,
+        # Then the rest of the piece. What is waited for is no read-ahead: a peer too slow for it would find it again.
+        self.assertEqual(ranges[waited:waited + 3], [(10, 673, 1024), (10, 0, 576), (11, 0, 1024)])
+        # It moves on within the piece, and the order follows in steps.
+        orders.reset_mock()
+        for step, calls in ((100_000, 0), (600_000, 1), (700_000, 1)):
+            self.eng.wait_piece(HASH, 'r', 10, 0, verified=False, **{**wait, 'read_offset': at + step})
+            self.assertEqual(orders.call_count, calls)
+        self.assertEqual(orders.call_args.args[1][0][1], (9 * MIB + 5 + 600_000) // 16384)
+        # The same position with hashes needs the whole piece. So does a piece that failed one.
+        self.mt.proof_only.add(10)
+        self.assertEqual(self.order()[0][0], (10, 0, 1024))
+        self.mt.proof_only.clear()
+        self.eng.wait_piece(HASH, 'r', 10, 0, **wait)
+        self.assertEqual(self.order()[0][0], (10, 0, 1024))
+        # Near the end of a piece the picture continues in the next one.
+        self.eng.wait_piece(HASH, 'r', 10, 0, verified=False, **{**wait, 'read_offset': 16 * MIB * 11 - 20_000})
+        ranges, waited = self.order()
+        self.assertEqual(ranges[:waited], [(10, 1022, 1024), (11, 0, 95)])
+
+    def test_order_of_an_index_read_and_of_two_readers(self):
+        orders = self.direct(width=16 * MIB)
+        size = self.t.file_size
+        read = dict(track_cursor=False, request_id='index', read_offset=size - 14_820, read_size=14_820)
+        self.eng.seek_hint(HASH, 'r', 0)
+        self.eng.wait_piece(HASH, 'r', 39, 0, verified=False, **read)
+        ranges, waited = orders.call_args.args[1:]
+        self.assertEqual(ranges[:waited], [(39, 1023, 1024)])  # One block, not 16 MiB.
+        # The position can wait. What is under way there must not be cancelled: players do this at every jump.
+        self.assertEqual(ranges[waited], (0, 0, 1024))
+        # The index of an MP4 can take several MiB. The order goes along with the reader.
+        orders.reset_mock()
+        long = {**read, 'read_size': MIB}
+        for at, calls in ((size - 5 * MIB, 1), (size - 5 * MIB + 100_000, 1), (size - 4 * MIB, 2)):
+            self.eng.wait_piece(HASH, 'r', 39, 0, verified=False, **{**long, 'read_offset': at})
+            self.assertEqual(orders.call_count, calls)
+        ranges, waited = orders.call_args.args[1:]
+        self.assertEqual(ranges[:waited], [(39, 768, 832)])
+        self.eng.wait_piece(HASH, 'r', 39, 0, verified=False, **read)
+        self.eng.attach(HASH, 'second')
+        self.eng.seek_hint(HASH, 'second', 16 * MIB * 20)
+        ranges, waited = orders.call_args.args[1:]
+        self.assertEqual(ranges[:waited], [(39, 1023, 1024), (20, 0, 1024)])
+        self.eng.release_tail(HASH, 'r', request_id='index')
+        self.assertFalse(self.t.tail_blocks)
+        ranges, waited = orders.call_args.args[1:]
+        self.assertEqual(set(ranges[:waited]), {(0, 0, 1024), (20, 0, 1024)})
+        self.eng.detach(HASH, 'second')
+        self.eng.detach(HASH, 'r')
+        self.assertFalse({'r', 'second'} & (self.t.early_readers | self.t.ordered_at.keys()))
+
+    def test_order_of_a_background_read_and_of_a_reader_that_wants_more(self):
+        orders = self.direct()
+        self.eng.seek_hint(HASH, 'r', 10 * MIB)
+        orders.reset_mock()
+        # Subtitles: right behind the picture, from the block they need on. The position stays where it is.
+        at = 30 * MIB + 5 * 16384
+        self.eng.wait_piece(HASH, 'r', 30, 0, track_cursor=False, verified=False, read_offset=at, read_size=1000)
+        first, last = orders.call_args_list[0].args[1:], orders.call_args.args[1:]
+        ranges, waited = first
+        self.assertEqual(ranges[:waited], [(10, 0, 64), (11, 0, 64)])
+        self.assertEqual(ranges[waited:waited + 2], [(30, 5, 64), (30, 0, 5)])
+        self.assertNotIn(30, [p for p, *_ in last[0]])
+        # A player that needs four seconds before it shows anything.
+        self.eng.set_playback_hints(HASH, playback_bps=MIB)
+        self.eng.attach(HASH, 'more', first_cuts_seconds=4)
+        self.eng.detach(HASH, 'r')
+        self.eng.seek_hint(HASH, 'more', 20 * MIB)
+        ranges, waited = orders.call_args.args[1:]
+        self.assertEqual(ranges[:waited], [(p, 0, 64) for p in range(20, 24)])
+
+    def test_index_comes_right_behind_the_first_picture(self):
+        orders = self.direct(width=16 * MIB)
+        size = self.t.file_size
+        self.t.file_path.write_bytes(seek_head(size - 14_820).ljust(3 * 16384, b'x'))
+        os.truncate(self.t.file_path, size)
+        self.mt.blocks = {0: {0, 1}}
+        read = dict(read_offset=0, read_size=MIB, raw_ram=True)
+        self.assertTrue(self.eng.wait_piece(HASH, 'r', 0, 0, verified=False, **read)['unverified'])
+        ranges, waited = orders.call_args.args[1:]
+        self.assertEqual(ranges[:waited + 1], [(0, 0, 96), (39, 1023, 1024)])
+        self.assertEqual(self.mt.last_prios[39], 1)
+        # Bytes without a hash decide what is fetched first, never what a reader is told.
+        self.assertIsNone(self.t.metadata_dict(self.mt)['cues_offset'])
+        self.assertEqual(self.t.tail_pieces(), [39])
+        # A reader that wants hashes gets the piece of the index whole, once the start of the file has one. That
+        # takes a while here, and must not stop the film.
+        self.t.early_readers.clear()
+        self.t.cues_hint = None
+        with self.mt.cond:
+            self.t.learn_container(0, seek_head(size - 14_820))
+        ranges, waited = self.order()
+        self.assertEqual(ranges[:waited], [(0, 0, 1024)])
+        self.assertEqual(ranges[waited:waited + 2], [(1, 0, 1024), (39, 0, 1024)])
+
+    def test_order_knows_short_and_shared_pieces(self):
+        # The file starts and ends within pieces, and the last piece of the torrent is short.
+        self.direct(width=MIB, entries=[('a.txt', 1000), ('movie.mkv', 3 * MIB), ('b.txt', 20_000)], file_index=1)
+        self.t.early_readers.add('r')
+        ranges, waited = self.order()
+        self.assertEqual(ranges[:waited], [(0, 0, 64), (1, 0, 33)])  # Piece 0 is shared: all of it.
+        self.eng.seek_hint(HASH, 'r', 3 * MIB - 10)
+        self.assertEqual(self.order()[0][0], (3, 0, 2))
+
+    def test_a_failed_order_is_sent_again(self):
+        orders = self.direct()
+        orders.side_effect = RuntimeError
+        self.eng.seek_hint(HASH, 'r', 10 * MIB)
+        self.assertTrue(self.mt.window_dirty)
+        orders.side_effect = None
+        orders.reset_mock()
+        self.eng._apply_window(self.mt)
+        orders.assert_called_once()
+        self.assertEqual(self.mt.last_prios[10], 1)
+
+    def test_direct_shared_piece_comes_from_verified_memory(self):
+        self.direct(width=4096, entries=[('first.txt', 17), ('file.mkv', 40000)], file_index=1)
+        data = b'a' * 17 + b'b' * (4096 - 17)
+        self.mt.ti.hash_for_piece = lambda i: hashlib.sha1(data).digest()
+        self.eng._apply_window(self.mt)
+        self.eng._on_piece_finished(SimpleNamespace(handle=self.handle, piece_index=0))
+        self.assertIn(('read_piece', 0), self.handle.calls)  # No deadline asks libtorrent to send it by itself.
+        self.assertFalse(self.eng.wait_piece(HASH, 'r', 0, timeout=0)['ready'])
+        self.alert(0, data)
+        self.drain_ram()
+        res = self.eng.wait_piece(HASH, 'r', 0, timeout=0)
+        self.assertEqual(base64.b64decode(res['shared_b64']), data[17:])
+        self.assertFalse(res['disk_verified'])
+        # A whole piece of the file goes to the check of the disk, first in line when a reader waits for it.
+        self.mt.waits['w'] = 3, None
+        for piece in (5, 3):
+            self.eng._on_piece_finished(SimpleNamespace(handle=self.handle, piece_index=piece))
+        self.assertEqual([self.eng.verify_q.get_nowait()[-1] for _ in range(2)], [3, 5])
+
     def test_piece_left_early_stays_wanted_until_verified(self):
         self.install(16 * MIB)
         self.eng.seek_hint(HASH, 'r', 10 * 16 * MIB + 9 * MIB)

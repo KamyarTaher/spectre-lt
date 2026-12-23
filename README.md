@@ -39,7 +39,24 @@ Enabling `sequential_download` in libtorrent gets linear playback from byte 0 wo
 ### 2. Keeping block writes off the synchronous flush path on NVMe/SSD
 Setting `disk_io_write_mode = enable_os_cache` keeps incoming block writes in the OS page cache instead of forcing synchronous flushes per piece. The independent SHA-1 verifier (`_verify_piece_disk`) then `pread`s the freshly written pages straight from hot cache before either the verifier (idle download) or the streaming reader (`LtPieceFile`) evicts them with `POSIX_FADV_DONTNEED`.
 
-### 3. Two-phase focused seeks and verified reads
+### 3. The native scheduler: every block from the peer that delivers it first
+libtorrent's picker decides which peer is asked for which block, and Python has no say in it. Three of its habits cost a viewer time:
+- It keeps a second or more of requests under way per peer. We found 1.5 to 8 MiB of them at the moment of a jump. They come first, and the last block a picture needs often waited a second in the queue of one peer.
+- It gives a block to the first peer with room, however slow, and to peers it knows nothing of.
+- It starts every piece at its first block. With 16 MiB pieces that is 8 MiB too much for an average jump, and nearly all of the last piece for an index of a few KiB.
+
+`spectre_lt/_swarm.cpp` is an optional libtorrent plugin that sends the requests for a reader itself. The engine only tells it an order: what the reader is stopped at and what a picture needs after it, then the index of the file, the rest of the piece, and the pieces ahead. The plugin has one rule: **a block goes to the peer that would deliver it first.**
+- It measures how long each peer takes per block, and asks it for a quarter of a second in advance, less when nobody waits, more when the peer is far away or sends in bursts. In the 50 ms after a reader has what it wanted it asks for nothing: many jump right then.
+- A slow or far peer gets the first block that it delivers before the others would get to it, or none. A new peer first shows what it can do on a block nobody waits for.
+- When everything a reader waits for is under way, a peer with nothing else to do takes over a block that it would have clearly sooner. That is not free: a cancel seldom reaches the other peer in time, and then the block comes twice. A peer that pauses for a moment is not late: that takes half a second of silence.
+- After a jump it cancels what nobody wants any more and asks for the new position in the same moment. These messages leave at once. libtorrent's wait until the peer has confirmed the one before, up to a tenth of a second on a busy line, and for their share of the upload limit.
+- An unverified reader starts in the middle of a piece. The part before it follows once the picture is there.
+
+Everything else stays with libtorrent: connections, choking, uploads, writing, hashing, and finding out who sent bad data. For that, a piece with a wrong hash is fetched again from one peer alone, while everything else goes on. The plugin also corrects a fault there: libtorrent counts up to 8 good pieces per peer in a field that ends at 7, and so banned its best peers after the next bad piece. A torrent that nobody reads behaves exactly as without it. There are no deadlines, no landing windows and no recovery loop in this mode.
+
+[Build it once](#native-scheduler-recommended). `health` says `"native_scheduler": true` when it is in use. Without it, everything in the next section applies.
+
+### 3b. Focused seeks with libtorrent's picker, and verified reads
 - **First-frame window and cruising pipeline.** During a cold open or while blocked on a missing seek piece `p`, `p` gets priority 7 and a zero deadline. The landing reservation covers `max(6 MiB, 8s * playback_bps)`, at most 16 MiB before piece rounding. Within that reservation, the scheduler requests at priority 2 the pieces covering 1 MiB from the read position or 200 ms of measured throughput, whichever is larger. This keeps peers busy on a fast line and limits queued data when a player jumps again. A piece large enough to hold the first frame gets a single successor, so fast peers can still rescue its last blocks from slow ones. Unrelated pieces are filtered to 0. Once cruising (`p` verified), the lookahead expands to 6 pieces ahead (`p+1` at priority 6, `p+2..p+6` at priority 2) for smooth continuous playback. Background torrents without active readers switch back to full-file priority 1 to complete to 100% seeding.
 - **Media bitrate.** The initial window includes one second of media by default, subject to the reservation cap. A player that needs two 2-second segments can pass `first_cuts_seconds=4` to `LtPieceFile` or `attach`. The player's bytes-per-second hint takes precedence. For Matroska files without a hint, the scheduler can estimate the average from the verified Segment Info duration and file size.
 - **Measuring the line.** The scheduler begins with the full landing reservation. It narrows the window only after 150 ms of measured traffic below 10 MiB/s. A faster burst can exhaust two minimum windows before the first verification, so it restores the full reservation immediately. Each peak expires after four seconds.
@@ -114,6 +131,16 @@ python3 -m venv --system-site-packages .venv
 . .venv/bin/activate
 python -m pip install .
 ```
+
+### Native scheduler (recommended)
+Starts and jumps are faster with it, most of all with large pieces and on a line that the swarm can fill, and hardly anything arrives twice. It is compiled for the libtorrent on your machine:
+
+```bash
+sudo apt-get install -y g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev
+python3 -m spectre_lt.build_native
+```
+
+Run it again after an upgrade of libtorrent or Python. A build for another version is not loaded, and the daemon says so in its log. The Docker image contains it. The `libtorrent` wheels on PyPI come without headers, so it cannot be built for them.
 
 ### macOS
 - **Client-only native install (no libtorrent needed):** `LtPieceFile`, `RpcClient`, `HttpRangeBridge`, `Ledger`, and `torrent_id` are 100% Python stdlib and install natively into any Python >= 3.10 venv (`python3 -m venv .venv && . .venv/bin/activate && python -m pip install .`).
@@ -210,7 +237,7 @@ You can also pass `verified=False` for one `read()` or `chunks()` call. If playb
 - Bytes that are not written yet are never returned: the engine reads only blocks whose write libtorrent reported as complete, and refuses a range where the file has a hole.
 - Pieces shared with a neighbouring file always wait for their hash, because part of them may live in libtorrent's part file. `read_verified()` stays verified too.
 
-**Limits.** libtorrent requests the blocks of a piece from the first one, and its API offers no way to start elsewhere. A seek that lands in the middle of a 16 MiB piece still waits for the half before it. The gain also needs libtorrent 2.0: version 2.1 keeps a piece in memory until it is complete, so an unverified reader waits about as long as a verified one there.
+**Limits.** Without the [native scheduler](#native-scheduler-recommended), libtorrent requests the blocks of a piece from the first one. A seek that lands in the middle of a 16 MiB piece then still waits for the half before it. The gain also needs libtorrent 2.0: version 2.1 keeps a piece in memory until it is complete, so an unverified reader waits about as long as a verified one there.
 
 Block alerts are switched on only while an unverified reader waits, and for two seconds after.
 
