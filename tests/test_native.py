@@ -418,17 +418,22 @@ class NativeTests(unittest.TestCase):
     def written(self, look, seconds):
         """Jump about among unfinished pieces for so long, and compare each block that look() calls written with the film.
         Returns how many were right, and the others."""
+        # Every eighth block, others in each piece than in the next: so no piece is ever finished, and it shows when one
+        # is given the blocks of another.
+        ranges = {p: [(p, b, b + 1) for b in range(p % 8, 60, 8)] for p in range(PIECES - 1)}
         self.client(self.seed(4 * MIB), self.seed(4 * MIB))
         self.ready(2)
-        over, errors = threading.Event(), []
+        over, errors, dice = threading.Event(), [], random.Random(3)
 
         def jump():
             try:
                 for n in itertools.count():
                     if over.is_set():
                         return
-                    # Half of the blocks, so that no piece is ever finished.
-                    self.native.read_order(self.handle, [(p, b, b + 1) for b in range(0, 64, 2) for p in range(n % 5, PIECES - 1, 5)], 1)
+                    # libtorrent lists the pieces nobody wants after the others, so this gives them other places. And the
+                    # module looks at all pieces that were not in the order before.
+                    self.handle.prioritize_pieces([dice.randrange(2) for _ in range(PIECES)])
+                    self.native.read_order(self.handle, [r for p in range(n % 2, PIECES - 1, 2) for r in ranges[p]], 1)
             except Exception as exc:
                 errors.append(exc)
 
