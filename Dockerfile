@@ -40,7 +40,8 @@ RUN pip3 install --no-cache-dir --no-build-isolation --no-deps --break-system-pa
     && chmod 0700 /var/lib/spectre-lt
 COPY --from=native /src/spectre_lt/*.so ./spectre_lt/
 RUN cp spectre_lt/*.so "$(cd / && python3 -c 'import os, spectre_lt; print(os.path.dirname(spectre_lt.__file__))')/" \
-    && cd / && python3 -c 'import libtorrent; from spectre_lt import _swarm'
+    && cd / && python3 -c 'import libtorrent; from spectre_lt import _swarm; \
+        _swarm.attach(libtorrent.session({"listen_interfaces": "127.0.0.1:0", "enable_dht": False}))'
 
 VOLUME ["/var/lib/spectre-lt", "/data", "/run/spectre-lt"]
 EXPOSE 6881/tcp 6881/udp

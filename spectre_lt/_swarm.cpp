@@ -8,13 +8,15 @@
 // Everything else stays with libtorrent: it accepts a block it did not ask for like any other, writes it,
 // hashes the piece, blames the senders of a bad one. Without an order the torrent downloads as usual.
 //
-// The plugin uses the public hooks of libtorrent 2.0 and five protected members of its peer connections, so it
-// has to be built with the headers of the library it runs in: see build_native.py.
+// The plugin uses the public hooks of libtorrent 2.0 and five protected members of its peer connections. Where those are
+// depends on the version and on how the library was built. So the plugin only runs with the very library it was built
+// for and tried with, see build_native.py.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <future>
 #include <map>
@@ -25,6 +27,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <link.h>
 
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/post.hpp>
@@ -50,6 +54,9 @@
 
 #if LIBTORRENT_VERSION_NUM < 20000 || LIBTORRENT_VERSION_NUM >= 20100
 #error "The native scheduler is written for libtorrent 2.0."
+#endif
+#ifndef LIBRARY
+#error "Build it with build_native.py, which tells for which library."
 #endif
 
 namespace {
@@ -84,17 +91,7 @@ struct peer_access : lt::peer_connection
 	static lt::io_context& context(lt::peer_connection& peer) { return (peer.*(&peer_access::get_context))(); }
 	// What the upload limit lets it send now.
 	static int& quota(lt::peer_connection& peer) { return (peer.*(&peer_access::m_quota))[upload_channel]; }
-	static lt::stat const& statistics(lt::peer_connection const& peer) { return peer.*(&peer_access::m_statistics); }
 };
-
-// The version says nothing of the switches a library was built with, and some of them move its members. So the first
-// connection shows whether they are where our headers say. statistics() is virtual: it answers for the library. Nothing
-// else may be asked here, an incoming connection has no torrent yet.
-enum class layout { unknown, right, wrong };
-std::atomic<layout> members_are{layout::unknown};
-
-layout look_at_members(lt::peer_connection const& peer)
-{ return &peer.statistics() == &peer_access::statistics(peer) ? layout::right : layout::wrong; }
 
 struct range
 {
@@ -138,10 +135,13 @@ struct member final : lt::peer_plugin
 	// what little waits before them. Behind a block for the peer they wait like everything else.
 	void ask(lt::peer_request const& r)
 	{
+		auto const before = asked.size();
 		pass();
 		asking = true;
 		peer_access::ask(peer, r);
 		asking = false;
+		// Or else the same block would be asked for again, for ever.
+		if (asked.size() <= before) throw std::runtime_error("a request did not get out");
 	}
 	void cancel(lt::peer_request const& r)
 	{
@@ -287,12 +287,6 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 	{
 		auto const native = h.native_handle();
 		if (!native || h.type() != lt::connection_type::bittorrent) return {};
-		if (members_are == layout::unknown) members_are = look_at_members(*native);
-		if (members_are == layout::wrong)
-		{
-			give_up("the libtorrent in use was built with other settings than its headers say");
-			return {};
-		}
 		auto const m = std::make_shared<member>(shared_from_this(), h, *native);
 		members.push_back(m.get());
 		native->no_download(leading);
@@ -1032,8 +1026,46 @@ std::string failure()
 
 void check_that_it_works() { if (given_up.yes) throw std::runtime_error(failure()); }
 
+// The build id of the libtorrent in this process. The linker computes it from all that it puts into a library.
+std::string library()
+{
+	std::string id;
+	dl_iterate_phdr([](dl_phdr_info* const info, std::size_t, void* const result)
+	{
+		auto const at = [&](ElfW(Phdr) const& part) { return reinterpret_cast<char const*>(info->dlpi_addr + part.p_vaddr); };
+		auto const parts = info->dlpi_phdr, end = parts + info->dlpi_phnum;
+		auto const* const something = reinterpret_cast<char const*>(&lt::version);
+		if (std::none_of(parts, end, [&](ElfW(Phdr) const& part)
+			{ return part.p_type == PT_LOAD && something >= at(part) && something < at(part) + part.p_memsz; })) return 0;
+		for (auto const* part = parts; part != end; ++part)
+		{
+			if (part->p_type != PT_NOTE) continue;
+			std::size_t const unit = part->p_align > 4 ? 8 : 4;
+			auto const padded = [&](std::size_t const size) { return (size + unit - 1) / unit * unit; };
+			ElfW(Nhdr) note;
+			for (std::size_t i = 0; i + sizeof(note) <= part->p_memsz; )
+			{
+				std::memcpy(&note, at(*part) + i, sizeof(note));
+				std::size_t const name = i + sizeof(note), text = name + padded(note.n_namesz);
+				i = text + padded(note.n_descsz);
+				if (i > part->p_memsz || note.n_type != NT_GNU_BUILD_ID || note.n_namesz != 4
+					|| std::memcmp(at(*part) + name, "GNU", 4) != 0) continue;
+				for (std::size_t b = text; b < text + note.n_descsz; ++b)
+					for (int const half : {at(*part)[b] >> 4 & 15, at(*part)[b] & 15})
+						*static_cast<std::string*>(result) += "0123456789abcdef"[half];
+				return 1;
+			}
+		}
+		return 1;
+	}, &id);
+	return id;
+}
+
+// The only door into libtorrent: without it, nothing else here has a torrent to work on. (An exception while the module is loaded
+// would not do. Versions of Boost before 1.75 lose what it says and what it is.)
 void attach(lt::session& session)
 {
+	if (library() != LIBRARY) throw std::runtime_error("built for another libtorrent, run build_native again");
 	check_that_it_works();
 	session.add_extension([](lt::torrent_handle const& h, lt::client_data_t) -> std::shared_ptr<lt::torrent_plugin>
 	{
@@ -1069,9 +1101,6 @@ void read_order(lt::torrent_handle handle, boost::python::list const& ranges, in
 	catch (lt::system_error const&) {}  // The torrent is gone.
 }
 
-// Whether the headers fit the library, as far as anybody has connected yet.
-bool fits() { return members_are == layout::right; }
-
 // What the plugin holds of a torrent, for tests and for whoever looks for a leak. Waits for the network thread.
 boost::python::dict look(lt::torrent_handle handle)
 {
@@ -1106,16 +1135,10 @@ boost::python::dict look(lt::torrent_handle handle)
 
 BOOST_PYTHON_MODULE(_swarm)
 {
-	// The headers tell where things are in a peer connection. They must be those of the library in use.
-	if (std::string(lt::version()) != LIBTORRENT_VERSION)
-	{
-		PyErr_SetString(PyExc_ImportError, "built for libtorrent " LIBTORRENT_VERSION ", run build_native again");
-		boost::python::throw_error_already_set();
-	}
 	boost::python::def("attach", attach);
 	boost::python::def("read_order", read_order);
-	boost::python::def("fits", fits);
 	boost::python::def("failure", failure);
 	boost::python::def("give_up", give_up);
 	boost::python::def("look", look);
+	boost::python::def("library", library);
 }

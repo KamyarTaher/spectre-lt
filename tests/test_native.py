@@ -18,6 +18,7 @@ import socket
 import stat
 import struct
 import subprocess
+import sys
 import sysconfig
 import tempfile
 import threading
@@ -44,6 +45,13 @@ def headers():
                 and not subprocess.run(['pkg-config', '--exists', 'libtorrent-rasterbar']).returncode)
 
 
+def load(path):
+    spec = importlib.util.spec_from_file_location('_swarm', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @functools.lru_cache
 def native_module():
     """The module, built once for all live tests. Its directory stays until the end: it is loaded from there."""
@@ -51,10 +59,7 @@ def native_module():
     atexit.register(root.cleanup)
     path = build_native.build(Path(root.name))
     native_module.left = os.listdir(root.name)
-    spec = importlib.util.spec_from_file_location('_swarm', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return load(path)
 
 
 @unittest.skipUnless(headers(), 'needs libtorrent with its headers, Boost.Python and a C++ compiler')
@@ -240,13 +245,21 @@ class NativeTests(unittest.TestCase):
     def test_build_leaves_only_the_module(self):
         self.assertEqual(native_module.left, ['_swarm' + sysconfig.get_config_var('EXT_SUFFIX')])
 
-    def test_a_library_with_its_members_elsewhere_is_noticed(self):
-        # The version is the same, but the headers were told of another set of features than the library has.
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, CXX='c++ -DTORRENT_USE_I2P=0'):
+    def test_a_module_that_does_not_fit_is_not_installed(self):
+        # The headers were told of other features than the library has. Then its functions are elsewhere.
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, CXX='c++ -DTORRENT_DISABLE_LOGGING'):
             with self.assertRaises(subprocess.CalledProcessError) as raised:
                 build_native.build(Path(folder))
-            self.assertEqual(raised.exception.returncode, 1)  # Refused. A crash has another number.
+            self.assertEqual(raised.exception.cmd[0], sys.executable)  # It was compiled. The trial refused it.
             self.assertEqual(os.listdir(folder), [])
+
+    def test_a_module_built_for_another_library_is_not_used(self):
+        with tempfile.TemporaryDirectory() as folder:
+            module = Path(folder) / Path(self.native.__file__).name
+            subprocess.run(build_native.command(module, '0' * 40, build_native.library()[1]), check=True)
+            other = load(module)
+            with self.assertRaisesRegex(RuntimeError, 'built for another libtorrent, run build_native again'):
+                other.attach(lt.session({'listen_interfaces': '127.0.0.1:0', 'enable_dht': False}))
 
     def test_starts_in_the_middle_of_a_piece_and_follows_a_jump(self):
         self.client(self.seed(4 * MIB), self.seed(4 * MIB))

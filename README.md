@@ -141,7 +141,7 @@ sudo apt-get install -y g++ pkg-config python3-dev libtorrent-rasterbar-dev libb
 python3 -m spectre_lt.build_native
 ```
 
-Run it again after an upgrade of libtorrent or Python. A build for another version is not loaded, and the daemon says so in its log. The Docker image contains it. The `libtorrent` wheels on PyPI come without headers, so it cannot be built for them. It is not available for libtorrent 2.1. Should it ever fail while in use, the daemon says so once in its log and goes on without it.
+It works with the libtorrent 2.0 packages of Debian and Ubuntu, and is part of the Docker image. The plugin reaches into libtorrent's own objects, and where things are in them depends on how the library was built. So it only runs with the very library it was built for and tried with. Run the command again after an upgrade of libtorrent or Python: until then the daemon works without it, and says so in its log. The same if it should ever fail while in use.
 
 ### macOS
 - **Client-only native install (no libtorrent needed):** `LtPieceFile`, `RpcClient`, `HttpRangeBridge`, `Ledger`, and `torrent_id` are 100% Python stdlib and install natively into any Python >= 3.10 venv (`python3 -m venv .venv && . .venv/bin/activate && python -m pip install .`).

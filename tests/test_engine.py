@@ -467,8 +467,35 @@ class NativeModuleTests(unittest.TestCase):
             build_native.build(Path('/nowhere'))
         run.assert_called_once()
 
+    def test_it_is_only_built_from_one_set_of_packages(self):
+        # What Python loads, what tells the compiler how that was built, and the headers.
+        library, flags, header = '/usr/lib/libtorrent-rasterbar.so.2.0.10', '/usr/lib/pkgconfig', '/usr/include/libtorrent/version.hpp'
+        versions = {}
+
+        def said(*command):
+            what = ' '.join(command)
+            for part, answer in ((build_native.LOADED, library), ('pcfiledir', flags), ('--libs', '-ltorrent-rasterbar'),
+                                 ('-M', f'null.o: /dev/null {header}'), ('readelf', '  Build ID: 12ab')):
+                if part in what:
+                    return answer
+            if command[:2] == ('dpkg-query', '-S'):
+                if command[2] not in versions:
+                    raise subprocess.CalledProcessError(1, command, stderr=f'no path found matching pattern {command[2]}')
+                return f'{command[2]}-package:amd64: {command[2]}'
+            return versions[command[-1].removesuffix('-package:amd64')]
+
+        with patch.object(build_native, 'said', said):
+            versions.update({library: '2.0.10-1', flags + '/libtorrent-rasterbar.pc': '2.0.10-1', header: '2.0.10-1'})
+            self.assertEqual(build_native.library(), ('12ab', '-ltorrent-rasterbar'))
+            versions[library] = '2.0.10-2'
+            with self.assertRaisesRegex(SystemExit, 'another libtorrent than the one there are headers for'):
+                build_native.library()
+            del versions[library]  # Somebody has built it on their own.
+            with self.assertRaises(subprocess.CalledProcessError):
+                build_native.library()
+
     def test_the_flags_of_libtorrent_do_not_choose_the_language(self):
-        command = build_native.command(Path('out'), '-std=c++14 -DTORRENT_LINKING_SHARED -ltorrent-rasterbar')
+        command = build_native.command(Path('out'), 'id', '-std=c++14 -DTORRENT_LINKING_SHARED -ltorrent-rasterbar')
         self.assertEqual([part for part in command if part.startswith('-std=')][-1], '-std=c++17')
 
 
