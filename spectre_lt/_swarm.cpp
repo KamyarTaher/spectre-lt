@@ -128,11 +128,20 @@ struct
 	std::atomic<bool> yes{false};
 } given_up;
 
+// Also without a reason. Python's MemoryError has none.
 void give_up(std::string const& why)
 {
 	std::lock_guard<std::mutex> lock(given_up.mutex);
+	given_up.yes = true;
 	given_up.why = why;
-	given_up.yes = !why.empty();
+}
+
+// For the tests.
+void start_over()
+{
+	std::lock_guard<std::mutex> lock(given_up.mutex);
+	given_up.why.clear();
+	given_up.yes = false;
 }
 
 // The same in libtorrent's thread, also when there is no memory left to say why. The first reason counts.
@@ -1335,6 +1344,7 @@ BOOST_PYTHON_MODULE(_swarm)
 	boost::python::def("read_order", read_order);
 	boost::python::def("failure", failure);
 	boost::python::def("give_up", give_up);
+	boost::python::def("start_over", start_over);
 	boost::python::def("look", look);
 	boost::python::def("library", library);
 #ifdef MEMORY_RUNS_OUT

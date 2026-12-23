@@ -1137,7 +1137,7 @@ class NativeEngineTests(unittest.TestCase):
 
         peer = Stranger(self, self.big, pace=0.002)
         with self.assertLogs('spectre_lt.engine', 'WARNING') as logs:
-            self.addCleanup(self.native.give_up, '')
+            self.addCleanup(self.native.start_over)
             self.start(self.big, peer)
             engine._swarm.read_order = broken
             viewer = self.viewer()
@@ -1147,21 +1147,25 @@ class NativeEngineTests(unittest.TestCase):
         self.assertEqual(len([line for line in logs.output if 'broken' in line]), 1, logs.output)
 
     def test_a_module_that_fails_in_libtorrents_thread_is_given_up(self):
-        self.addCleanup(self.native.give_up, '')
-        self.start(self.big)
-        viewer, came = self.viewer(), []
-        waiting = threading.Thread(target=lambda: came.append(self.read(viewer, 12 * MIB, MIB, 15)))
-        waiting.start()
-        self.until(lambda: self.mt.last_order, 5)
-        with self.assertLogs('spectre_lt.engine', 'WARNING') as logs:
-            self.native.give_up('broken')  # As it does itself there. No order follows that would tell the engine.
-            self.until(lambda: not self.engine.direct, 3)
-        self.assertEqual(len([line for line in logs.output if 'broken' in line]), 1, logs.output)
-        self.meet(Stranger(self, self.big, pace=0.002))
-        waiting.join()
-        self.assertTrue(came)
-        with self.assertRaisesRegex(RuntimeError, 'broken'):
-            self.native.attach(self.engine.session)  # Nor does the next engine of this process use it.
+        self.addCleanup(self.native.start_over)
+        for why, said in (('broken', 'broken'), ('', 'no memory left to say why')):
+            with self.subTest(why):
+                self.native.start_over()
+                self.start(self.big)
+                viewer, came = self.viewer(), []
+                waiting = threading.Thread(target=lambda: came.append(self.read(viewer, 12 * MIB, MIB, 15)))
+                waiting.start()
+                self.until(lambda: self.mt.last_order, 5)
+                with self.assertLogs('spectre_lt.engine', 'WARNING') as logs:
+                    self.native.give_up(why)  # As it does itself there. No order follows that would tell the engine.
+                    self.until(lambda: not self.engine.direct, 3)
+                self.assertEqual(len([line for line in logs.output if said in line]), 1, logs.output)
+                self.meet(Stranger(self, self.big, pace=0.002))
+                waiting.join()
+                self.assertTrue(came)
+                with self.assertRaisesRegex(RuntimeError, said):
+                    self.native.attach(self.engine.session)  # Nor does the next engine of this process use it.
+                self.engine.shutdown()
 
     def test_memory_that_runs_out_at_any_moment(self):
         """Then the module gives up, and the film goes on. An exception that got out would cost a connection, the torrent
@@ -1169,13 +1173,13 @@ class NativeEngineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 patch.dict(os.environ, CXX=f"{os.environ.get('CXX', 'c++')} -DMEMORY_RUNS_OUT"):
             self.native = load(build_native.build(Path(folder)))
-        self.addCleanup(self.native.give_up, '')
+        self.addCleanup(self.native.start_over)
         self.addCleanup(self.native.fail_after, -1)
         failed = 0
         # From when the torrent comes, and from when the viewer does.
         for early, moment in [*((True, moment) for moment in range(4)), *((False, moment) for moment in self.moments)]:
             with self.subTest(moment, early=early):
-                self.native.give_up('')
+                self.native.start_over()
                 self.start(self.big, before=lambda: self.native.fail_after(moment if early else -1))
                 if not early:
                     self.native.fail_after(moment)
@@ -1194,7 +1198,7 @@ class NativeEngineTests(unittest.TestCase):
         self.assertGreater(failed, 4 + len(self.moments) / 2)
 
     def test_a_module_that_fails_while_the_engine_ends(self):
-        self.addCleanup(self.native.give_up, '')
+        self.addCleanup(self.native.start_over)
         self.start(self.big)
         reached, go_on = threading.Event(), threading.Event()
         self.addCleanup(go_on.set)
