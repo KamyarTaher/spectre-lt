@@ -338,6 +338,36 @@ class NativeEngineTests(unittest.TestCase):
         self.until(lambda: bad.address not in self.connected(), 15, 'the bad peer is still there')
         self.assertLessEqual({peer.address for peer in good}, self.connected())
 
+    def spoiler(self, leave):
+        """A peer that is faster than all others and spoils the first piece again and again.
+
+        It spoils one block, always the same, and leaves what comes after it to somebody else. So two have a part in
+        every try, which convicts nobody. The rest of the film it sends as it should."""
+        chosen = []
+
+        def answer(peer, piece, block):
+            chosen.extend([block] * (not piece and not chosen))
+            if piece or block <= chosen[0]:
+                peer.give(piece, block, garbage=not piece and block == chosen[0])
+            if not piece and block == chosen[0]:
+                leave(peer)
+
+        return Stranger(self, self.big, answer, pace=0.0005)
+
+    def test_a_bad_peer_that_is_faster_and_chokes_after_its_wrong_block(self):
+        def choke(peer):
+            peer.say(CHOKE)
+            peer.say(UNCHOKE, at=time.monotonic() + 0.05)
+
+        for number in (2, 1):
+            with self.subTest(good=number):
+                self.convicted(self.spoiler(choke), [Stranger(self, self.big, pace=0.02) for _ in range(number)], 2 * MIB)
+
+    def test_a_bad_peer_that_is_faster_and_falls_silent_after_its_wrong_block(self):
+        for number in (2, 1):
+            with self.subTest(good=number):
+                self.convicted(self.spoiler(lambda _: None), [Stranger(self, self.big, pace=0.006) for _ in range(number)])
+
     def test_a_bad_peer_that_spoils_one_block_of_each_piece(self):
         for pace, what in ((0.012, 'slower than the good ones'), (0.001, 'faster than the good ones')):
             for number in (1, 2):
@@ -349,6 +379,49 @@ class NativeEngineTests(unittest.TestCase):
 
                     self.convicted(Stranger(self, self.big, answer, pace=pace),
                                    [Stranger(self, self.big, pace=0.004) for _ in range(number)])
+
+    def test_a_good_peer_that_is_late_with_a_second_try_stays(self):
+        def spoil(peer, piece, block):
+            peer.give(piece, block, garbage=True)
+            peer.say(CHOKE)
+
+        def answer(peer, piece, block):
+            if piece or (piece, block) not in peer.requests()[:-1]:
+                peer.give(piece, block)
+                return
+            # The second try, which it gets alone. It falls silent for longer than cancelled blocks are expected.
+            held.append((piece, block))
+            if len(held) == 1:
+                threading.Timer(4, lambda: [peer.give(*block) for block in held]).start()
+
+        held = []
+        bad = Stranger(self, self.big, spoil, has={0})
+        good, slow = Stranger(self, self.big, answer, pace=0.002), Stranger(self, self.big, pace=0.15, has={0})
+        self.start(self.big, bad)
+        viewer = self.viewer()
+        self.until(bad.requests, 10)
+        self.meet(good, slow)
+        self.assertLess(self.read(viewer, 0, MIB, 15), 8)
+        self.assertTrue(held)
+        self.assertEqual(good.meetings, 1)
+
+    def test_blocks_nobody_asked_for_do_not_spoil_the_film(self):
+        good = [Stranger(self, self.big, pace=0.004) for _ in range(2)]
+        pusher = Stranger(self, self.big, unchokes=False)
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+
+        def push():
+            while not stop.wait(0.01):
+                for piece in range(4):
+                    pusher.give(piece, 7, garbage=True)
+
+        self.start(self.big, *good, pusher)
+        viewer = self.viewer()
+        self.assertTrue(pusher.met.wait(10))
+        threading.Thread(target=push, daemon=True).start()
+        self.read(viewer, 0, 4 * MIB, 20)
+        self.assertLessEqual({peer.address for peer in good}, self.connected())
 
     # ---- The module and the engine
 
