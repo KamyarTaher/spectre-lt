@@ -1169,7 +1169,7 @@ class StreamingPaths(unittest.TestCase):
     def direct(self, **install):
         """The native scheduler, as far as the engine sees it. Returns the orders it gets."""
         self.install(**install)
-        native = Mock()
+        native = Mock(failure=Mock(return_value=''))
         for name, value in (('_swarm', native), ('PICTURE_BYTES', 1536 * 1024), ('ORDER_STEP', 512 * 1024)):
             binding = patch.object(engine, name, value)
             binding.start()
@@ -1378,16 +1378,61 @@ class StreamingPaths(unittest.TestCase):
         self.eng.seek_hint(HASH, 'r', 3 * MIB - 10)
         self.assertEqual(self.order()[0][0], (3, 0, 2))
 
-    def test_a_failed_order_is_sent_again(self):
+    def test_a_failed_window_is_sent_again(self):
         orders = self.direct()
-        orders.side_effect = RuntimeError
-        self.eng.seek_hint(HASH, 'r', 10 * MIB)
+        self.mt.window_dirty = True
+        with patch.object(self.handle, 'prioritize_pieces', side_effect=RuntimeError):
+            self.eng.seek_hint(HASH, 'r', 10 * MIB)
         self.assertTrue(self.mt.window_dirty)
-        orders.side_effect = None
         orders.reset_mock()
         self.eng._apply_window(self.mt)
         orders.assert_called_once()
         self.assertEqual(self.mt.last_prios[10], 1)
+
+    def test_a_module_that_fails_is_given_up_for_good(self):
+        orders = self.direct()
+        self.eng.seek_hint(HASH, 'r', 4 * MIB)
+        self.assertTrue(self.mt.last_order)
+        self.eng._late_thread, self.eng._plain = Mock(), {'connection_speed': 40}
+        orders.side_effect = RuntimeError('broken')
+        orders.reset_mock()
+        with self.assertLogs('spectre_lt.engine', 'WARNING') as logs:
+            self.eng.seek_hint(HASH, 'r', 10 * MIB)
+            self.eng.seek_hint(HASH, 'r', 20 * MIB)
+        self.assertEqual(len(logs.output), 1)
+        orders.assert_called_once()
+        engine._swarm.give_up.assert_called_once_with('broken')  # The other torrents go back to libtorrent as well.
+        self.eng._late_thread.start.assert_called_once_with()
+        self.eng.session.apply_settings.assert_any_call({'connection_speed': 40})
+        # The ordinary scheduler has taken over in the same moment: the piece of the reader has a deadline.
+        self.assertFalse(self.eng.direct)
+        self.assertIsNone(self.mt.last_order)
+        self.assertIn(20, self.mt.active_deadlines)
+
+    def test_a_module_that_fails_where_nobody_calls_it_is_given_up(self):
+        self.direct()
+        self.eng.seek_hint(HASH, 'r', 4 * MIB)
+        self.eng._late_thread, self.eng._plain = Mock(), {}
+        self.eng._refresh_network = self.eng._expire_boost = self.eng._allow_utp = Mock()
+        self.eng._last_ledger_retry, self.eng.ledger_retry_interval = time.monotonic(), 30
+        engine._swarm.failure.return_value = 'broken'
+        with patch.object(self.eng.shutdown_ev, 'wait', side_effect=[False, False, True]), \
+                self.assertLogs('spectre_lt.engine', 'WARNING') as logs:
+            self.eng._supervise_loop()
+        self.assertEqual([line for line in logs.output if 'broken' in line], logs.output[:1])
+        self.assertFalse(self.eng.direct)
+        self.assertTrue(self.mt.window_dirty)
+
+    def test_the_order_ends_with_the_film_and_with_the_audience(self):
+        orders = self.direct()
+        self.eng.seek_hint(HASH, 'r', 0)
+        self.assertTrue(self.mt.last_order)
+        orders.reset_mock()
+        self.t.complete = True
+        self.eng._apply_window(self.mt)
+        self.assertEqual(orders.call_args.args[1:], ([], 0))
+        self.eng._apply_window(self.mt)
+        orders.assert_called_once()
 
     def test_direct_shared_piece_comes_from_verified_memory(self):
         self.direct(width=4096, entries=[('first.txt', 17), ('file.mkv', 40000)], file_index=1)

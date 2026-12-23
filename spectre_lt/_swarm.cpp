@@ -11,6 +11,7 @@
 // The plugin uses the public hooks of libtorrent 2.0 and four protected members of its peer connections, so it
 // has to be built with the headers of the library it runs in: see build_native.py.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -84,6 +85,22 @@ struct range
 {
 	int piece, first, end;  // blocks
 };
+
+// Once the plugin has failed, every torrent goes back to libtorrent's own picker within a moment, for good. The engine
+// looks twice a second, and then does without.
+struct
+{
+	std::mutex mutex;
+	std::string why;
+	std::atomic<bool> yes{false};
+} given_up;
+
+void give_up(std::string const& why)
+{
+	std::lock_guard<std::mutex> lock(given_up.mutex);
+	given_up.why = why;
+	given_up.yes = !why.empty();
+}
 
 struct swarm;
 
@@ -408,8 +425,9 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 	template <typename Action> void guarded(Action action)
 	{
 		try { action(*this); }
-		catch (std::exception const&)  // The torrent was removed meanwhile.
+		catch (std::exception const& e)
 		{
+			if (handle.is_valid()) give_up(std::string("in libtorrent's thread: ") + e.what());  // Or else it was removed.
 			order.clear();
 			try { lead(); }
 			catch (std::exception const&) {}
@@ -756,6 +774,7 @@ void swarm::take_order(std::vector<range> const wanted, int const first)
 			if (int(i) < first) urgent = int(order.size());
 		}
 	}
+	if (given_up.yes) order.clear();
 	lead();
 	if (order.empty()) return;
 	// What is not in the order any more is looked up again when it comes back.
@@ -799,6 +818,7 @@ void swarm::check()
 		}
 		self->guarded([](swarm& s)
 		{
+			if (given_up.yes) s.order.clear();
 			s.lead();
 			if (!s.leading) return;
 			auto const now = steady::now();
@@ -982,8 +1002,18 @@ std::shared_ptr<swarm> find_swarm(lt::torrent_handle const& handle)
 	return it != known.swarms.end() ? it->second.lock() : nullptr;
 }
 
+// Why it has given up. Empty while all is well.
+std::string failure()
+{
+	std::lock_guard<std::mutex> lock(given_up.mutex);
+	return given_up.why;
+}
+
+void check_that_it_works() { if (given_up.yes) throw std::runtime_error(failure()); }
+
 void attach(lt::session& session)
 {
+	check_that_it_works();
 	session.add_extension([](lt::torrent_handle const& h, lt::client_data_t) -> std::shared_ptr<lt::torrent_plugin>
 	{
 		auto s = std::make_shared<swarm>(h);
@@ -998,6 +1028,7 @@ void attach(lt::session& session)
 // ranges: (piece, first block, end), in reading order. The first `urgent` of them are waited for.
 void read_order(lt::torrent_handle handle, boost::python::list const& ranges, int const urgent)
 {
+	check_that_it_works();
 	std::vector<range> order;
 	for (int i = 0; i < boost::python::len(ranges); ++i)
 	{
@@ -1059,5 +1090,7 @@ BOOST_PYTHON_MODULE(_swarm)
 	}
 	boost::python::def("attach", attach);
 	boost::python::def("read_order", read_order);
+	boost::python::def("failure", failure);
+	boost::python::def("give_up", give_up);
 	boost::python::def("look", look);
 }

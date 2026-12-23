@@ -1333,6 +1333,7 @@ class LtEngine:
         self.abandon_fn = abandon_fn or self.ledger.abandon_files
 
         self._wireless = self.config.is_wireless()
+        self._plain = {}  # what the native scheduler has changed in the session settings
         self._utp_out = False
         self._failcount = 3     # libtorrent's own default
         cfg = build_settings(
@@ -1353,6 +1354,8 @@ class LtEngine:
                 if _swarm is None:
                     raise _swarm_missing
                 _swarm.attach(self.session)
+                settings = self.session.get_settings()
+                self._plain = {name: settings[name] for name in MANY_PEERS}
                 self.session.apply_settings(MANY_PEERS)
                 self.direct = True
             except Exception as exc:  # Built for another libtorrent than the one Python has loaded.
@@ -1773,9 +1776,9 @@ class LtEngine:
             if mt.stopping or mt.removed or mt.ti is None or mt.intent == 'manual':
                 return
             # All of them: a finished subtitle beside the film must not freeze the window of the film.
-            if not mt.is_pack and mt.targets and all(t.complete for t in mt.targets.values()):
-                return
-            if mt.adopted and not mt.all_readers and mt.seeding:
+            done = (not mt.is_pack and mt.targets and all(t.complete for t in mt.targets.values())
+                    or mt.adopted and not mt.all_readers and mt.seeding)
+            if done and not mt.last_order:
                 return
             handle = mt.handle
             need_files = mt.is_pack and not mt.all_readers
@@ -1783,7 +1786,7 @@ class LtEngine:
             file_prios = list(handle.get_file_priorities()) if need_files else ()
         except Exception:
             file_prios = ()
-        if self.direct and self._apply_order(mt, handle, file_prios, force or full):
+        if self.direct and self._apply_order(mt, handle, file_prios, force or full) or done:
             return
         with mt.cond:
             if mt.stopping or mt.removed or mt.handle is not handle:
@@ -1857,6 +1860,23 @@ class LtEngine:
         if idle:
             self._call_peers(mt, handle)
 
+    def _leave_native(self, exc):
+        """A module that has failed is not asked again. The ordinary scheduler takes over every torrent, for good."""
+        with self.lock:
+            if not self.direct:
+                return
+            self.direct = False
+        log.warning('Native scheduler given up: %s', str(exc).partition('\n')[0])
+        with contextlib.suppress(Exception):
+            _swarm.give_up(str(exc))
+        with contextlib.suppress(Exception):
+            self.session.apply_settings(self._plain)
+        self._late_thread.start()
+        for mt in self._iter_mts():
+            with mt.cond:
+                mt.last_order = mt.last_prios = None
+                mt.window_dirty = True
+
     def _apply_order(self, mt, handle, file_prios, full):
         """The window for the native scheduler: the blocks its readers need, in order.
 
@@ -1891,7 +1911,11 @@ class LtEngine:
             if deadlines:  # From a time without a reader.
                 handle.clear_piece_deadlines()
             if new:
-                _swarm.read_order(handle, *order)
+                try:
+                    _swarm.read_order(handle, *order)
+                except Exception as exc:
+                    self._leave_native(exc)
+                    return False
             if order[0]:
                 if full:
                     handle.prioritize_pieces(prios)
@@ -3025,6 +3049,8 @@ class LtEngine:
     def _supervise_loop(self):
         while not self.shutdown_ev.wait(0.5):
             try:
+                if self.direct and (why := _swarm.failure()):  # In libtorrent's thread, so no call has told us.
+                    self._leave_native(why)
                 self._refresh_network()
                 self._expire_boost()
                 self._unwatch_blocks()

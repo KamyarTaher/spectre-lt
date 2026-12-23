@@ -213,7 +213,7 @@ class NativeEngineTests(unittest.TestCase):
             self.native.read_order(handle, ranges, waited)
 
         module = patch.object(engine, '_swarm', SimpleNamespace(
-            attach=self.native.attach, read_order=read_order))
+            attach=self.native.attach, read_order=read_order, failure=self.native.failure, give_up=self.native.give_up))
         module.start()
         self.addCleanup(module.stop)
         self.engine = engine.LtEngine(config, apply_loopback_rate_limit=limits, extra_settings={
@@ -505,6 +505,16 @@ class NativeEngineTests(unittest.TestCase):
 
     # ---- The end of a film, and of an audience
 
+    def test_the_order_ends_with_the_film(self):
+        self.start(self.duo, Stranger(self, self.duo, pace=0.001))
+        self.read(self.viewer(), 0, 3 * MIB, 20)
+        self.until(lambda: self.mt.targets[0].complete, 10)
+        self.until(lambda: self.orders[-1][0] == [], 3, 'the scheduler still has an order')
+        self.nothing_left()
+        # The viewer is still there and now wants the subtitles, which the engine does not count as a film.
+        self.engine.file_prio(self.hash, [1], 4)
+        self.until(lambda: self.mt.handle.status().is_seeding, 10, 'the subtitles never came')
+
     def test_everybody_is_asked_again_when_the_viewer_leaves(self):
         for film, last in ((self.long, self.long.count), (self.pack, 150)):
             with self.subTest(film.files[0]):
@@ -613,6 +623,38 @@ class NativeEngineTests(unittest.TestCase):
                         [len(peer.requests()) - n for peer, n in zip(peers, before)])
 
     # ---- The module and the engine
+
+    def test_a_module_that_fails_is_given_up(self):
+        def broken(*_):
+            raise RuntimeError('broken')
+
+        peer = Stranger(self, self.big, pace=0.002)
+        with self.assertLogs('spectre_lt.engine', 'WARNING') as logs:
+            self.addCleanup(self.native.give_up, '')
+            self.start(self.big, peer)
+            engine._swarm.read_order = broken
+            viewer = self.viewer()
+            self.read(viewer, 0, 2 * MIB, 15)
+            self.read(viewer, 12 * MIB, 2 * MIB, 15)
+        self.assertFalse(self.engine.health()['native_scheduler'])
+        self.assertEqual(len([line for line in logs.output if 'broken' in line]), 1, logs.output)
+
+    def test_a_module_that_fails_in_libtorrents_thread_is_given_up(self):
+        self.addCleanup(self.native.give_up, '')
+        self.start(self.big)
+        viewer, came = self.viewer(), []
+        waiting = threading.Thread(target=lambda: came.append(self.read(viewer, 12 * MIB, MIB, 15)))
+        waiting.start()
+        self.until(lambda: self.mt.last_order, 5)
+        with self.assertLogs('spectre_lt.engine', 'WARNING') as logs:
+            self.native.give_up('broken')  # As it does itself there. No order follows that would tell the engine.
+            self.until(lambda: not self.engine.direct, 3)
+        self.assertEqual(len([line for line in logs.output if 'broken' in line]), 1, logs.output)
+        self.meet(Stranger(self, self.big, pace=0.002))
+        waiting.join()
+        self.assertTrue(came)
+        with self.assertRaisesRegex(RuntimeError, 'broken'):
+            self.native.attach(self.engine.session)  # Nor does the next engine of this process use it.
 
     def test_an_order_beyond_the_film_does_no_harm(self):
         self.start(self.big, Stranger(self, self.big))
