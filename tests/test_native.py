@@ -415,9 +415,11 @@ class NativeTests(unittest.TestCase):
                 viewer.join()
         self.assertFalse(errors)
 
-    def written(self, look, seconds):
-        """Jump about among unfinished pieces for so long, and compare each block that look() calls written with the film.
-        Returns how many were right, and the others."""
+    def test_a_block_is_written_when_the_module_says_so(self):
+        """Jumps about among unfinished pieces, and compares each block that is said to be written with the film.
+
+        libtorrent keeps the blocks of all pieces in one buffer, which the module fills anew at each jump. With the
+        binding's get_download_queue() instead, more than 20 blocks were wrong in each of three runs."""
         # Every eighth block, others in each piece than in the next: so no piece is ever finished, and it shows when one
         # is given the blocks of another.
         ranges = {p: [(p, b, b + 1) for b in range(p % 8, 60, 8)] for p in range(PIECES - 1)}
@@ -439,10 +441,10 @@ class NativeTests(unittest.TestCase):
 
         viewer = threading.Thread(target=jump)
         viewer.start()
-        right, wrong, limit = set(), set(), time.monotonic() + seconds
+        right, wrong, limit = set(), set(), time.monotonic() + 5
         try:
             while time.monotonic() < limit:
-                for piece, states in look():
+                for piece, states in self.native.partial_pieces(self.handle):
                     for block, state in enumerate(states):
                         if state != 3 or (piece, block) in right:
                             continue
@@ -455,18 +457,8 @@ class NativeTests(unittest.TestCase):
             over.set()
             viewer.join()
         self.assertFalse(errors)
-        return len(right), sorted(wrong)
-
-    def test_a_block_is_written_when_the_module_says_so(self):
-        # libtorrent keeps the blocks of all pieces in one buffer, which the module has filled anew at each jump.
-        right, wrong = self.written(lambda: self.native.partial_pieces(self.handle), 5)
-        self.assertEqual(wrong, [])
-        self.assertGreater(right, 100)
-
-    def test_probe_the_binding(self):
-        right, wrong = self.written(lambda: [(p['piece_index'], [b['state'] for b in p['blocks']])
-                                             for p in self.handle.get_download_queue()], 20)
-        self.assertEqual((right, len(wrong), wrong[:20]), (right, 0, []))
+        self.assertEqual(sorted(wrong), [])
+        self.assertGreater(len(right), 100)
 
     def test_the_module_and_the_binding_agree(self):
         self.client(self.seed(4 * MIB))
