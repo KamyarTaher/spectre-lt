@@ -158,6 +158,24 @@ A separate test on the loopback interface, not repeated since 0.3.1, without net
 | TorrServer (default) | 0.52 | 1.93 | 1.25 | 6 |
 | TorrServer, verified | 0.29 | 2.47 | 1.74 | 6 |
 
+## Five hours without a break
+
+The same code ran for 5.2 hours on each of four GitHub machines. Beside 60 seeding torrents, two viewers went through films from restless local peers again and again, and a third watched free images from their public swarms. With the native scheduler that made 12,820 viewings on three machines. There was no crash and no wrong byte, and the scheduler never switched itself off.
+
+| Ubuntu 26.04, medians | With the native scheduler | Without |
+| --- | ---: | ---: |
+| Real peers, start, 4 MiB | 0.56 s | 0.63 s |
+| Real peers, jump, 4 MiB | 0.44 s | 0.55 s |
+| Local peers, viewer 1, start, 4 MiB | 1.07 s | 0.99 s |
+| Local peers, viewer 1, jump, 4 MiB | 1.51 s | 1.75 s |
+| Local peers, viewer 2, start, 4 MiB | 1.27 s | 1.16 s |
+| Local peers, viewer 2, jump, 4 MiB | 0.72 s | 0.60 s |
+| Memory in use after 10 minutes / 5 hours | 21 / 20 MiB | 18 / 20 MiB |
+| Memory held after 10 minutes / 5 hours | 54 / 101 MiB | 51 / 97 MiB |
+| Processor time | 4,080 s | 5,713 s |
+
+So the native scheduler was slower in three of these rows, all with local peers. Those run on the same machine as the engine, without any network delay, and only one machine ran without the native scheduler. On ARM the memory held rose to 193 MiB, with 25 MiB in use: glibc keeps what was freed.
+
 ## How it is measured
 
 - Every profile and piece size runs on its own GitHub machine (Ubuntu 26.04, 4 threads, libtorrent 2.0.12). CPU wait inside the benchmark stayed below 4 % and the hypervisor took nothing.
