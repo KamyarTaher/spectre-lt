@@ -193,7 +193,7 @@ struct member final : lt::peer_plugin
 	bool on_handshake(lt::span<char const> const features) override
 	{
 		fast = features[7] & 4;
-		// BitComet does not say how many requests it takes. libtorrent never gives it more than these either.
+		// Until a BitComet has said how many requests it takes, libtorrent gives it no more than these either.
 		auto const id = handle.pid();
 		if (id[0] == '-' && id[1] == 'B' && id[2] == 'C' && id[7] == '-') accepts = 50;
 		return true;
@@ -371,7 +371,7 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 			if (it == pieces.end()) return;  // Nobody wants it any more.
 			auto& tries = spoilt[piece];
 			tries.from = nullptr;
-			if (tries.records.size() > most_records) tries.records.clear();
+			tries.make_room();
 			for (auto const& [address, uncalled] : it->second.parts)
 			{
 				auto& r = tries.records[address];
@@ -409,6 +409,7 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 		if (!tries.from || !tries.from->usable(now))
 		{
 			auto const* const before = std::exchange(tries.from, nullptr);
+			tries.make_room();
 			if (before) ++tries.records[before->address].blame;
 			double least = 0;
 			for (auto* const other : members)
@@ -566,6 +567,7 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 			auto const it = records.find(a);
 			return it != records.end() ? it->second : record{};
 		}
+		void make_room() { if (records.size() > most_records) records.clear(); }
 	};
 
 	void take_order(std::vector<range> wanted, int first);
