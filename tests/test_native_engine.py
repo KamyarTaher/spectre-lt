@@ -6,7 +6,6 @@ import collections
 import contextlib
 import http.server
 import itertools
-import os
 from pathlib import Path
 import random
 import socket
@@ -24,10 +23,10 @@ try:
 except ImportError:
     lt = None
 
-from spectre_lt import build_native, engine
+from spectre_lt import engine
 from spectre_lt.config import Config
 from spectre_lt.stream import LtPieceFile
-from tests.test_native import headers, load, native_module
+from tests.test_native import headers, native_module
 from tests.test_streaming_paths import LocalRPC
 
 KIB, MIB = 1 << 10, 1 << 20
@@ -1167,22 +1166,75 @@ class NativeEngineTests(unittest.TestCase):
                     self.native.attach(self.engine.session)  # Nor does the next engine of this process use it.
                 self.engine.shutdown()
 
+    def with_faults(self):
+        """A module that fails when it is told to."""
+        self.native = native_module('-DMEMORY_RUNS_OUT')
+        self.addCleanup(self.native.start_over)
+        self.addCleanup(self.native.fail_after, -1, 0)
+
+    def test_what_libtorrent_asks_after_an_error_is_not_ours(self):
+        self.with_faults()
+        self.start(self.big, Stranger(self, self.big, pace=0.01))
+        viewer, ours = self.viewer(), []
+        reading = threading.Thread(target=self.read, args=(viewer, 12 * MIB, MIB, 20))
+        reading.start()
+        self.until(lambda: self.mt.last_order, 5)
+        self.native.fail_next('request', 0)
+        self.until(self.native.failure, 5)
+        time.sleep(0.2)
+        for _ in range(20):
+            time.sleep(0.05)
+            ours.append(self.native.look(self.mt.handle).get('ours', 0))
+        self.assertEqual(sum(ours), 0, ours)
+        reading.join()
+
+    def test_nothing_is_asked_once_the_module_has_given_up(self):
+        """It gives up over the cancel that lets a third peer take over a late block."""
+        def answer(peer, piece, block):
+            if block < 40:
+                peer.give(piece, block)
+
+        self.with_faults()
+        first, second = Stranger(self, self.big, answer, pace=0.002, has={0}), Stranger(self, self.big, lambda *_: None, has={0})
+        self.start(self.big, first)
+        viewer = self.viewer()
+        reading = threading.Thread(target=self.read, args=(viewer, 0, MIB, 25))
+        reading.start()
+        self.until(lambda: (0, 63) in first.requests(), 10)
+        self.meet(second)
+        self.until(lambda: (0, 40) in second.requests(), 10)
+        self.native.fail_next('cancel', 0)
+        third = Stranger(self, self.big, lambda *_: None, has={0})
+        self.meet(third)
+        self.until(self.native.failure, 10)
+        time.sleep(0.2)
+        self.assertEqual(third.cancels(), [])  # The clock would take it back a moment later.
+        self.meet(Stranger(self, self.big, pace=0.002))
+        reading.join()
+
+    def test_no_plugin_is_made_once_the_module_has_given_up(self):
+        self.addCleanup(self.native.start_over)
+        self.start(self.long)
+        self.native.give_up('broken')
+        peer = Stranger(self, self.long)
+        self.meet(peer)
+        self.until(lambda: peer.address in self.connected(), 10)
+        self.assertNotIn('ours', self.native.look(self.mt.handle))  # It is counted for every peer that has a plugin.
+        other = self.engine.claim(self.duo.raw, file_index=0)['hash']
+        self.assertEqual(self.native.look(self.engine._lookup_mt(other).handle), {})
+
     def test_memory_that_runs_out_at_any_moment(self):
         """Then the module gives up, and the film goes on. An exception that got out would cost a connection, the torrent
         or the whole session, and in the clock of the module the process."""
-        with tempfile.TemporaryDirectory() as folder, \
-                patch.dict(os.environ, CXX=f"{os.environ.get('CXX', 'c++')} -DMEMORY_RUNS_OUT"):
-            self.native = load(build_native.build(Path(folder)))
-        self.addCleanup(self.native.start_over)
-        self.addCleanup(self.native.fail_after, -1)
+        self.with_faults()
         failed = 0
         # From when the torrent comes, and from when the viewer does.
         for early, moment in [*((True, moment) for moment in range(4)), *((False, moment) for moment in self.moments)]:
             with self.subTest(moment, early=early):
                 self.native.start_over()
-                self.start(self.big, before=lambda: self.native.fail_after(moment if early else -1))
+                self.start(self.big, before=lambda: self.native.fail_after(moment if early else -1, 0))
                 if not early:
-                    self.native.fail_after(moment)
+                    self.native.fail_after(moment, 0)
                 viewer = self.viewer()
                 self.meet(*(Stranger(self, self.big, pace=0.002) for _ in range(2)))
                 self.read(viewer, 0, 2 * MIB, 20)
@@ -1192,7 +1244,7 @@ class NativeEngineTests(unittest.TestCase):
                 if self.native.left() < 0:
                     failed += 1
                     self.until(lambda: not self.engine.direct, 3)
-                self.native.fail_after(-1)
+                self.native.fail_after(-1, 0)
                 self.assertFalse(self.engine.session.is_paused())
                 self.engine.shutdown()
         self.assertGreater(failed, 4 + len(self.moments) / 2)

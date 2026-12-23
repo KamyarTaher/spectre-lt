@@ -53,11 +53,12 @@ def load(path):
 
 
 @functools.lru_cache
-def native_module():
+def native_module(flags=''):
     """The module, built once for all live tests. Its directory stays until the end: it is loaded from there."""
     root = tempfile.TemporaryDirectory()
     atexit.register(root.cleanup)
-    path = build_native.build(Path(root.name))
+    with patch.dict(os.environ, CXX=f"{os.environ.get('CXX', 'c++')} {flags}"):
+        path = build_native.build(Path(root.name))
     native_module.left = os.listdir(root.name)
     return load(path)
 
@@ -756,6 +757,23 @@ class NativeTests(unittest.TestCase):
             self.seeds.clear()
         # libtorrent may begin with a burst, and a busy machine may be slower than the limits: 392 blocks a second.
         self.assertGreater(received[1], 0.85 * min(received[0], 2.6 * 392), received)
+
+    def test_libtorrent_looks_at_all_its_peers_when_the_module_gives_up(self):
+        """Memory runs out when a peer is asked, and there is none to cancel what another was asked either."""
+        self.native, heard = native_module('-DMEMORY_RUNS_OUT'), []
+        self.addCleanup(self.native.start_over)
+        self.addCleanup(self.native.fail_after, -1, 0)
+        self.client(plain=True)
+        self.order(*self.whole(PIECES - 1))
+        self.handle.connect_peer(self.peer(answers=lambda n, seconds: False))
+        self.handle.connect_peer(self.peer(partial=True, heard=heard))  # It has nothing of what is wanted.
+        self.ready(2)
+        self.until(lambda: False, 0.2)
+        self.assertEqual(heard, [])
+        self.native.fail_next('request', 1)
+        self.handle.connect_peer(self.peer(pace=0.5))
+        self.assertTrue(self.until(self.native.failure, 10))
+        self.assertTrue(self.until(lambda: heard, 1))
 
     def test_libtorrent_goes_on_when_nobody_reads(self):
         self.client(self.seed(), self.seed())

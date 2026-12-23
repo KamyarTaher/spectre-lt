@@ -61,12 +61,25 @@
 #error "Build it with build_native.py, which tells for which library."
 #endif
 
-#ifdef MEMORY_RUNS_OUT  // A build for the tests: the allocation with this number fails.
-std::atomic<long> allocations_left{-1};
+#ifdef MEMORY_RUNS_OUT  // A build for the tests: the allocation with this number fails, and so many after it.
+std::atomic<long> allocations_left{-1}, more_that_fail{0};
+std::atomic<int> request_fails{-1}, cancel_fails{-1};  // the next one, and so many allocations after it
 void* operator new(std::size_t const size)
 {
-	if (allocations_left >= 0 && allocations_left-- == 0) throw std::bad_alloc();
+	if (allocations_left >= 0 && allocations_left-- == 0)
+	{
+		if (more_that_fail > 0 && more_that_fail--) allocations_left = 0;
+		throw std::bad_alloc();
+	}
 	if (auto* const p = std::malloc(size ? size : 1)) return p;
+	throw std::bad_alloc();
+}
+void perhaps_fail(std::atomic<int>& what)
+{
+	int const more = what.exchange(-1);
+	if (more < 0) return;
+	more_that_fail = more - 1;
+	allocations_left = more ? 0 : -1;
 	throw std::bad_alloc();
 }
 void operator delete(void* const p) noexcept { std::free(p); }
@@ -105,7 +118,13 @@ constexpr std::size_t most_records = 1000;  // of peers that had a part in the t
 // Never instantiated. A derived class may name the protected members of its base.
 struct peer_access : lt::peer_connection
 {
-	static void ask(lt::peer_connection& peer, lt::peer_request const& r) { (peer.*(&peer_access::write_request))(r); }
+	static void ask(lt::peer_connection& peer, lt::peer_request const& r)
+	{
+#ifdef MEMORY_RUNS_OUT
+		perhaps_fail(request_fails);
+#endif
+		(peer.*(&peer_access::write_request))(r);
+	}
 	static void cancel(lt::peer_connection& peer, lt::peer_request const& r) { (peer.*(&peer_access::write_cancel))(r); }
 	static lt::io_context& context(lt::peer_connection& peer) { return (peer.*(&peer_access::get_context))(); }
 	// What the upload limit lets it send now.
@@ -152,7 +171,7 @@ void failed(char const* const why) noexcept
 		std::lock_guard<std::mutex> lock(given_up.mutex);
 		if (!given_up.yes) given_up.why = std::string("in libtorrent's thread: ") + why;
 	}
-	catch (std::exception const&) {}
+	catch (...) {}
 	given_up.yes = true;
 }
 
@@ -306,7 +325,7 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 		guarded([&](swarm&)
 		{
 			auto const native = h.native_handle();
-			if (!native || h.type() != lt::connection_type::bittorrent) return;
+			if (given_up.yes || !native || h.type() != lt::connection_type::bittorrent) return;
 			auto const made = std::make_shared<member>(shared_from_this(), h, *native);
 			members.push_back(made.get());
 			native->no_download(reads);
@@ -479,16 +498,18 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 		pieces.clear();
 		spoilt.clear();
 		for (auto* const m : members) m->give_back();
-		try
+		// Each of these for itself: there may be no memory for one of them, and for the next there is.
+		auto const attempt = [](auto const& what)
 		{
-			for (auto* const m : members) cancel(*m, [](member::request const& q) { return q.ours; });
-			if (!members.empty()) boost::asio::post(peer_access::context(members.front()->peer), [self = shared_from_this()]
-			{
-				try { self->wake(); }
-				catch (std::exception const&) {}
-			});
-		}
-		catch (std::exception const&) {}
+			try { what(); }
+			catch (...) {}
+		};
+		for (auto* const m : members) attempt([&] { cancel(*m, [](member::request const& q) { return q.ours; }); });
+		attempt([&]
+		{
+			if (!members.empty()) boost::asio::post(peer_access::context(members.front()->peer),
+				[self = shared_from_this(), attempt] { attempt([&] { self->wake(); }); });
+		});
 		failing = false;
 	}
 
@@ -631,7 +652,12 @@ void member::ask(lt::peer_request const& r)
 	auto const before = asked.size();
 	pass();
 	asking = true;
-	peer_access::ask(peer, r);
+	try { peer_access::ask(peer, r); }
+	catch (...)
+	{
+		asking = false;  // What follows is libtorrent's.
+		throw;
+	}
 	asking = false;
 	// Or else the same block would be asked for again, for ever.
 	if (asked.size() <= before) throw std::runtime_error("a request did not get out");
@@ -745,7 +771,13 @@ bool member::on_piece(lt::peer_request const& r, lt::span<char const>)
 // It was cancelled, by us or by libtorrent.
 void member::sent_cancel(lt::peer_request const& r)
 {
-	owner->guarded([&](swarm&) { over(r, fate::cancelled); });
+	owner->guarded([&](swarm&)
+	{
+		over(r, fate::cancelled);
+#ifdef MEMORY_RUNS_OUT
+		perhaps_fail(cancel_fails);
+#endif
+	});
 }
 
 // The peer refuses it, or confirms a cancel.
@@ -971,8 +1003,8 @@ void swarm::take_order(std::vector<range> const wanted, int const first)
 	for (auto it = pieces.begin(); it != pieces.end();) it = here.count(it->first) ? std::next(it) : pieces.erase(it);
 	for (auto it = spoilt.begin(); it != spoilt.end();) it = here.count(it->first) ? std::next(it) : spoilt.erase(it);
 	compare(false);
-	if (asks()) for (auto* const m : members)  // What nobody wants any more.
-		cancel(*m, [&](member::request const& q) { return !in_order(q.what); });
+	for (auto* const m : members)  // What nobody wants any more. After an error everything is libtorrent's.
+		cancel(*m, [&](member::request const& q) { return asks() && !in_order(q.what); });
 	share_out();
 	start_clock();
 }
@@ -1115,7 +1147,7 @@ bool swarm::give(member& m, moment const now)
 			// Two at a time. When both are late, the first one has had its chance.
 			auto const& from = pieces[piece].blocks[std::size_t(block)].from;
 			if (from.size() > 1) from.front()->cancel(request_for(piece, block));
-			return ask(piece, block);
+			return asks() && ask(piece, block);  // The module may have given up over the cancel.
 		}
 	}
 	// A reader that goes on has moved the order within milliseconds. Many jump as soon as they have what they wanted.
@@ -1153,7 +1185,7 @@ void swarm::share_out()
 	if (!asks()) return;
 	// What libtorrent had picked before the viewer came goes out bit by bit. For a peer on parole that is a whole piece.
 	if (std::exchange(theirs, false)) for (auto* const m : members)
-		cancel(*m, [&](member::request const& q) { return !q.ours && !in_order(q.what); });
+		cancel(*m, [&](member::request const& q) { return asks() && !q.ours && !in_order(q.what); });
 	auto const now = steady::now();
 	std::vector<member*> able;
 	for (auto* const m : members)
@@ -1241,6 +1273,7 @@ void attach(lt::session& session)
 	check_that_it_works();
 	session.add_extension([](lt::torrent_handle const& h, lt::client_data_t) -> std::shared_ptr<lt::torrent_plugin>
 	{
+		if (given_up.yes) return {};
 		try
 		{
 			auto s = std::make_shared<swarm>(h);
@@ -1348,7 +1381,8 @@ BOOST_PYTHON_MODULE(_swarm)
 	boost::python::def("look", look);
 	boost::python::def("library", library);
 #ifdef MEMORY_RUNS_OUT
-	boost::python::def("fail_after", +[](long const n) { allocations_left = n; });
+	boost::python::def("fail_after", +[](long const n, long const more) { more_that_fail = more; allocations_left = n; });
 	boost::python::def("left", +[] { return allocations_left.load(); });
+	boost::python::def("fail_next", +[](std::string const& what, int const more) { (what == "request" ? request_fails : cancel_fails) = more; });
 #endif
 }
