@@ -14,7 +14,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 try:
     import libtorrent as lt
@@ -347,6 +347,24 @@ class RestartTests(unittest.TestCase):
         with self.engine() as eng:
             time.sleep(0.5)
             self.assertFalse(self.done)
+
+    def test_a_late_alert_about_a_removed_torrent_says_nothing_about_the_same_one_that_has_come_back(self):
+        handle, held = LtEngine._handle_alert, []
+        late = SimpleNamespace(handle=Mock(info_hash=lambda: self.hash))
+
+        def holds(eng, alert):
+            return held.append(1) if isinstance(alert, lt.torrent_checked_alert) else handle(eng, alert)
+
+        with patch.object(LtEngine, '_handle_alert', holds), self.engine() as eng:
+            eng._on_torrent_checked(late)
+            self.imports(eng, self.resume(32), state='LT_SEEDING')
+            eng._on_torrent_checked(late)
+            mt = eng._lookup_mt(self.hash)
+            self.assertFalse(mt.checked)
+            self.until(lambda: held)
+            eng._on_torrent_checked(SimpleNamespace(handle=mt.handle))
+            self.assertTrue(mt.checked)
+            self.assertFalse(self.read)
 
     def test_alerts_that_were_lost_do_not_keep_a_film_from_its_end(self):
         handle = LtEngine._handle_alert

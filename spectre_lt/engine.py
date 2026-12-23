@@ -1428,7 +1428,7 @@ class LtEngine:
         self._last_ledger_retry = 0.0
         self.ledger_retry_interval = 10.0
         self._alerts_lost = False
-        self._checked_early = set()  # torrents whose check was over before anybody could find them by an alert
+        self._checked_early = set()  # handles whose check was over before anybody could find them by an alert
         self._refused_by = {refusal['host'] for refusal in self.ledger.kill_switches()}  # trackers
 
         self._pump_thread = threading.Thread(target=self._pump_loop, name='lt-pump', daemon=True)
@@ -2431,10 +2431,9 @@ class LtEngine:
         with self.lock:
             mt = self._find_by_alert(alert)
             if not mt:
-                with contextlib.suppress(Exception):
-                    self._checked_early.add(str(alert.handle.info_hash()).lower())
+                self._checked_early.add(alert.handle)
                 return
-        if mt.adopted and not mt.removed:
+        if mt.adopted and mt.handle == alert.handle:  # Or it is about one that was removed, and has come back since.
             mt.checked = True
             self._take_stock(mt)
 
@@ -3058,8 +3057,8 @@ class LtEngine:
             self.torrents[mt.hash] = mt
             for item_id in (key, *mt.ids):
                 self.handle_map[item_id] = mt
-            early = key in self._checked_early
-            self._checked_early.discard(key)
+            early = mt.handle in self._checked_early
+            self._checked_early.discard(mt.handle)
         if early and mt.adopted:
             mt.checked = True
             self._take_stock(mt)

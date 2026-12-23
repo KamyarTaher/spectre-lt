@@ -220,7 +220,7 @@ with LtPieceFile(meta['hash'], file_index=meta['file_index'], meta=meta, rpc_cli
 
 Use `stream.set_playback_hints(duration=seconds, seek_cues=pairs)` to supply a verified duration and index without seeking. Each pair holds a timestamp in seconds and a file byte offset. For subtitles or background work, pass `track_cursor=False` to `read()` or `chunks()`.
 
-When embedding `LtEngine`, pass `metadata_loader(infohash, file_index, file_size, file_name, *, cues)` to look up the same hints. Return a dict with `duration`, `playback_bps` or `seek_cues`. The engine sets `cues=True` on a far seek or aim. The optional `on_complete(infohash, name, *, is_pack)` callback can refresh a library after a file in a pack finishes or a completed download moves to permanent storage. It may run more than once.
+When embedding `LtEngine`, pass `metadata_loader(infohash, file_index, file_size, file_name, *, cues)` to look up the same hints. Return a dict with `duration`, `playback_bps` or `seek_cues`. The engine sets `cues=True` on a far seek or aim. The optional `on_complete(infohash, name, *, is_pack)` callback can refresh a library after a file in a pack finishes or a completed download moves to permanent storage. It may run more than once, and for a download that was complete at the last stop also before the constructor has returned.
 
 ### 4. Unverified reads (opt-in, faster seeks)
 
