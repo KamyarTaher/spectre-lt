@@ -1708,7 +1708,8 @@ class LtEngine:
                         still.append(mt)
                         continue
                     with mt.cond:
-                        mt.seed_from_have_bits_locked(list(st.pieces))
+                        mt.resumed = bytes(st.pieces)  # Now: what comes from here on has just come.
+                        mt.seed_from_have_bits_locked(mt.resumed)
                         if st.is_seeding or st.is_finished:
                             mt.seeding = True
                         mt.dl['progress'] = float(st.progress)

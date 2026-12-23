@@ -243,6 +243,41 @@ class LibtorrentIntegrationTests(unittest.TestCase):
             self.assertEqual(next((root / 'data').rglob('film.mkv')).read_bytes(), payload)
             del seed
 
+    def test_what_comes_after_a_restart_is_not_taken_for_what_was_there(self):
+        # The first alert of a film without a single piece is about one that has just come.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'seed').mkdir()
+            (root / 'seed' / 'film.mkv').write_bytes(random.Random(5).randbytes(1024 * 1024))
+            raw = _make_real_torrent(root / 'seed' / 'film.mkv')
+            cfg = Config(root / 'state', root / 'data', root / 'tmp', root / 'ctl.sock', port=0,
+                         listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False)
+            seeds = lt.session(QUIET)
+            seed = seeds.add_torrent({'ti': lt.torrent_info(raw), 'save_path': str(root / 'seed'),
+                                      'flags': lt.torrent_flags.seed_mode})
+            read, done, check = [], [], LtEngine._verify_piece_disk
+
+            def look(eng, mt, target, idx):
+                read.append(idx)
+                return check(eng, mt, target, idx)
+
+            eng = LtEngine(config=cfg)
+            h = eng.claim(raw)['hash']
+            eng.shutdown()
+            with patch.object(LtEngine, '_verify_piece_disk', look):
+                eng = LtEngine(config=cfg, on_complete=lambda *args, **_: done.append(args[0]))
+                try:
+                    mt = eng._lookup_mt(h)
+                    mt.handle.connect_peer(('127.0.0.1', seeds.listen_port()))
+                    deadline = time.monotonic() + 30
+                    while not done and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertEqual(sorted(set(read)), list(range(mt.num_pieces)))
+                    self.assertEqual(done, [h])
+                finally:
+                    eng.shutdown()
+            del seed
+
 
 BLOCK = 16 * 1024
 QUIET = {'listen_interfaces': '127.0.0.1:0', 'enable_dht': False, 'enable_lsd': False,
