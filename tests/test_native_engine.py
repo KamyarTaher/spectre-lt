@@ -1379,6 +1379,8 @@ class NativeEngineTests(unittest.TestCase):
                     good = [Stranger(self, self.big, pace=0.004) for _ in range(2)]
                     peers = {what: talkative(what, fast) for what in says}
                     self.start(self.big, *good, *peers.values(), native=native)
+                    # On a busy machine that takes a while, and who has just come has not been thrown out yet.
+                    self.until(lambda: all(peer.met.is_set() for peer in (*good, *peers.values())), 20)
                     time.sleep(1.2)
                     viewer = self.viewer()
                     self.read(viewer, 8 * MIB, 2 * MIB, 20)
