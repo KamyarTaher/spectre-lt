@@ -251,9 +251,10 @@ def build_settings(
         'whole_pieces_threshold': 0,
         'close_redundant_connections': False,
         'min_reconnect_time': 1,
-        'enable_dht': bool(cfg_obj.enable_dht),
+        # Nobody would ever ask it for a private torrent, but its servers would hear of us.
+        'enable_dht': bool(cfg_obj.enable_dht and not cfg_obj.private_only),
         'dht_bootstrap_nodes': DHT_SERVERS,
-        'enable_lsd': bool(cfg_obj.enable_lsd),
+        'enable_lsd': bool(cfg_obj.enable_lsd and not cfg_obj.private_only),
         'enable_upnp': False,
         'enable_natpmp': False,
         # TCP first. A peer without uTP (rTorrent has none) costs 0.4 s to find out, and a uTP peer slowed down

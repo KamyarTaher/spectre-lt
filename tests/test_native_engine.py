@@ -682,8 +682,17 @@ class NativeEngineTests(unittest.TestCase):
             began = time.monotonic()
             with self.assertRaises(InterruptedError):
                 viewer.read(0, MIB, cancelled=lambda: time.monotonic() > began + 5)
+            self.assertEqual(lookups, [])
+            self.assertFalse(self.engine.session.is_dht_running())
+            # Nor for those who have private torrents only.
+            self.engine.shutdown()
+            with tempfile.TemporaryDirectory(dir=self.root) as folder:
+                config = Config(*(Path(folder) / name for name in ('state', 'data', 'tmp', 'sock')), private_only=True,
+                                listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=True)
+                private = engine.LtEngine(config)
+                self.assertFalse(private.session.is_dht_running())
+                private.shutdown()
         self.assertEqual(lookups, [])
-        self.assertFalse(self.engine.session.is_dht_running())
 
     def test_an_order_beyond_the_film_does_no_harm(self):
         self.start(self.big, Stranger(self, self.big))
