@@ -498,6 +498,15 @@ class NativeEngineTests(unittest.TestCase):
                     self.until(lambda: len(peer.requests()) > before + count, 15)
                 self.assertLessEqual(peer.most, 2)
 
+    def test_bitcomet_gets_no_more_requests_than_libtorrent_gives_it(self):
+        peer = Stranger(self, self.big, pace=0.0005, client=b'BC0210')
+        self.start(self.big)
+        viewer = self.viewer()
+        self.until(lambda: self.orders and self.orders[-1][0], 5)
+        self.meet(peer)
+        self.read(viewer, 0, 16 * MIB, 20)
+        self.assertLessEqual(peer.most, 50)
+
     def test_a_peer_that_tells_late_how_many_requests_it_takes(self):
         # Until its first block is here it has a single one.
         def answer(peer, piece, block):

@@ -165,6 +165,9 @@ struct member final : lt::peer_plugin
 	bool on_handshake(lt::span<char const> const features) override
 	{
 		fast = features[7] & 4;
+		// BitComet does not say how many requests it takes. libtorrent never gives it more than these either.
+		auto const id = handle.pid();
+		if (id[0] == '-' && id[1] == 'B' && id[2] == 'C' && id[7] == '-') accepts = 50;
 		return true;
 	}
 	bool on_extension_handshake(lt::bdecode_node const& h) override
