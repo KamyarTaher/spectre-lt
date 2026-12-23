@@ -1817,8 +1817,15 @@ class LtEngine:
             file_prios = list(handle.get_file_priorities()) if need_files else ()
         except Exception:
             file_prios = ()
-        if self.direct and self._apply_order(mt, handle, file_prios, force or full) or done:
+        if self.direct and self._apply_order(mt, handle, file_prios, force or full):
             return
+        try:
+            if not done:
+                self._apply_ordinary_window(mt, handle, file_prios, force, full)
+        finally:
+            self._hand_back(mt, handle)
+
+    def _apply_ordinary_window(self, mt, handle, file_prios, force, full):
         with mt.cond:
             if mt.stopping or mt.removed or mt.handle is not handle:
                 return
@@ -1913,7 +1920,7 @@ class LtEngine:
 
         libtorrent's picker rests while there is an order, so nothing needs a deadline, what a reader leaves
         behind is cancelled block by block, and priorities only say which peers are of use. Returns False when
-        nobody reads: then nothing differs from an engine without the native scheduler.
+        nobody waits for anything: then nothing differs from an engine without the native scheduler.
         """
         with mt.cond:
             if mt.stopping or mt.removed or mt.handle is not handle:
@@ -1922,10 +1929,12 @@ class LtEngine:
                 return False  # Nobody reads, and there is nothing to hand back.
             prios, _ = compute_window_locked(mt, file_prios)
             order = reading_order_locked(mt, prios)
+            if not order[0]:
+                return False
             if mt.web_seeded:
                 for p, *_ in order[0]:
                     prios[p] = prios[p] or 1
-            elif order[0]:
+            else:
                 # libtorrent tells a peer whenever it has nothing we want, and the peer chokes. With a window that
                 # moves, that happens to everyone who lacks some pieces, again and again. So the whole file stays
                 # wanted while somebody reads it. (Not with web seeds: they are asked by libtorrent's own picker.)
@@ -1936,34 +1945,28 @@ class LtEngine:
             idle = not any(mt.last_prios or ()) and any(prios)
             changed = () if last is None else [p for p, (a, b) in enumerate(zip(last, prios)) if a != b]
             full = full or mt.window_dirty or last is None or len(changed) > 64
-            new = order != mt.last_order and (order[0] or mt.last_order) or full and order[0]
-            deadlines = bool(mt.active_deadlines and order[0])
+            deadlines = bool(mt.active_deadlines)
         try:
             if deadlines:  # From a time without a reader.
                 handle.clear_piece_deadlines()
-            if new:
+            if full or order != mt.last_order:
                 try:
                     _swarm.read_order(handle, *order)
                 except Exception as exc:
                     self._leave_native(exc)
                     return False
-            if order[0]:
-                if full:
-                    handle.prioritize_pieces(prios)
-                else:
-                    # Enable newly selected pieces before filtering old selections.
-                    for p in sorted(changed, key=lambda i: -prios[i]):
-                        handle.piece_priority(p, prios[p])
+            if full:
+                handle.prioritize_pieces(prios)
+            else:
+                # Enable newly selected pieces before filtering old selections.
+                for p in sorted(changed, key=lambda i: -prios[i]):
+                    handle.piece_priority(p, prios[p])
         except Exception as exc:
             with mt.cond:
                 mt.last_prios = None
                 mt.window_dirty = True
             log.debug('Window apply skipped for %s: %s', mt.hash[:8], type(exc).__name__)
             return True
-        if not order[0]:
-            with mt.cond:
-                mt.last_order = None
-            return False
         with mt.cond:
             mt.last_prios = prios
             mt.last_order = order
@@ -1976,6 +1979,19 @@ class LtEngine:
         if idle:
             self._call_peers(mt, handle)
         return True
+
+    def _hand_back(self, mt, handle):
+        """Nobody waits for anything any more, and libtorrent downloads by itself again. Only when it has been told what is
+        wanted: with the first deadline it drops all it was about to ask for, and a peer without anything else would
+        have nothing to do until the next second."""
+        with mt.cond:
+            if not (self.direct and mt.last_order):
+                return
+            mt.last_order = None
+        try:
+            _swarm.read_order(handle, [], 0)
+        except Exception as exc:
+            self._leave_native(exc)
 
     def _late_loop(self):
         """Take back the blocks a reader waits for once only slow peers hold them.

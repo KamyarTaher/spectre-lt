@@ -1510,6 +1510,17 @@ class StreamingPaths(unittest.TestCase):
         self.assertFalse(self.eng.direct)
         self.assertTrue(self.mt.window_dirty)
 
+    def test_libtorrent_has_its_peers_back_only_when_it_knows_what_is_wanted(self):
+        # With the first deadline it drops everything it was about to ask for.
+        orders, calls = self.direct(), []
+        self.eng.seek_hint(HASH, 'r', 4 * MIB)
+        orders.side_effect = lambda _, ranges, waited: calls.append(('order', len(ranges)))
+        with patch.object(self.handle, 'set_piece_deadline', lambda *_: calls.append('deadline')):
+            self.eng.detach(HASH, 'r')
+        self.assertIn('deadline', calls)
+        self.assertEqual(calls[-1], ('order', 0))
+        self.assertEqual(calls.count(('order', 0)), 1)
+
     def test_the_order_ends_with_the_film_and_with_the_audience(self):
         orders = self.direct()
         self.eng.seek_hint(HASH, 'r', 0)
