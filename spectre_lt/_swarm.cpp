@@ -220,7 +220,6 @@ struct member final : lt::peer_plugin
 		bool ours;  // or else libtorrent's own
 		moment passed{};  // the first time it answered a later request instead
 		moment cancelled{};
-		bool untold = false;  // and the peer does not know it yet
 	};
 
 	enum class fate { came, refused, choked, cancelled, gone };
@@ -230,8 +229,6 @@ struct member final : lt::peer_plugin
 	void hurry();
 	void ask(lt::peer_request const& r);
 	void cancel(lt::peer_request const& r);
-	void tell(lt::peer_request const& r);
-	int to_come(lt::peer_request const& r) const;
 	void off_parole();
 	void pass();
 	bool over(lt::peer_request r, fate how, request* found = nullptr);
@@ -669,26 +666,17 @@ void member::cancel(lt::peer_request const& r)
 {
 	// Not the block that is arriving, it is too late for that. libtorrent takes a cancelled one off the list of a peer that
 	// cannot refuse. It would throw away what still comes of it, and count it as under way for ever.
-	int const left = to_come(r);
-	if (left < 0) return tell(r);
-	// But when it has just come, or was cancelled before, this is about a second request for it. The peer is told when
-	// libtorrent is through with the first.
-	bool const second = left == 0 || std::any_of(cancelled.begin(), cancelled.end(), [&](request const& q) { return q.what == r; });
-	if (over(r, fate::cancelled) && second && !cancelled.empty()) cancelled.back().untold = true;
-}
-
-void member::tell(lt::peer_request const& r)
-{
+	// When it has just come, this is about a second request for it.
+	auto const arriving = peer.downloading_piece_progress();
+	if (arriving.piece_index == r.piece && arriving.block_index == r.start / owner->block_size
+		&& (!fast || arriving.bytes_downloaded < arriving.full_block_bytes))
+	{
+		over(r, fate::cancelled);
+		return;
+	}
 	off_parole();
 	pass();
 	peer_access::cancel(peer, r);
-}
-
-// How many bytes are missing of a block that is coming in just now. Less than none when it is not.
-int member::to_come(lt::peer_request const& r) const
-{
-	auto const now = peer.downloading_piece_progress();
-	return now.piece_index == r.piece && now.block_index == r.start / owner->block_size ? now.full_block_bytes - now.bytes_downloaded : -1;
 }
 
 // After a bad piece libtorrent asks everybody who had a part in it again for whatever they refuse, or we cancel. It finds the
@@ -760,11 +748,6 @@ bool member::on_piece(lt::peer_request const& r, lt::span<char const>)
 				[&](request const& q) { return q.when < found.when; }), cancelled.end());
 		}
 		s.arrived(*this, r, !wanted && !late);
-		for (auto& q : cancelled)
-			if (q.what == r && std::exchange(q.untold, false)) s.later([this, r](swarm& it)
-			{
-				if (std::count(it.members.begin(), it.members.end(), this) && to_come(r) < 0) tell(r);
-			});
 		s.let_go(*this);
 		while (int(asked.size()) < depth() && s.give(*this, now)) {}
 	});
