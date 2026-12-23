@@ -174,7 +174,20 @@ The same code ran for 5.2 hours on each of four GitHub machines. Beside 60 seedi
 | Memory held after 10 minutes / 5 hours | 54 / 101 MiB | 51 / 97 MiB |
 | Processor time | 4,080 s | 5,713 s |
 
-So the native scheduler was slower in three of these rows, all with local peers. Those run on the same machine as the engine, without any network delay, and only one machine ran without the native scheduler. On ARM the memory held rose to 193 MiB, with 25 MiB in use: glibc keeps what was freed.
+The native scheduler was slower in three of these rows, all with local peers. Only one machine had run without it, so we measured again: three machines, both ways in turns, four runs of 12 minutes on each. Seconds until 4 MiB are here, median / 90th percentile:
+
+| Both on the same machines | With the native scheduler | Without | n |
+| --- | ---: | ---: | ---: |
+| Real peers, start | 0.85 / 1.59 | 2.78 / 4.86 | 54, 51 |
+| Real peers, jump | 0.36 / 1.08 | 0.61 / 1.28 | 186, 181 |
+| Local peers, viewer 1, start | 1.36 / 3.35 | 1.53 / 4.37 | 344, 340 |
+| Local peers, viewer 1, jump | 1.73 / 3.07 | 1.98 / 4.00 | 924, 893 |
+| Local peers, viewer 2, start | 1.39 / 2.55 | 1.42 / 3.03 | 466, 466 |
+| Local peers, viewer 2, jump | 0.38 / 1.59 | 0.24 / 1.90 | 1,483, 1,476 |
+
+The starts were not slower after all. The median of the last row says little: about half of those jumps land on data that is already there, so it falls between two groups and moved from 0.02 to 0.46 s between runs, with and without the scheduler. One thing did take longer: with 16 MiB pieces and local peers, the first 64 KiB of an unverified start came after 0.35 s instead of 0.01 s. The first MiB was not later.
+
+On ARM the memory held rose to 193 MiB in the five hours, with 25 MiB in use: glibc keeps what was freed.
 
 ## How it is measured
 
