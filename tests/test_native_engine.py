@@ -848,28 +848,40 @@ class NativeEngineTests(unittest.TestCase):
 
     def test_a_good_peer_that_is_late_every_time_stays(self):
         # Two bad ones, one after the other, send a wrong block of each try before the good one gets to it. That is
-        # cancelled too late, and the good one's block falls into the next try, as if nobody had asked for it.
+        # cancelled too late, and the good one's block falls into the next try, as if nobody had asked for it. The fifth
+        # try is for another one. Only then does the good one send a block that really nobody has asked it for.
         held = []
 
         def answer(peer, piece, block):
             number = peer.requests().count((piece, block)) - 1  # of the try
             if not piece and held and held[-1][0] < number:
                 peer.give(0, held.pop()[1])
+            if (piece, block, number) == (0, 63, 3):  # The last block of the fourth try
+                other.say(UNCHOKE)
+                self.until(other.requests, 5)
             if not piece and number < 4 and block == (9, 20)[number % 2]:
                 bad[number // 2].give(0, block, garbage=True)
                 held.append((number, block))
             else:
                 peer.give(piece, block)
 
+        def answer_alone(peer, piece, block):
+            if (piece, block) == (0, 10):
+                good.give(0, 63)
+            peer.give(piece, block)
+
         good = Stranger(self, self.big, answer, pace=0.002, deaf=True)
         bad = [Stranger(self, self.big, unchokes=False) for _ in range(2)]
-        self.start(self.big, *bad)
+        other = Stranger(self, self.big, answer_alone, pace=0.01, unchokes=False)
+        self.start(self.big, *bad, other)
         viewer = self.viewer()
-        for peer in bad:
+        for peer in (*bad, other):
             self.assertTrue(peer.met.wait(10))
         self.meet(good)
         self.read(viewer, 0, MIB, 15)
         self.assertGreaterEqual(self.mt.handle.status().total_failed_bytes, 4 * MIB)
+        self.assertEqual(good.requests().count((0, 63)), 4)
+        self.assertIn((0, 10), other.requests())
         self.assertEqual(good.meetings, 1)
         self.assertIn(good.address, self.connected())
 
