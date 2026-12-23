@@ -18,7 +18,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -749,6 +749,18 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
             finally:
                 fcntl.flock(held, fcntl.LOCK_UN)
 
+    def test_limits_of_the_environment_and_other_c_libraries_are_left_alone(self):
+        for libc, environment, calls in (
+            ('glibc', {}, [call(-1, 1 << 20), call(-3, 1 << 20)]),
+            ('glibc', {'MALLOC_MMAP_THRESHOLD_': '1'}, [call(-1, 1 << 20)]),
+            ('', {}, []),
+        ):
+            with self.subTest(libc=libc, environment=environment), patch.dict(os.environ, environment, clear=True), \
+                    patch('spectre_lt.daemon.platform.libc_ver', return_value=(libc, '')), \
+                    patch('spectre_lt.daemon.ctypes.CDLL') as library:
+                lt_daemon._give_memory_back()
+                self.assertEqual(library.return_value.mallopt.mock_calls, calls)
+
     @unittest.skipUnless(platform.libc_ver()[0] == 'glibc', 'about the memory of glibc')
     def test_the_daemon_gives_back_what_a_burst_has_used(self):
         code = textwrap.dedent('''
@@ -808,6 +820,8 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
         for bad_to in (float('nan'), float('inf'), float('-inf'), True):
             with self.assertRaises(ValueError):
                 d.dispatch({'cmd': 'claim', 'metadata_timeout': bad_to})
+        d.engine.claim.return_value = None  # Somebody else has just removed it.
+        self.assertEqual(d.dispatch({'cmd': 'claim', 'torrent_b64': ''}), {'ok': False, 'error': 'absent'})
 
         # extra_pieces capped at 256.
         d.dispatch({'cmd': 'need_tail', 'hash': 'a' * 40, 'extra_pieces': list(range(256))})
@@ -986,6 +1000,8 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
         eng.port = 0
         eng._wireless = False
         eng.boot_id = 'test-boot'
+        eng._dht = False
+        eng._checked_early = set()
         eng.torrents = {}
         eng.handle_map = {}
         removed_handles = []
@@ -998,6 +1014,7 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
             # health() must report actual bound session port when configured port == 0.
             h = eng.health()
             self.assertEqual(h['port'], 41234)
+            self.assertFalse(h['dht_enabled'])  # What runs, not what the configuration allows.
 
             # Mistyped requested_file_name on a single-file magnet must reject and clean up.
             class _FakeFS:

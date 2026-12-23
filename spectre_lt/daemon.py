@@ -11,6 +11,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import platform
 import signal
 import socket
 import threading
@@ -203,7 +204,7 @@ class LtDaemon:
             meta=req.get('meta') or {},
             already_claimed=bool(req.get('already_claimed', False)),
         )
-        return {'ok': True, **meta}
+        return self._ok_or_missing(meta)  # Removed by somebody else at the same moment.
 
     def _cmd_select_file(self, req):
         meta = self.engine.select_file(
@@ -579,11 +580,14 @@ def _give_memory_back():
     """Keep glibc's limits for memory that is free and stays with the process, 1 MiB at the end of each of its heaps.
 
     Left alone it raises them with each larger block that is freed, up to 64 MiB. After one large read, what a burst in
-    libtorrent's threads has used never goes back. Other C libraries have no such call.
+    libtorrent's threads has used never goes back. What the environment sets for them stays. Other C libraries have no
+    such limits.
     """
-    mallopt = getattr(ctypes.CDLL(None), 'mallopt', None)
-    if mallopt:
-        for limit in (-1, -3):  # M_TRIM_THRESHOLD, M_MMAP_THRESHOLD
+    if platform.libc_ver()[0] != 'glibc':
+        return
+    mallopt = ctypes.CDLL(None).mallopt
+    for limit, name in (-1, 'MALLOC_TRIM_THRESHOLD_'), (-3, 'MALLOC_MMAP_THRESHOLD_'):
+        if name not in os.environ:
             mallopt(limit, 1024 * 1024)
 
 

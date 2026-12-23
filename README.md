@@ -36,7 +36,7 @@ Enabling `sequential_download` in libtorrent gets linear playback from byte 0 wo
 - `disk_write_mode = 0` (`always_pwrite`) for predictable pwrite I/O.
 - `POSIX_FADV_DONTNEED` immediately after SHA-1 disk verification when no active reader is attached, and on a rolling 32 MiB trailing window behind active `LtPieceFile` readers.
 
-The daemon also fixes glibc's two limits for freed memory at 1 MiB. Left alone, glibc raises them with each larger block, up to 64 MiB, and what a burst has used stays with the process. After 160 viewings it held 34 MiB instead of 98.
+The daemon also fixes glibc's two limits for freed memory at 1 MiB, unless `MALLOC_TRIM_THRESHOLD_` or `MALLOC_MMAP_THRESHOLD_` is set. Left alone, glibc raises them with each larger block, up to 64 MiB, and what a burst has used stays with the process. After 160 viewings it held 34 MiB instead of 98.
 
 ### 2. Keeping block writes off the synchronous flush path on NVMe/SSD
 Setting `disk_io_write_mode = enable_os_cache` keeps incoming block writes in the OS page cache instead of forcing synchronous flushes per piece. The independent SHA-1 verifier (`_verify_piece_disk`) then `pread`s the freshly written pages straight from hot cache before either the verifier (idle download) or the streaming reader (`LtPieceFile`) evicts them with `POSIX_FADV_DONTNEED`.
