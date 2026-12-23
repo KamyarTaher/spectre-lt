@@ -251,6 +251,7 @@ You can also pass `verified=False` for one `read()` or `chunks()` call. If playb
 
 **What still holds.**
 - The file on disk ends up right: libtorrent rejects a piece that fails its hash and downloads it again, and the independent check runs as before.
+- A block of 16 KiB that holds nothing but zeros waits for its hash. A peer sends one when its own file has a hole there, and films have practically none.
 - A piece that failed its hash once is only served verified afterwards. So are pieces left half done by an earlier run, whose blocks may never have reached the disk.
 - Bytes that are not written yet are never returned: the engine reads only blocks whose write libtorrent reported as complete, and refuses a range where the file has a hole.
 - Pieces shared with a neighbouring file always wait for their hash, because part of them may live in libtorrent's part file. `read_verified()` stays verified too.

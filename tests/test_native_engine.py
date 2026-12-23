@@ -674,6 +674,20 @@ class NativeEngineTests(unittest.TestCase):
                     self.convicted(Stranger(self, self.big, answer, pace=pace),
                                    [Stranger(self, self.big, pace=0.004) for _ in range(number)])
 
+    def test_a_viewer_never_sees_the_hole_in_the_file_of_a_peer(self):
+        """Such a peer sends zeros. Who does not wait for the hash gets what comes before them, and then the right block."""
+        holes = []
+
+        def answer(peer, piece, block):
+            holes.extend([piece] * (block == 40))
+            peer.give(piece, block, garbage=block == 40)
+
+        self.start(self.big, Stranger(self, self.big, answer, pace=0.002), Stranger(self, self.big, pace=0.004))
+        viewer = self.viewer(verified=False)
+        self.read(viewer, 0, 8 * MIB, 40)
+        self.assertTrue(holes)
+        self.assertTrue(viewer.early)
+
     def test_a_good_peer_may_be_late_with_a_block_whatever_has_happened_since(self):
         # The piece has been spoilt by somebody else meanwhile. Whoever sends blocks of it uncalled for looks suspicious.
         def order(*pieces):

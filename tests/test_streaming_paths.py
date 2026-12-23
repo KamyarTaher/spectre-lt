@@ -800,6 +800,33 @@ class StreamingPaths(unittest.TestCase):
             self.assertFalse(wait(a)['ready'])
             self.assertIn(2, self.mt.proof_only)
 
+    def test_a_block_of_zeros_waits_for_its_hash(self):
+        # The file starts inside a block, and the first one of zeros is the fourth of its piece.
+        self.install(MIB, [('first.txt', 1000), ('movie.mkv', 40 * MIB)], 1)
+        a, _ = self.t.span(2)
+        self.write_blocks(2, [0, 1, 2, 4])
+        self.write_blocks(2, [3], b'\0')
+        with self.t.file_path.open('r+b') as f:
+            f.seek(a + 100)
+            f.write(bytes(16000))  # Many zeros, but the block holds more than that.
+
+        def wait(pos, size):
+            return self.eng.wait_piece(HASH, 'r', 2, 0, read_offset=pos, read_size=size, raw_ram=True, verified=False)
+
+        self.assertEqual(wait(a + 200, 50)['ram_bytes'], bytes(50))
+        self.assertNotIn(2, self.mt.proof_only)
+        res = wait(a + 16384 + 5, 300000)  # What comes before it, and nothing after.
+        self.assertEqual((res['ram_bytes'], res['unverified']), (b'b' * (2 * 16384 - 5), True))
+        self.assertIn(2, self.mt.proof_only)
+        for block in range(5):
+            self.assertFalse(wait(a + block * 16384, 10)['ready'])
+        # Also when it comes first, and the reader wants only a part of it.
+        self.write_blocks(5, [0], b'\0')
+        a, _ = self.t.span(5)
+        res = self.eng.wait_piece(HASH, 'r', 5, 0, read_offset=a + 16000, read_size=9, raw_ram=True, verified=False)
+        self.assertFalse(res['ready'])
+        self.assertIn(5, self.mt.proof_only)
+
     def test_a_block_waits_for_its_hash_where_holes_cannot_be_seen(self):
         self.write_blocks(2, [0])
         with patch.object(engine.os, 'SEEK_HOLE', 4, create=True), patch.object(engine.os, 'lseek', side_effect=OSError(22, 'x')):
