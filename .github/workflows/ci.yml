@@ -61,16 +61,23 @@ jobs:
       - name: Install python3-libtorrent
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-libtorrent
+          sudo apt-get install -y --no-install-recommends python3-libtorrent \
+            g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev
 
-      - name: Run full test suite
+      - name: Run full test suite without the native scheduler
         run: python3 -m unittest discover -s tests -v
+
+      - name: Build the native scheduler and run the suite with it
+        run: |
+          python3 -m spectre_lt.build_native
+          python3 -c 'import libtorrent; from spectre_lt import _swarm'
+          python3 -m unittest discover -s tests -v
 
       - name: Fail-closed libtorrent integration gate (zero skips)
         run: |
           python3 -c '
           import sys, unittest
-          suite = unittest.defaultTestLoader.loadTestsFromName("tests.test_libtorrent_integration")
+          suite = unittest.defaultTestLoader.loadTestsFromNames(["tests.test_libtorrent_integration", "tests.test_native"])
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.testsRun == 0 or result.skipped:
               sys.exit(f"Integration gate failed: run={result.testsRun} skipped={len(result.skipped)}")
@@ -102,6 +109,9 @@ jobs:
           uid="$(docker run --rm spectre-lt:ci id -u)"
           echo "Container UID: $uid"
           test "$uid" = "10001"
+
+      - name: Verify that the container has the native scheduler
+        run: docker run --rm spectre-lt:ci python3 -c 'import libtorrent; from spectre_lt import _swarm'
 
       - name: Run libtorrent integration tests inside container (zero skips)
         run: |

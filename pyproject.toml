@@ -41,6 +41,9 @@ spectre-lt-http = "spectre_lt.stream:main"
 [tool.setuptools.packages.find]
 include = ["spectre_lt*"]
 
+[tool.setuptools.package-data]
+spectre_lt = ["_swarm.cpp"]
+
 [tool.ruff]
 line-length = 120
 target-version = "py310"

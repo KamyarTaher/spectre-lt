@@ -62,6 +62,8 @@ docker run --rm spectre-lt:dev python3 benchmarks/bench_seek.py \
   --no-ffmpeg --size-mib 16 --piece-kib 256 --runs 1 --slow-kibps 0
 ```
 
+The scheduler has two forms, with and without the native scheduler. Run the suite in both: `python3 -m spectre_lt.build_native` switches to the first one, and removing `spectre_lt/_swarm*.so` goes back.
+
 ## Pull Request Process
 
 1. Keep changes focused and include regression tests for every bug fix or hardening change.
