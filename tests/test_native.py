@@ -417,6 +417,19 @@ class NativeTests(unittest.TestCase):
             self.assertIn('Native scheduler not in use', logs.output[0])
             self.assertNotIn('second line', ''.join(logs.output))
 
+    def test_the_module_can_be_switched_off(self):
+        config = Config(*(self.root / 'engine' / name for name in ('state', 'data', 'tmp', 'sock')),
+                        listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False, native_scheduler=False)
+        with patch.object(engine, '_swarm', self.native), self.assertLogs('spectre_lt.engine', 'INFO') as logs:
+            eng = engine.LtEngine(config)
+        try:
+            self.assertFalse(eng.health()['native_scheduler'])
+            self.assertTrue(eng._late_thread.is_alive())
+            self.assertLess(eng.session.get_settings()['torrent_connect_boost'], engine.MANY_PEERS['torrent_connect_boost'])
+        finally:
+            eng.shutdown()
+        self.assertIn('switched off', ''.join(logs.output))
+
     def test_an_engine_goes_for_more_peers_only_with_the_module(self):
         config = Config(*(self.root / 'engine' / name for name in ('state', 'data', 'tmp', 'sock')),
                         listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False)

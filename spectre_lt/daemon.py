@@ -3,6 +3,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
+from dataclasses import replace
 import fcntl
 import json
 import logging
@@ -558,7 +559,8 @@ def _config_from_args(args, env=None):
         sock_path = Path(state_dir) / 'ctl.sock'
     else:
         sock_path = base.sock_path
-    return Config(
+    return replace(
+        base,
         state_dir=state_dir,
         data_dir=args.data_dir or base.data_dir,
         stream_tmp_dir=stream_tmp_dir,
@@ -569,9 +571,6 @@ def _config_from_args(args, env=None):
         enable_dht=base.enable_dht if args.enable_dht is None else args.enable_dht,
         enable_lsd=base.enable_lsd if args.enable_lsd is None else args.enable_lsd,
         private_only=base.private_only if args.private_only is None else args.private_only,
-        idle_dl_limit=base.idle_dl_limit,
-        play_upload_limit=base.play_upload_limit,
-        idle_upload_limit=base.idle_upload_limit,
     )
 
 

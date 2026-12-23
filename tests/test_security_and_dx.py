@@ -711,6 +711,11 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
         self.assertEqual(cfg_cli.sock_path, self.root / 'cli.sock')
         self.assertEqual(cfg_cli.stream_tmp_dir, self.root / 'cli-tmp')
 
+        # What has no flag of its own keeps the value of the environment.
+        cfg_env = _config_from_args(args, env={'SPECTRE_LT_NATIVE_SCHEDULER': 'false', 'SPECTRE_LT_IDLE_DL_LIMIT': '7'})
+        self.assertFalse(cfg_env.native_scheduler)
+        self.assertEqual(cfg_env.idle_dl_limit, 7)
+
     def test_daemon_require_lt_before_lock_and_clean_system_exit(self):
         # Missing libtorrent fails BEFORE creating state_dir or acquiring daemon.lock.
         with patch.object(lt_engine, 'lt', None):

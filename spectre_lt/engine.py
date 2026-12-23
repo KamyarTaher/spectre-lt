@@ -1359,7 +1359,9 @@ class LtEngine:
             family = socket.AF_UNSPEC if '[' in cfg['listen_interfaces'] else socket.AF_INET
             cfg['dht_bootstrap_nodes'] = _dht_addresses(cfg['dht_bootstrap_nodes'], family)
         self.session = lt.session(cfg)
-        if _swarm is None and isinstance(_swarm_missing, ModuleNotFoundError):
+        if not self.config.native_scheduler:
+            log.info('Native scheduler switched off')
+        elif _swarm is None and isinstance(_swarm_missing, ModuleNotFoundError):
             log.info('No native scheduler, starts and jumps take longer. '
                      'To build it: python3 -m spectre_lt.build_native')
         else:

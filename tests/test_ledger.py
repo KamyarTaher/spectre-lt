@@ -46,6 +46,8 @@ class ConfigTests(unittest.TestCase):
             self.assertTrue(cfg.enable_lsd)
             self.assertTrue(cfg.private_only)
             self.assertEqual(cfg.effective_idle_dl_limit(), WIFI_IDLE_DL_LIMIT)
+            self.assertTrue(cfg.native_scheduler)
+            self.assertFalse(Config.from_env({**env, 'SPECTRE_LT_NATIVE_SCHEDULER': 'off'}).native_scheduler)
 
             with self.assertRaises(ValueError):
                 Config.from_env({'SPECTRE_LT_NETWORK_MODE': 'cellular'})
