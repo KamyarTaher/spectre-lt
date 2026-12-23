@@ -43,7 +43,8 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg
+          sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg \
+            g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev
           # Part of the base kernel package or of a separate one, depending on the image.
           sudo modprobe sch_netem || {
             sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
@@ -95,13 +96,15 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg
+          sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg \
+            g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev
           curl -fsSL "$TORRSERVER_URL" -o "$RUNNER_TEMP/TorrServer"
           echo "$TORRSERVER_SHA256  $RUNNER_TEMP/TorrServer" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/TorrServer"
 
       - name: Measure
         run: |
+          if [[ -f spectre_lt/build_native.py ]]; then python3 -m spectre_lt.build_native; fi
           python3 benchmarks/bench_seek.py --runs 3 --fast-mibps 8 --slow-kibps 150 \
             --slow-ip ${{ matrix.slow_ip }} --torrserver-bin "$RUNNER_TEMP/TorrServer" \
             --engines 'spectre-lt,spectre-lt (unverified),TorrServer (Responsive),TorrServer (SHA-1 verified)' \

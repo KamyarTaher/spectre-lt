@@ -129,6 +129,10 @@ for version in 0.1.0:356d0c7 0.2.0:e96a016 head:HEAD ${REFS:-}; do
     revision=$(git -C "$here/../.." rev-parse --verify "${version#*:}^{commit}")
     printf '%s\n' "$revision" > "$work/${version%:*}/revision.txt"
     git -C "$here/../.." archive "$revision" spectre_lt | tar -x -C "$work/${version%:*}"
+    # A tree with the native scheduler is measured with it.
+    if [[ -f $work/${version%:*}/spectre_lt/build_native.py ]]; then
+        (cd "$work/${version%:*}" && python3 -B -m spectre_lt.build_native)
+    fi
 done
 cp "$seeds" "$work/peers.txt"
 if [[ $profile != bytes ]]; then
