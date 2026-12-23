@@ -185,7 +185,9 @@ The native scheduler was slower in three of these rows, all with local peers. On
 | Local peers, viewer 2, start | 1.39 / 2.55 | 1.42 / 3.03 | 466, 466 |
 | Local peers, viewer 2, jump | 0.38 / 1.59 | 0.24 / 1.90 | 1,483, 1,476 |
 
-The starts were not slower after all. The median of the last row says little: about half of those jumps land on data that is already there, so it falls between two groups and moved from 0.02 to 0.46 s between runs, with and without the scheduler. One thing did take longer: with 16 MiB pieces and local peers, the first 64 KiB of an unverified start came after 0.35 s instead of 0.01 s. The first MiB, which a picture needs, was not later in the median (0.52 against 0.63 s), but it was in the slowest tenth (3.8 against 1.7 s). That rests on 36 and 37 starts, so we are measuring it again.
+The starts were not slower after all. The median of the last row says little: about half of those jumps land on data that is already there, so it falls between two groups and moved from 0.02 to 0.46 s between runs, with and without the scheduler.
+
+One thing does take longer. With 16 MiB pieces and local peers, the first 64 KiB of an unverified start come after 0.13 s instead of 0.03 s, because the scheduler asks a peer that it does not know yet for one block at a time. The first MiB, which a picture needs, comes a little sooner: 0.55 / 1.70 s against 0.64 / 1.86 s (276 and 234 starts, again in turns on three machines).
 
 On ARM the memory held rose to 193 MiB in the five hours, with 25 MiB in use: glibc keeps what was freed.
 
