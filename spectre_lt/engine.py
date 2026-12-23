@@ -35,7 +35,7 @@ except ImportError:  # pragma: no cover - guarded for environments without pytho
     lt = None
 
 try:
-    from spectre_lt import _swarm
+    import spectre_lt._swarm as _swarm  # In this form a missing file is a ModuleNotFoundError.
 except ImportError as exc:  # Not built, or built for another libtorrent. See build_native.py.
     _swarm, _swarm_missing = None, exc
 

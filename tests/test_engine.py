@@ -3,14 +3,20 @@
 Runs completely without python3-libtorrent installed by testing the pure scheduler,
 FileTarget/ManagedTorrent data structures, and mocked handle interactions.
 """
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
+import sysconfig
 import tempfile
 import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+from spectre_lt import build_native
 from spectre_lt.config import WIFI_IDLE_DL_LIMIT, Config
 from spectre_lt.engine import (
     BACKGROUND_DL_LIMIT,
@@ -436,6 +442,34 @@ class EngineUnitTests(unittest.TestCase):
         eng._wireless = True
         eng._reconcile_download_limits()
         self.assertEqual(h1.max_connections_applied, MAX_CONNS_WIFI)
+
+
+class NativeModuleTests(unittest.TestCase):
+    def test_a_missing_module_is_told_from_one_that_does_not_load(self):
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / 'spectre_lt'
+            shutil.copytree(Path(build_native.__file__).parent, package,
+                            ignore=shutil.ignore_patterns('_swarm*.so', '__pycache__'))
+
+            def missing():
+                look = 'import spectre_lt.engine as engine; print(type(engine._swarm_missing).__name__)'
+                return subprocess.run([sys.executable, '-c', look], cwd=folder, env={**os.environ, 'PYTHONPATH': folder},
+                                      capture_output=True, text=True, check=True).stdout.strip()
+
+            # The engine tells how to build it in the one case, and warns in the other.
+            self.assertEqual(missing(), 'ModuleNotFoundError')
+            (package / ('_swarm' + sysconfig.get_config_var('EXT_SUFFIX'))).write_bytes(b'no library')
+            self.assertEqual(missing(), 'ImportError')
+
+    def test_it_is_not_built_for_libtorrent_2_1(self):
+        with patch.object(build_native.subprocess, 'run', return_value=SimpleNamespace(stdout='2.1.3\n')) as run, \
+                self.assertRaisesRegex(SystemExit, 'not available for libtorrent 2.1.3'):
+            build_native.build(Path('/nowhere'))
+        run.assert_called_once()
+
+    def test_the_flags_of_libtorrent_do_not_choose_the_language(self):
+        command = build_native.command(Path('out'), '-std=c++14 -DTORRENT_LINKING_SHARED -ltorrent-rasterbar')
+        self.assertEqual([part for part in command if part.startswith('-std=')][-1], '-std=c++17')
 
 
 if __name__ == '__main__':

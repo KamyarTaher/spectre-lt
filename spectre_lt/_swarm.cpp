@@ -8,7 +8,7 @@
 // Everything else stays with libtorrent: it accepts a block it did not ask for like any other, writes it,
 // hashes the piece, blames the senders of a bad one. Without an order the torrent downloads as usual.
 //
-// The plugin uses the public hooks of libtorrent 2.0 and four protected members of its peer connections, so it
+// The plugin uses the public hooks of libtorrent 2.0 and five protected members of its peer connections, so it
 // has to be built with the headers of the library it runs in: see build_native.py.
 #include <algorithm>
 #include <atomic>
@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -46,6 +47,10 @@
 #include <libtorrent/torrent_info.hpp>
 #include <libtorrent/torrent_peer.hpp>
 #include <libtorrent/version.hpp>
+
+#if LIBTORRENT_VERSION_NUM < 20000 || LIBTORRENT_VERSION_NUM >= 20100
+#error "The native scheduler is written for libtorrent 2.0."
+#endif
 
 namespace {
 
@@ -79,7 +84,17 @@ struct peer_access : lt::peer_connection
 	static lt::io_context& context(lt::peer_connection& peer) { return (peer.*(&peer_access::get_context))(); }
 	// What the upload limit lets it send now.
 	static int& quota(lt::peer_connection& peer) { return (peer.*(&peer_access::m_quota))[upload_channel]; }
+	static lt::stat const& statistics(lt::peer_connection const& peer) { return peer.*(&peer_access::m_statistics); }
 };
+
+// The version says nothing of the switches a library was built with, and some of them move its members. So the first
+// connection shows whether they are where our headers say. statistics() is virtual: it answers for the library. Nothing
+// else may be asked here, an incoming connection has no torrent yet.
+enum class layout { unknown, right, wrong };
+std::atomic<layout> members_are{layout::unknown};
+
+layout look_at_members(lt::peer_connection const& peer)
+{ return &peer.statistics() == &peer_access::statistics(peer) ? layout::right : layout::wrong; }
 
 struct range
 {
@@ -272,6 +287,12 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 	{
 		auto const native = h.native_handle();
 		if (!native || h.type() != lt::connection_type::bittorrent) return {};
+		if (members_are == layout::unknown) members_are = look_at_members(*native);
+		if (members_are == layout::wrong)
+		{
+			give_up("the libtorrent in use was built with other settings than its headers say");
+			return {};
+		}
 		auto const m = std::make_shared<member>(shared_from_this(), h, *native);
 		members.push_back(m.get());
 		native->no_download(leading);
@@ -1048,6 +1069,9 @@ void read_order(lt::torrent_handle handle, boost::python::list const& ranges, in
 	catch (lt::system_error const&) {}  // The torrent is gone.
 }
 
+// Whether the headers fit the library, as far as anybody has connected yet.
+bool fits() { return members_are == layout::right; }
+
 // What the plugin holds of a torrent, for tests and for whoever looks for a leak. Waits for the network thread.
 boost::python::dict look(lt::torrent_handle handle)
 {
@@ -1090,6 +1114,7 @@ BOOST_PYTHON_MODULE(_swarm)
 	}
 	boost::python::def("attach", attach);
 	boost::python::def("read_order", read_order);
+	boost::python::def("fits", fits);
 	boost::python::def("failure", failure);
 	boost::python::def("give_up", give_up);
 	boost::python::def("look", look);

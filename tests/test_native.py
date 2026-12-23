@@ -240,6 +240,14 @@ class NativeTests(unittest.TestCase):
     def test_build_leaves_only_the_module(self):
         self.assertEqual(native_module.left, ['_swarm' + sysconfig.get_config_var('EXT_SUFFIX')])
 
+    def test_a_library_with_its_members_elsewhere_is_noticed(self):
+        # The version is the same, but the headers were told of another set of features than the library has.
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, CXX='c++ -DTORRENT_USE_I2P=0'):
+            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                build_native.build(Path(folder))
+            self.assertEqual(raised.exception.returncode, 1)  # Refused. A crash has another number.
+            self.assertEqual(os.listdir(folder), [])
+
     def test_starts_in_the_middle_of_a_piece_and_follows_a_jump(self):
         self.client(self.seed(4 * MIB), self.seed(4 * MIB))
         self.order((5, 40, 64), (6, 0, 10), (5, 0, 64), *self.whole(6, 10), waited=2)
