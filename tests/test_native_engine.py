@@ -6,6 +6,7 @@ import collections
 import contextlib
 import http.server
 import itertools
+import os
 from pathlib import Path
 import random
 import socket
@@ -23,10 +24,10 @@ try:
 except ImportError:
     lt = None
 
-from spectre_lt import engine
+from spectre_lt import build_native, engine
 from spectre_lt.config import Config
 from spectre_lt.stream import LtPieceFile
-from tests.test_native import headers, native_module
+from tests.test_native import headers, load, native_module
 from tests.test_streaming_paths import LocalRPC
 
 KIB, MIB = 1 << 10, 1 << 20
@@ -244,6 +245,8 @@ class Stranger:
 
 @unittest.skipUnless(headers(), 'needs libtorrent with its headers, Boost.Python and a C++ compiler')
 class NativeEngineTests(unittest.TestCase):
+    moments = 0, 1, 5, 20, 60, *range(148, 156), 400, 1000, 2500
+
     @classmethod
     def setUpClass(cls):
         folder = tempfile.TemporaryDirectory()
@@ -970,6 +973,36 @@ class NativeEngineTests(unittest.TestCase):
         self.assertTrue(came)
         with self.assertRaisesRegex(RuntimeError, 'broken'):
             self.native.attach(self.engine.session)  # Nor does the next engine of this process use it.
+
+    def test_memory_that_runs_out_at_any_moment(self):
+        """Then the module gives up, and the film goes on. An exception that got out would cost a connection, the torrent
+        or the whole session, and in the clock of the module the process."""
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, CXX=f"{os.environ.get('CXX', 'c++')} -DMEMORY_RUNS_OUT"):
+            self.native = load(build_native.build(Path(folder)))
+        self.addCleanup(self.native.give_up, '')
+        self.addCleanup(self.native.fail_after, -1)
+        failed = 0
+        # From when the torrent comes, and from when the viewer does.
+        for early, moment in [*((True, moment) for moment in range(4)), *((False, moment) for moment in self.moments)]:
+            with self.subTest(moment, early=early):
+                self.native.give_up('')
+                self.start(self.big, before=lambda: self.native.fail_after(moment if early else -1))
+                if not early:
+                    self.native.fail_after(moment)
+                viewer = self.viewer()
+                self.meet(*(Stranger(self, self.big, pace=0.002) for _ in range(2)))
+                self.read(viewer, 0, 2 * MIB, 20)
+                self.read(viewer, 20 * MIB, MIB, 20)
+                viewer.close()
+                time.sleep(0.2)
+                if self.native.left() < 0:
+                    failed += 1
+                    self.until(lambda: not self.engine.direct, 3)
+                self.native.fail_after(-1)
+                self.assertFalse(self.engine.session.is_paused())
+                self.engine.shutdown()
+        self.assertGreater(failed, 4 + len(self.moments) / 2)
 
     def test_a_module_that_fails_while_the_engine_ends(self):
         self.addCleanup(self.native.give_up, '')
