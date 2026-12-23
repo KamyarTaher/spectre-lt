@@ -11,6 +11,7 @@ grep -qF "0::/$SWARM_SLICE/" /proc/self/cgroup
 [[ $(<"/sys/fs/cgroup/$SWARM_SLICE/memory.max") == 8589934592 ]]
 [[ $(<"/sys/fs/cgroup/$SWARM_SLICE/memory.swap.max") == 0 ]]
 # bytes (default) measures ranges. The others measure a decoded frame.
+# With OTHERS, a list of names from benchmarks/others/tools.py, those programs are measured instead. OUT is a folder then.
 profile=${1:-bytes}
 seeds=$here/seeds.txt line=300mbit buffer=4000
 case $profile in
@@ -78,6 +79,7 @@ inside() {
     sudo -n ip netns exec "$ns" sh -c 'mount -t cgroup2 none /sys/fs/cgroup && exec "$@"' sh \
         setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
         env HOME="$work" TMPDIR="$work" SWARM_SLICE="$SWARM_SLICE" STREAM_ONLY="$STREAM_ONLY" \
+        OTHERS="$OTHERS" TOOLS="$TOOLS" WARM="$WARM" SPECTRE="$work/head" \
         ionice -c 2 -n 7 python3 -B "$@"
 }
 node() {
@@ -150,8 +152,20 @@ for index in "${!sizes[@]}"; do
     size=${sizes[index]}
     python3 -B "$here/preflight.py" 180
     setup "$size"
-    inside "${work##*/}-$size-client" "$here/run.py" "$work" "$size" "$index" "${ROUNDS:-4}" "$binary" "${engines[@]}" &
+    if [[ -n $OTHERS ]]; then
+        # shellcheck disable=SC2086
+        inside "${work##*/}-$size-client" "$here/../others/rounds.py" lab "$work" "$size" "${ROUNDS:-4}" "$PART" $OTHERS &
+    else
+        inside "${work##*/}-$size-client" "$here/run.py" "$work" "$size" "$index" "${ROUNDS:-4}" "$binary" "${engines[@]}" &
+    fi
     wait "$!"
     teardown
 done
-python3 -B "$here/run.py" report "$work" "$out"
+if [[ -n $OTHERS ]]; then
+    for size in "${sizes[@]}"; do
+        mkdir -p "$out/others-$profile-$size-$PART"
+        cp "$work/others-$size.json" "$out/others-$profile-$size-$PART/others.json"
+    done
+else
+    python3 -B "$here/run.py" report "$work" "$out"
+fi

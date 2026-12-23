@@ -233,7 +233,9 @@ def make_torrent(media_path: Path, tracker_url: str, piece_size: int) -> tuple[b
     lt.add_files(fs, str(media_path))
     ct = lt.create_torrent(fs, piece_size=piece_size, flags=lt.create_torrent.v1_only)
     ct.add_tracker(tracker_url)
-    ct.set_priv(True)  # private=1: zero external DHT/PEX noise, strictly controlled loopback swarm.
+    # private=1: zero external DHT/PEX noise, strictly controlled loopback swarm. But some of the other programs take magnet links only,
+    # and nobody gives metadata for a private torrent.
+    ct.set_priv(not os.environ.get('OTHERS'))
     ct.set_creator('spectre-lt-benchmark')
     lt.set_piece_hashes(ct, str(media_path.parent))
     raw = bytes(lt.bencode(ct.generate()))

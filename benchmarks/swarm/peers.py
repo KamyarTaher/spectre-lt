@@ -101,12 +101,32 @@ def open_peer(address, transport, raw, path, partial=None):
     raise RuntimeError(f'Wrong availability at {address}')
 
 
+def clean(root, name, handle):
+    """Between two programs a seed drops what the last one has left behind. One that was killed does not say goodbye over uTP,
+    and a seed takes one connection from an address."""
+    seen = ''
+    while True:
+        try:
+            now = (root / 'clean').read_text()
+        except FileNotFoundError:
+            now = ''
+        if now and now != seen:
+            handle.pause(0)
+            while handle.status().num_peers:
+                time.sleep(.02)
+            handle.resume()
+            seen = now
+            (root / f'{name}.clean').write_text(now)
+        time.sleep(.05)
+
+
 def seed(root, size, ip, transport, profile, name):
     partial = name if profile == 'real' and name not in real.FULL else None
     raw = (root.parent / f'{size}.torrent').read_bytes()
     session, handle = open_peer(f'{ip}:6881', transport, raw, source(root.parent), partial)
     while session.listen_port() != 6881:
         time.sleep(.05)
+    threading.Thread(target=clean, args=(root, name, handle), daemon=True).start()
     (root / f'{ip}.ready').touch()
     if partial:
         real.change_peers(root, name, session, handle, lt)

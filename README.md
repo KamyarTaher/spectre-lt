@@ -346,6 +346,13 @@ Seconds until FFmpeg has decoded one picture, **median start / median far seek**
 
 `spectre-lt` checks every piece before it serves it, unless a reader asks for [unverified reads](#4-unverified-reads-opt-in-faster-seeks). TorrServer MatriX.152 serves data before the check by default, so compare the middle two columns with each other, and the outer two. With the native scheduler spectre-lt was ahead in 79 of 80 medians and 90th percentiles on these networks, and in 45 of 48 with real peers. See the [90th percentiles, raw data, limits and withdrawn results](benchmarks/RESULTS.md).
 
+### Beside other programs that stream torrents
+
+Fifteen of them in their newest release, measured on 23 December 2026 with real peers and on simulated home lines, among them TorrServer, Stremio, webtorrent-cli, peerflix and rqbit. [All tables, losses and failures](benchmarks/OTHER-TOOLS.md), with the raw data and the scripts.
+
+- **Unverified**, spectre-lt was ahead in 978 of 1,008 comparisons, level in 30 and behind in none.
+- **With its default settings** it was ahead in 893, level in 46 and behind in 69. Nearly all of those are against TorrServer and Stremio with pieces of 4 MiB and more. Those two hand over data before they check it, and the default waits for the whole piece.
+
 ### Loopback benchmark
 
 `benchmarks/bench_seek.py` benchmarks `spectre-lt` against a baseline `Sequential download` engine (and optionally a local TorrServer binary via `--torrserver-bin`) on an isolated `127.0.0.1` loopback swarm. For FFmpeg frame-decode mode (default), install FFmpeg first (e.g. `sudo apt-get install -y ffmpeg` on Ubuntu/Debian). Note that each engine begins fetching as soon as claimed/added, and the baseline sequential HTTP bridge polls `have_piece()` every 20 ms:
