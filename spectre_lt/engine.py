@@ -15,6 +15,7 @@ Engineering highlights:
 import base64
 from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 from dataclasses import dataclass, field
 import errno
 import hashlib
@@ -23,6 +24,7 @@ import logging
 import os
 from pathlib import Path
 import queue
+import socket
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -31,6 +33,11 @@ try:
     import libtorrent as lt
 except ImportError:  # pragma: no cover - guarded for environments without python3-libtorrent
     lt = None
+
+try:
+    import spectre_lt._swarm as _swarm  # In this form a missing file is a ModuleNotFoundError.
+except Exception as exc:  # Not built, or built for another libtorrent or Python. See build_native.py.
+    _swarm, _swarm_missing = None, exc
 
 from spectre_lt import _matroska
 from spectre_lt._ram import VerifiedRAM, WaitingSlice
@@ -69,8 +76,26 @@ MIN_READ_AHEAD = 1024**2
 READ_AHEAD_SECONDS = 0.2
 FAST_RATE = 2 * MIN_READ_AHEAD / READ_AHEAD_SECONDS
 NEXT_DEADLINE_MS = 1500
+PICTURE_BYTES = 1024**2         # what a player reads from the keyframe on before it shows a picture, at least
+ORDER_STEP = 256 * 1024         # how far a reader moves within a piece before the order of blocks follows
+INDEX_BYTES = 1024**2           # of an index whose size is not known yet
 AIM_SECONDS = 2.5               # how long an aimed position stays wanted without a new sign
 ALONE_SECONDS = 2.0             # without a single peer before uTP is tried as well
+# Where the DHT is entered. libtorrent itself knows only the last one, which tells whoever asks again three nodes.
+DHT_SERVERS = 'router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881,dht.libtorrent.org:25401'
+DHT_LOOKUP_SECONDS = 0.5
+# As many peers as a film may have, at once. Only with the native scheduler, which chooses among them: libtorrent's
+# picker gives a block to the first peer with room, and with more peers that is more often a slow one.
+MANY_PEERS = {
+    # libtorrent tries 30 addresses when the first ones come in and ten more a second later. Most of those from the
+    # DHT are dead, and each held the place of another peer for 15 seconds.
+    'torrent_connect_boost': 100,
+    'connection_speed': 100,
+    'peer_connect_timeout': 4,
+    'dht_search_branching': 16,  # Questions under way per search. A few dead nodes keep a search with 5 waiting.
+}
+OPENING_SLOTS = 120             # connections for a film that opens, tries at dead addresses included
+OPENING_SECONDS = 5.0           # a dead one takes up to 4 seconds to be known as such
 UTP_SOCKET = 1 << 17            # libtorrent's peer_info::utp_socket, absent from the Python binding
 SEED = 1 << 10                  # peer_info::seed
 IDLE_PEER = 1 << 3 | 1 << 9 | 1 << 12  # peer_info::remote_choked, on_parole, snubbed: gets no urgent block
@@ -130,10 +155,13 @@ def _encode_ranges(pieces):
     return out
 
 
-def _resolve_file_index(ti, file_index=0, file_name=''):
+def _resolve_file_index(ti, file_index=None, file_name=''):
+    """The file with this name. Where the name does not settle it, because it occurs twice or libtorrent has
+    changed it, the number does, if there is one."""
     if ti is None:
         raise ValueError('Torrent metadata not yet available')
     fs = ti.files()
+    number = None if file_index is None else int(file_index)
     if file_name:
         norm_want = file_name.replace('\\', '/').strip('/')
         if not norm_want:
@@ -146,21 +174,25 @@ def _resolve_file_index(ti, file_index=0, file_name=''):
                 exact.append((i, fp))
             elif fp.endswith('/' + norm_want):
                 suffix.append((i, fp))
-        if len(exact) == 1:
-            return exact[0][0]
-        if len(exact) > 1:
-            matches = ', '.join(fp for _, fp in exact[:5])
+        found = exact or suffix
+        if len(found) == 1:
+            return found[0][0]
+        if found and number not in {i for i, _ in found}:
+            matches = ', '.join(fp for _, fp in found[:5])
             raise ValueError(f'Ambiguous file_name {file_name!r}; matched: {matches}')
-        if len(suffix) == 1:
-            return suffix[0][0]
-        if len(suffix) > 1:
-            matches = ', '.join(fp for _, fp in suffix[:5])
-            raise ValueError(f'Ambiguous file_name {file_name!r}; matched: {matches}')
-        raise ValueError(f'File not found in torrent: {file_name!r}')
-    resolved = int(file_index)
+        if number is None:
+            raise ValueError(f'File not found in torrent: {file_name!r}')
+    resolved = number or 0
     if not 0 <= resolved < fs.num_files():
         raise ValueError(f'File index out of range: {resolved}')
     return resolved
+
+
+def _tracker_url(alert):
+    try:
+        return str(alert.tracker_url())
+    except Exception:
+        return str(getattr(alert, 'url', '') or '')
 
 
 def _discovery_mask():
@@ -219,8 +251,10 @@ def build_settings(
         'whole_pieces_threshold': 0,
         'close_redundant_connections': False,
         'min_reconnect_time': 1,
-        'enable_dht': bool(cfg_obj.enable_dht),
-        'enable_lsd': bool(cfg_obj.enable_lsd),
+        # Nobody would ever ask it for a private torrent, but its servers would hear of us.
+        'enable_dht': bool(cfg_obj.enable_dht and not cfg_obj.private_only),
+        'dht_bootstrap_nodes': DHT_SERVERS,
+        'enable_lsd': bool(cfg_obj.enable_lsd and not cfg_obj.private_only),
         'enable_upnp': False,
         'enable_natpmp': False,
         # TCP first. A peer without uTP (rTorrent has none) costs 0.4 s to find out, and a uTP peer slowed down
@@ -282,6 +316,40 @@ def build_settings(
     if extra:
         settings.update(extra)
     return settings
+
+
+_looking_up = set()  # Servers whose lookup is still running. A resolver that hangs is not asked again meanwhile.
+_looking_up_lock = threading.Lock()
+
+
+def _dht_addresses(servers, family=socket.AF_INET, seconds=DHT_LOOKUP_SECONDS):
+    """Those of these servers whose addresses are found in time, or all of them by name.
+
+    libtorrent looks up one name after the other and starts its DHT after the last one. A torrent that is added
+    before that waits a quarter of an hour until the DHT is asked for its peers.
+    """
+    found = queue.SimpleQueue()
+
+    def look_up(server):
+        host, _, port = server.rpartition(':')
+        try:
+            found.put({f'[{a[0]}]:{port}' for *_, a in socket.getaddrinfo(host, port, family, socket.SOCK_DGRAM)})
+        except OSError:
+            found.put(set())
+        finally:
+            with _looking_up_lock:
+                _looking_up.discard(server)
+
+    with _looking_up_lock:
+        names, addresses = [name for name in servers.split(',') if name not in _looking_up], set()
+        _looking_up.update(names)
+    limit = time.monotonic() + seconds
+    for name in names:
+        threading.Thread(target=look_up, args=(name,), name='lt-dht-lookup', daemon=True).start()
+    with contextlib.suppress(queue.Empty):
+        for _ in names:
+            addresses |= found.get(timeout=max(0, limit - time.monotonic()))
+    return ','.join(sorted(addresses)) or servers
 
 
 def _validate_target_path(save_path, rel_path):
@@ -375,6 +443,7 @@ class FileTarget:
         self.cache_enabled = intent == 'play'
         self.cues_offset = None
         self.cues_end = None
+        self.cues_hint = None  # the same from a start of the file without a hash yet: good for an order of blocks only
         self._cues_header = b''
         self._opening = b''
         self.prefix = 0
@@ -391,6 +460,9 @@ class FileTarget:
         self.landing_windows = {}  # reader -> tuple of pieces needed for first cuts after a seek
         self.aims = {}  # reader -> (byte, expiry): where the viewer points before deciding to seek
         self.early_pieces = set()  # handed to an unverified reader and not verified yet
+        self.early_readers = set()  # those that take blocks before the hash of their piece
+        self.tail_blocks = {}  # (reader, request) -> the bytes of the index it waits for, for such readers
+        self.ordered_at = {}  # reader -> its position in the last order of blocks
         self.landings = {}  # reader -> (piece, time, session bytes): a wait to report once it is over
         self.playback_bps = 0.0
         self.container_bps = 0
@@ -487,7 +559,7 @@ class FileTarget:
         return pieces
 
     def drop_tail(self, rid, token=None, *, all_requests=False):
-        for mapping in (self.tail_requests, self.tail_wait_pieces):
+        for mapping in (self.tail_requests, self.tail_wait_pieces, self.tail_blocks):
             for key in list(mapping):
                 if key == (rid, token) or (all_requests and key[0] == rid):
                     del mapping[key]
@@ -682,6 +754,7 @@ class ManagedTorrent:
         self.key = list(key)
         self.meta = dict(meta or {})
         self.adopted = bool(adopted)
+        self.checked = False  # libtorrent has reported all that a loaded torrent had already
         self.seeding = bool(seeding)
         self.name = name or (ti.name() if ti is not None else infohash[:12])
 
@@ -689,11 +762,14 @@ class ManagedTorrent:
         self.primary_file_index = int(file_index or 0)
         self.reader_file = {}
         self.requested_file_name = ''
+        self.requested_file_index = None
         self.num_files = 0
         self.num_pieces = 0
         self.piece_length = 0
         self.total_size = 0
         self.is_pack = False
+        self.web_seeded = False
+        self.private = False
         self.tracker_urls = []
 
         if ti is not None:
@@ -723,6 +799,7 @@ class ManagedTorrent:
         self.proof_only = set()  # failed a hash or left half done by an earlier run: never served unverified
         self.guard_timer = None
         self.last_prios = None
+        self.last_order = None
         self.play_baseline = None
         self.window_dirty = False
         self.stopping = False
@@ -742,6 +819,8 @@ class ManagedTorrent:
         self.created_at = time.monotonic()
         self.advanced_at = self.created_at
         self.alone_at = self.created_at  # last time a reader had at least one peer here
+        self.dry_looks = 0  # so many looks in a row at which somebody waited and nothing came
+        self.called_at = self.created_at  # last time a file was wanted after nothing was
         self.active_waiters = 0
         self.dl = {
             'speed': 0,
@@ -760,6 +839,8 @@ class ManagedTorrent:
         self.piece_length = int(ti.piece_length())
         self.total_size = int(ti.total_size())
         video_count = sum(1 for i in range(self.num_files) if torrent_id.is_video_name(fs.file_path(i)))
+        self.web_seeded = bool(getattr(ti, 'web_seeds', list)())
+        self.private = bool(getattr(ti, 'priv', bool)())
         self.is_pack = video_count > 1
         self.tracker_urls = [t.url for t in ti.trackers() if getattr(t, 'url', '')]
         fidx = int(file_index or 0)
@@ -805,7 +886,7 @@ class ManagedTorrent:
             return self.targets[self.primary_file_index]
         return next(iter(self.targets.values()), None)
 
-    def resolve_file_index(self, file_index=0, file_name=''):
+    def resolve_file_index(self, file_index=None, file_name=''):
         return _resolve_file_index(self.ti, file_index, file_name)
 
     def file_priorities_list(self, existing_prios=None):
@@ -1113,6 +1194,84 @@ def compute_window_locked(mt, file_prios=()):
     return prios, deadlines
 
 
+def reading_order_locked(mt, prios):
+    """(ranges, waited): the blocks of a torrent in the order its readers need them, for the native scheduler.
+
+    A range is (piece, first block, end). The first `waited` ranges hold what a reader is stopped at and what
+    a picture needs after it. Then come the rest of its piece and the other pieces of the window. The list is
+    empty when nobody reads: libtorrent then downloads by itself.
+    """
+    size = min(BLOCK, mt.piece_length)
+    width = mt.piece_length
+
+    def end_of(p):
+        return -(-min(width, mt.total_size - p * width) // size)
+
+    def cut(t, start, stop):
+        """The blocks that hold these bytes of a file."""
+        a, b = t.file_offset + start, t.file_offset + stop
+        return [(p, max(0, a - p * width) // size, min(end_of(p), -(-(b - p * width) // size)))
+                for p in range(a // width, (b - 1) // width + 1)]
+
+    def proven(t, ranges, whole=False):
+        """The same, but all of a piece that nobody may read before its hash."""
+        return [(p, 0, end_of(p)) if whole or p in mt.proof_only or p in t.shared_pieces else (p, first, end)
+                for p, first, end in ranges]
+
+    waited, index, rest = [], [], []
+    if not mt.all_readers:
+        return [], 0
+    for t in mt.targets.values():
+        if t.complete or t.intent not in ('play', 'manual'):
+            continue
+        # The first jump reads the index at the end of the file. It is small: fetch it behind the first picture.
+        cues = t.cues_offset if t.cues_offset is not None else t.cues_hint
+        if cues is not None and t.readers:
+            index += proven(t, cut(t, cues, min(t.file_size, t.cues_end or cues + INDEX_BYTES)),
+                            whole=t.readers - t.early_readers)
+        for key, pieces in t.tail_wait_pieces.items():
+            waited += (proven(t, cut(t, *t.tail_blocks[key])) if key in t.tail_blocks
+                       else [(p, 0, end_of(p)) for p in pieces])
+        for rid in t.readers:
+            p = t.reader_cursors.get(rid, t.frontier_piece)
+            if p > t.last_piece or t.available(p):
+                t.ordered_at.pop(rid, None)
+                continue
+            # A player reads the index again at every jump. Its position can wait, but what is under way there goes on.
+            first_of_all = rest if any(key[0] == rid for key in t.tail_wait_pieces) else waited
+            offset = max(t.span(p)[0], t.reader_offsets.get(rid, 0))
+            t.ordered_at[rid] = offset
+            seconds = t.reader_seconds.get(rid, FIRST_CUTS_SECONDS)
+            stop = min(t.file_size, offset + max(PICTURE_BYTES, seconds * int(t.playback_bps or t.container_bps)))
+            for q, first, end in cut(t, offset, stop):
+                if rid in t.early_readers and q not in mt.proof_only and q not in t.shared_pieces:
+                    first_of_all.append((q, first, end))
+                    rest += [(q, end, end_of(q)), (q, 0, end_of(q))]
+                else:
+                    first_of_all.append((q, 0, end_of(q)))
+    # Pieces behind the reader, like the first one of the film, only need their hash. They come last.
+    here = min((t.reader_cursors.get(rid, t.frontier_piece) for t in mt.targets.values() for rid in t.readers),
+               default=0)
+    ahead = [(p, 0, end_of(p)) for p in sorted((p for p, prio in enumerate(prios) if prio),
+                                               key=lambda p: (prios[p] != 7, p < here, p))]
+    ahead = [r for r in ahead if r[0] not in mt.verified_all and r not in waited][:64]
+    # The whole of a large piece can take seconds. Then the next two pieces of the film go first.
+    at = 0 if sum(end - first for _, first, end in index) * size <= 4 * 1024**2 else 2
+    # Reads beside the picture, of subtitles for example, come right behind it.
+    beside = [r for p, b in mt.quiet_waits.values() for r in ((p, b or 0, end_of(p)), (p, 0, b or 0))]
+    # A block has one place, the first: a peer too slow for what is waited for must not find it again further on.
+    order, taken, urgent = [], {}, 0
+    for n, (p, first, end) in enumerate(waited + beside + ahead[:at] + index + rest + ahead[at:], 1):
+        parts = [(first, end)] if first < end and p not in mt.verified_all else []
+        for a, b in taken.get(p, ()):
+            parts = [(x, y) for c, d in parts for x, y in ((c, min(d, a)), (max(c, b), d)) if x < y]
+        order += [(p, *part) for part in parts]
+        taken.setdefault(p, []).extend(parts)
+        if n <= len(waited):
+            urgent = len(order)
+    return order, urgent
+
+
 def can_send(peer, idx):
     flags = int(peer.flags)
     return not flags & IDLE_PEER and bool(flags & SEED or (idx < len(have := peer.pieces) and have[idx]))
@@ -1168,6 +1327,8 @@ class Stall:
 class LtEngine:
     """Standalone libtorrent 2.0 streaming and seeding engine."""
 
+    direct = False  # the native scheduler asks the peers for the blocks of the readers
+
     def __init__(
         self,
         config=None,
@@ -1198,6 +1359,7 @@ class LtEngine:
         self.abandon_fn = abandon_fn or self.ledger.abandon_files
 
         self._wireless = self.config.is_wireless()
+        self._plain = {}  # what the native scheduler has changed in the session settings
         self._utp_out = False
         self._failcount = 3     # libtorrent's own default
         cfg = build_settings(
@@ -1206,7 +1368,26 @@ class LtEngine:
             listen_interfaces=listen_interfaces,
             extra=extra_settings,
         )
+        self._dht_family = socket.AF_UNSPEC if '[' in cfg['listen_interfaces'] else socket.AF_INET
+        if cfg['enable_dht']:
+            cfg['dht_bootstrap_nodes'] = _dht_addresses(cfg['dht_bootstrap_nodes'], self._dht_family)
         self.session = lt.session(cfg)
+        if not self.config.native_scheduler:
+            log.info('Native scheduler switched off')
+        elif _swarm is None and isinstance(_swarm_missing, ModuleNotFoundError):
+            log.info('No native scheduler, starts and jumps take longer. '
+                     'To build it: python3 -m spectre_lt.build_native')
+        else:
+            try:
+                if _swarm is None:
+                    raise _swarm_missing
+                _swarm.attach(self.session)
+                settings = self.session.get_settings()
+                self._plain = {name: settings[name] for name in MANY_PEERS}
+                self.session.apply_settings(MANY_PEERS)
+                self.direct = True
+            except Exception as exc:  # Built for another libtorrent than the one Python has loaded.
+                log.warning('Native scheduler not in use: %s', str(exc).partition('\n')[0])
         self._blocks_lock = threading.Lock()
         self._queue_lock = threading.Lock()
         self._blocks_until = 0.0  # block alerts are on until then, 0 while they are off
@@ -1242,8 +1423,13 @@ class LtEngine:
         self._bg_threads = set()
         self._last_perf_warning = {}
         self._disk_queue = None
+        self._dht = bool(cfg['enable_dht'])
+        self._dht_nodes = None  # that it knows, at the last look while somebody reads
         self._last_ledger_retry = 0.0
         self.ledger_retry_interval = 10.0
+        self._alerts_lost = False
+        self._checked_early = set()  # handles whose check was over before anybody could find them by an alert
+        self._refused_by = {refusal['host'] for refusal in self.ledger.kill_switches()}  # trackers
 
         self._pump_thread = threading.Thread(target=self._pump_loop, name='lt-pump', daemon=True)
         self._verify_thread = threading.Thread(target=self._verify_loop, name='lt-verify', daemon=True)
@@ -1253,7 +1439,8 @@ class LtEngine:
         self._pump_thread.start()
         self._verify_thread.start()
         self._supervise_thread.start()
-        self._late_thread.start()
+        if not self.direct:
+            self._late_thread.start()
         self._lifecycle_thread.start()
 
         if load_persistent:
@@ -1299,6 +1486,7 @@ class LtEngine:
                             live.add(mt)
                         downloads.append((*entry, mt.paused))
 
+            now = time.monotonic()
             normal = self._download_connections
             # Simultaneous streams share the Wi-Fi radio's active peer budget.
             active_slots = max(2, normal // len(live)) if self._wireless and live else normal
@@ -1312,6 +1500,8 @@ class LtEngine:
                     slots = MAX_CONNS_BACKGROUND
                 if not paused:
                     reserved += slots
+                if self.direct and mt in live and not self._wireless and now - mt.called_at < OPENING_SECONDS:
+                    slots = OPENING_SLOTS  # Not at the expense of the seeds. Afterwards the dead ones go first.
                 self._apply_limits(mt, handle, limit, slots)
 
             # With many active seeds, eight slots each can exhaust the session limit
@@ -1369,6 +1559,9 @@ class LtEngine:
         try:
             self._failcount = 7 - self._failcount
             self.session.apply_settings({'max_failcount': self._failcount})
+            if self.direct:
+                mt.called_at = time.monotonic()
+                self._reconcile_download_limits()
             slots = mt.applied_limits[1] or MAX_CONNS_SEED
             handle.set_max_connections(slots + 1)
             handle.set_max_connections(slots)
@@ -1399,6 +1592,7 @@ class LtEngine:
     def _load_persistent(self):
         """Reload all permanent LT_ACTIVE/LT_SEEDING torrents from fastresume on startup."""
         rows = self.ledger.list_owners(PERSISTENT_STATES, include_torrent=True)
+        rows.sort(key=lambda row: row['state'] == 'LT_SEEDING')  # Those that are not finished do not wait for the others.
         loaded = []
         for row in rows:
             h = row['hash']
@@ -1440,7 +1634,10 @@ class LtEngine:
                     log.warning('Skipping persistent row %s without torrent or fastresume', h[:8])
                     continue
                 Path(params.save_path).mkdir(parents=True, exist_ok=True)
-                params.flags = (params.flags | lt.torrent_flags.sequential_download) & ~lt.torrent_flags.auto_managed
+                paused = bool(params.flags & lt.torrent_flags.paused)
+                # Paused until its alerts find it, like a new one.
+                params.flags = ((params.flags | lt.torrent_flags.sequential_download | lt.torrent_flags.paused)
+                                & ~lt.torrent_flags.auto_managed)
                 params.download_limit = user_limit or -1
                 params.max_connections = MAX_CONNS_SEED if row['state'] == 'LT_SEEDING' else self._download_connections
                 handle = self.session.add_torrent(params)
@@ -1460,11 +1657,11 @@ class LtEngine:
                     key=row.get('key') or (),
                     meta=row.get('meta') or {},
                     adopted=True,
-                    seeding=is_seeding,
+                    seeding=row['state'] == 'LT_SEEDING',
                 )
                 mt.user_dl_limit = user_limit
                 mt.proof_only.update(params.unfinished_pieces)
-                mt.paused = bool(st.paused)
+                mt.paused = paused
                 try:
                     live_trackers = [
                         str(tr['url']) for tr in handle.trackers() if isinstance(tr, dict) and tr.get('url')
@@ -1496,36 +1693,32 @@ class LtEngine:
                         'state': _torrent_state(st, int(st.total_wanted)),
                         'eta': 0,
                     }
-                lt_hash = str(handle.info_hash()).lower()
-                with self.lock:
-                    self.torrents[h] = mt
-                    self.handle_map[lt_hash] = mt
-                    for item_id in mt.ids:
-                        self.handle_map[item_id] = mt
+                self._register(mt)
+                if not paused:
+                    handle.resume()
                 loaded.append(mt)
             except Exception as exc:
                 log.exception('Failed to load persistent torrent %s: %s', h[:8], exc)
 
         if loaded:
             chk_state = lt.torrent_status.states.checking_resume_data
+            full_check = lt.torrent_status.states.checking_files
             deadline = time.monotonic() + 3.0
             pending = list(loaded)
             while pending and time.monotonic() < deadline:
                 still = []
                 for mt in pending:
+                    if mt.checked:
+                        continue
                     try:
                         st = mt.handle.status(lt.torrent_handle.query_pieces)
                     except Exception:
                         continue
-                    if st.state == chk_state:
+                    # What is still coming in is counted when its alert says so. By now some of it may be new.
+                    if st.state == chk_state or not mt.seeding and mt.ti is not None and st.state != full_check:
                         still.append(mt)
                         continue
-                    with mt.cond:
-                        mt.seed_from_have_bits_locked(list(st.pieces))
-                        if st.is_seeding or st.is_finished:
-                            mt.seeding = True
-                        mt.dl['progress'] = float(st.progress)
-                        mt.dl['state'] = _torrent_state(st, int(st.total_wanted))
+                    self._take_stock(mt, st)
                 pending = still
                 if pending:
                     time.sleep(0.015)
@@ -1615,9 +1808,9 @@ class LtEngine:
             if mt.stopping or mt.removed or mt.ti is None or mt.intent == 'manual':
                 return
             # All of them: a finished subtitle beside the film must not freeze the window of the film.
-            if not mt.is_pack and mt.targets and all(t.complete for t in mt.targets.values()):
-                return
-            if mt.adopted and not mt.all_readers and mt.seeding:
+            done = (not mt.is_pack and mt.targets and all(t.complete for t in mt.targets.values())
+                    or mt.adopted and not mt.all_readers and mt.seeding)
+            if done and not mt.last_order:
                 return
             handle = mt.handle
             need_files = mt.is_pack and not mt.all_readers
@@ -1625,6 +1818,15 @@ class LtEngine:
             file_prios = list(handle.get_file_priorities()) if need_files else ()
         except Exception:
             file_prios = ()
+        if self.direct and self._apply_order(mt, handle, file_prios, force or full):
+            return
+        try:
+            if not done:
+                self._apply_ordinary_window(mt, handle, file_prios, force, full)
+        finally:
+            self._hand_back(mt, handle)
+
+    def _apply_ordinary_window(self, mt, handle, file_prios, force, full):
         with mt.cond:
             if mt.stopping or mt.removed or mt.handle is not handle:
                 return
@@ -1696,6 +1898,102 @@ class LtEngine:
             mt.window_dirty = False
         if idle:
             self._call_peers(mt, handle)
+
+    def _leave_native(self, exc):
+        """A module that has failed is not asked again. The ordinary scheduler takes over every torrent, for good."""
+        with self.lock:
+            if not self.direct:
+                return
+            self._late_thread.start()
+            self.direct = False
+        why = str(exc) or type(exc).__name__  # A MemoryError says nothing.
+        log.warning('Native scheduler given up: %s', why.partition('\n')[0])
+        with contextlib.suppress(Exception):
+            _swarm.give_up(why)
+        with contextlib.suppress(Exception):
+            self.session.apply_settings(self._plain)
+        for mt in self._iter_mts():
+            with mt.cond:
+                mt.last_order = mt.last_prios = None
+                mt.window_dirty = True
+
+    def _apply_order(self, mt, handle, file_prios, full):
+        """The window for the native scheduler: the blocks its readers need, in order.
+
+        libtorrent's picker rests while there is an order, so nothing needs a deadline, what a reader leaves
+        behind is cancelled block by block, and priorities only say which peers are of use. Returns False when
+        nobody waits for anything: then nothing differs from an engine without the native scheduler.
+        """
+        with mt.cond:
+            if mt.stopping or mt.removed or mt.handle is not handle:
+                return True
+            if not mt.all_readers and not mt.last_order:
+                return False  # Nobody reads, and there is nothing to hand back.
+            prios, _ = compute_window_locked(mt, file_prios)
+            order = reading_order_locked(mt, prios)
+            if not order[0]:
+                return False
+            if mt.web_seeded:
+                for p, *_ in order[0]:
+                    prios[p] = prios[p] or 1
+            else:
+                # libtorrent tells a peer whenever it has nothing we want, and the peer chokes. With a window that
+                # moves, that happens to everyone who lacks some pieces, again and again. So the whole file stays
+                # wanted while somebody reads it. (Not with web seeds: they are asked by libtorrent's own picker.)
+                for t in mt.targets.values():
+                    if t.readers and not t.complete:
+                        prios[t.first_piece:t.last_piece + 1] = [1] * (t.last_piece - t.first_piece + 1)
+            last = mt.last_prios if len(mt.last_prios or ()) == len(prios) else None
+            idle = not any(mt.last_prios or ()) and any(prios)
+            changed = () if last is None else [p for p, (a, b) in enumerate(zip(last, prios)) if a != b]
+            full = full or mt.window_dirty or last is None or len(changed) > 64
+            deadlines = bool(mt.active_deadlines)
+        try:
+            if deadlines:  # From a time without a reader.
+                handle.clear_piece_deadlines()
+            if full or order != mt.last_order:
+                try:
+                    _swarm.read_order(handle, *order)
+                except Exception as exc:
+                    self._leave_native(exc)
+                    return False
+            if full:
+                handle.prioritize_pieces(prios)
+            else:
+                # Enable newly selected pieces before filtering old selections.
+                for p in sorted(changed, key=lambda i: -prios[i]):
+                    handle.piece_priority(p, prios[p])
+        except Exception as exc:
+            with mt.cond:
+                mt.last_prios = None
+                mt.window_dirty = True
+            log.debug('Window apply skipped for %s: %s', mt.hash[:8], type(exc).__name__)
+            return True
+        with mt.cond:
+            mt.last_prios = prios
+            mt.last_order = order
+            mt.window_dirty = False
+            if deadlines:
+                mt.active_deadlines.clear()
+                mt.deadline_due.clear()
+                mt.armed_pieces.clear()
+                mt.urgent.clear()
+        if idle:
+            self._call_peers(mt, handle)
+        return True
+
+    def _hand_back(self, mt, handle):
+        """Nobody waits for anything any more, and libtorrent downloads by itself again. Only when it has been told what is
+        wanted: with the first deadline it drops all it was about to ask for, and a peer without anything else would
+        have nothing to do until the next second."""
+        with mt.cond:
+            if not (self.direct and mt.last_order):
+                return
+            mt.last_order = None
+        try:
+            _swarm.read_order(handle, [], 0)
+        except Exception as exc:
+            self._leave_native(exc)
 
     def _late_loop(self):
         """Take back the blocks a reader waits for once only slow peers hold them.
@@ -1959,6 +2257,7 @@ class LtEngine:
             return
         if isinstance(alert, lt.session_stats_alert):
             self._disk_queue = alert.values.get('disk.queued_disk_jobs')
+            self._dht_nodes = alert.values.get('dht.dht_nodes')
             return
         if isinstance(alert, lt.save_resume_data_alert):
             return self._on_save_resume_data(alert)
@@ -2089,7 +2388,8 @@ class LtEngine:
             if mt.intent != 'manual':
                 # Validate file selection for both single-file and multi-file magnets before
                 # accepting metadata or scheduling persistence.
-                idx = _resolve_file_index(live_ti, mt.primary_file_index, mt.requested_file_name)
+                name = mt.requested_file_name
+                idx = _resolve_file_index(live_ti, mt.requested_file_index if name else mt.primary_file_index, name)
                 if live_ti.files().num_files() > 1:
                     selected = [0] * live_ti.files().num_files()
                     selected[idx] = 1
@@ -2127,28 +2427,31 @@ class LtEngine:
                 pass
 
     def _on_torrent_checked(self, alert):
-        mt = self._find_by_alert(alert)
-        if not mt or mt.removed or mt.handle is None:
+        """Every piece that was there has been reported before this alert, and none of those that come after it was."""
+        with self.lock:
+            mt = self._find_by_alert(alert)
+            if not mt:
+                self._checked_early.add(alert.handle)
+                return
+        if mt.adopted and mt.handle == alert.handle:  # Or it is about one that was removed, and has come back since.
+            mt.checked = True
+            self._take_stock(mt)
+
+    def _take_stock(self, mt, st=None):
+        """What a loaded torrent has. One that the last run left complete without having said so is completed now."""
+        try:
+            st = st or mt.handle.status(lt.torrent_handle.query_pieces)
+        except Exception:
             return
         with mt.cond:
-            adopted = mt.adopted
-            handle = mt.handle
-        if not adopted:
-            return
-        try:
-            st = handle.status(lt.torrent_handle.query_pieces)
-            with mt.cond:
-                mt.seed_from_have_bits_locked(list(st.pieces))
-                if (
-                    (st.is_seeding or st.is_finished)
-                    and mt.intent != 'prebuffer'
-                    and (not mt.targets or mt.all_targets_complete())
-                ):
-                    mt.seeding = True
-                mt.dl['progress'] = float(st.progress)
-                mt.dl['state'] = _torrent_state(st, int(st.total_wanted))
-        except Exception:
-            pass
+            mt.seed_from_have_bits_locked(list(st.pieces))
+            complete = (not mt.seeding and (st.is_seeding or st.is_finished) and mt.intent != 'prebuffer'
+                        and (not mt.targets or mt.all_targets_complete()))
+            mt.seeding |= complete
+            mt.dl['progress'] = float(st.progress)
+            mt.dl['state'] = _torrent_state(st, int(st.total_wanted))
+        if complete:
+            self._on_permanent_complete(mt)
 
     def _on_torrent_finished(self, alert):
         mt = self._find_by_alert(alert)
@@ -2295,6 +2598,7 @@ class LtEngine:
     def _on_alerts_dropped(self):
         """A hash failure may be among them, for any piece: all of them wait for their hash from now on."""
         log.warning('LT dropped alerts, early reads are off for the torrents loaded now')
+        self._alerts_lost = True
         for mt in self._iter_mts():
             with mt.cond:
                 mt.proof_only.update(range(mt.num_pieces))
@@ -2328,8 +2632,14 @@ class LtEngine:
                 return None
             target.early_pieces.add(idx)
             landed = bool(target.landings)
+            hinted = not start and self.direct and target.cues_offset is None and target.cues_hint is None
+            if hinted:
+                target.cues_hint = _matroska.cues_offset(data[:_matroska.OPENING_LIMIT], target.file_size)
+                hinted = target.cues_hint is not None
         if landed:
             self._report_landings(mt)
+        if hinted:
+            self._apply_window(mt)
         return data
 
     def _on_piece_finished(self, alert):
@@ -2340,6 +2650,10 @@ class LtEngine:
         with mt.cond:
             if mt.removed or mt.stopping:
                 return
+            # libtorrent reports what a loaded torrent had already like what has just come. Reading all of it again would
+            # take hours of disk time after each start. A reader has what it needs checked when it asks for it.
+            if mt.adopted and not mt.checked and not any(idx == piece for piece, _ in mt.waits.values()):
+                return
             matching = mt.targets_covering_piece_locked(idx)
             if not matching:
                 mt.verified_all.add(idx)
@@ -2347,7 +2661,8 @@ class LtEngine:
                 mt.resume_dirty = True
                 return
             if idx not in matching[0].shared_pieces:
-                self._queue_disk_locked(mt, matching[0], idx, blocking=idx in mt.armed_pieces)
+                waited = idx in mt.armed_pieces or any(idx == piece for piece, _ in mt.waits.values())
+                self._queue_disk_locked(mt, matching[0], idx, blocking=waited)
                 return
             if all(idx in t.verified for t in matching):
                 return
@@ -2484,7 +2799,8 @@ class LtEngine:
     def _schedule_expansion_locked(self, mt, delay):
         def expand():
             with mt.cond:
-                if mt.guard_timer is not timer:
+                # Not by its name: a timer that refers to itself keeps the film until the garbage collector comes.
+                if mt.guard_timer is not threading.current_thread():
                     return
                 mt.guard_timer = None
                 if mt.stopping or mt.removed or self.shutdown_ev.is_set():
@@ -2502,9 +2818,9 @@ class LtEngine:
                     self._schedule_expansion_locked(mt, min(pending))
             self._apply_window(mt)
 
-        timer = mt.guard_timer = threading.Timer(delay, expand)
-        timer.daemon = True
-        timer.start()
+        mt.guard_timer = threading.Timer(delay, expand)
+        mt.guard_timer.daemon = True
+        mt.guard_timer.start()
 
     def _on_tracker_reply(self, alert):
         mt = self._find_by_alert(alert)
@@ -2520,6 +2836,10 @@ class LtEngine:
                 if mt.error:
                     mt.error = ''
                     mt.cond.notify_all()
+        host = tracker_host(_tracker_url(alert))
+        if host in self._refused_by:  # It takes this client again.
+            self._refused_by.discard(host)
+            self._spawn_bg(self.ledger.clear_kill_switch, host, name='lt-tracker-ok')
         if first_ok:
             peers = getattr(alert, 'num_peers', 0)
             log.info('Tracker accepted %s (peers=%s)', mt.hash[:8], peers)
@@ -2552,11 +2872,7 @@ class LtEngine:
         if 'skipping tracker announce (unreachable)' in low_msg or 'network is unreachable' in low_msg:
             log.debug('Ignoring unreachable local endpoint announce for %s: %s', mt.hash[:8], full_msg[:160])
             return
-        url = ''
-        try:
-            url = str(alert.tracker_url())
-        except Exception:
-            url = str(getattr(alert, 'url', '') or 'default')
+        url = _tracker_url(alert) or 'default'
 
         client_rej = bool(failure_reason) and is_client_rejection(failure_reason)
         all_failed = False
@@ -2579,7 +2895,9 @@ class LtEngine:
         if client_rej or all_failed:
             log.warning('Tracker rejected %s (%s): %s', mt.hash[:8], 'client' if client_rej else 'all', full_msg[:200])
             if client_rej:
-                self.ledger.set_kill_switch(failure_reason, host=tracker_host(url))
+                host = tracker_host(url)
+                self.ledger.set_kill_switch(failure_reason, host=host)
+                self._refused_by.add(host)
             if mt.intent == 'prebuffer':
                 self._queue_abandon(mt)
             else:
@@ -2732,6 +3050,19 @@ class LtEngine:
             except Exception:
                 log.exception('Lifecycle transition failed for %s (%s)', mt.hash[:8], reason)
 
+    def _register(self, mt):
+        """From here on its alerts find it. Those before are lost, the end of its check would be missed."""
+        key = str(mt.handle.info_hash()).lower()
+        with self.lock:
+            self.torrents[mt.hash] = mt
+            for item_id in (key, *mt.ids):
+                self.handle_map[item_id] = mt
+            early = mt.handle in self._checked_early
+            self._checked_early.discard(mt.handle)
+        if early and mt.adopted:
+            mt.checked = True
+            self._take_stock(mt)
+
     def _unregister(self, mt):
         with self.lock:
             if self.torrents.get(mt.hash) is mt:
@@ -2792,6 +3123,8 @@ class LtEngine:
     def _supervise_loop(self):
         while not self.shutdown_ev.wait(0.5):
             try:
+                if self.direct and (why := _swarm.failure()):  # In libtorrent's thread, so no call has told us.
+                    self._leave_native(why)
                 self._refresh_network()
                 self._expire_boost()
                 self._unwatch_blocks()
@@ -2817,6 +3150,10 @@ class LtEngine:
                         was_paused = mt.paused
                     self._retry_disk(mt, handle, now)
                     st = handle.status()
+                    if self._alerts_lost and mt.adopted and not mt.checked and st.state not in (
+                            lt.torrent_status.states.checking_files, lt.torrent_status.states.checking_resume_data):
+                        mt.checked = True  # Nobody else will say so.
+                        self._take_stock(mt)
                     total_wanted = int(st.total_wanted)
                     dl = {
                         'speed': int(st.download_payload_rate),
@@ -2835,6 +3172,8 @@ class LtEngine:
                         if mt.seeding or mt.paused or not readers_live or dl['peers']:
                             mt.alone_at = now
                         alone = alone or now - mt.alone_at >= ALONE_SECONDS
+                        mt.dry_looks = mt.dry_looks + 1 if mt.waits and not mt.paused and not dl['speed'] else 0
+                        dry = mt.dry_looks
                         need_window = mt.expire_aims_locked(now) or mt.window_dirty
                         if mt.seeding and mt.seed_shrink_at > 0 and not mt.all_readers and now >= mt.seed_shrink_at:
                             mt.seed_shrink_at = 0.0
@@ -2880,6 +3219,12 @@ class LtEngine:
                         self._apply_window(mt)
                     if need_resume:
                         self._request_resume_save(mt)
+                    # By itself libtorrent asks the DHT when a torrent begins, four seconds later and then every
+                    # quarter of an hour. This is after 1, 2, 4, 8 ... seconds.
+                    if self._dht and not mt.private and dry > 1 and dry & (dry - 1) == 0:
+                        if self._dht_nodes == 0:
+                            self._spawn_bg(self._enter_dht, name='lt-dht-enter')
+                        handle.force_dht_announce()
                 except Exception:
                     continue
 
@@ -2899,6 +3244,12 @@ class LtEngine:
                             log.warning('Retry ABANDONING failed for %s: %s', row['hash'][:8], exc)
                 except Exception:
                     pass
+
+    def _enter_dht(self):
+        """Try the DHT's servers again. Without a network when the engine started, it knows nobody and stays so."""
+        for server in _dht_addresses(DHT_SERVERS, self._dht_family).split(','):
+            host, _, port = server.rpartition(':')
+            self.session.add_dht_node((host.strip('[]'), int(port)))
 
     def _maybe_reannounce(self, mt, handle, *, cooldown=30.0):
         now = time.monotonic()
@@ -2942,9 +3293,11 @@ class LtEngine:
             self.session.apply_settings(settings)
 
     def _check_trackers(self, urls):
-        hosts = {tracker_host(url) for url in urls} - {''}
-        if self.ledger.kill_switch() or any(self.ledger.kill_switch(host=host) for host in sorted(hosts)):
-            raise RuntimeError('Tracker rejection kill switch is active')
+        hosts = sorted({tracker_host(url) for url in urls} - {''})
+        for host in (None, *hosts):
+            if refusal := self.ledger.kill_switch(host=host):
+                where = f' for {host}' if host else ''
+                raise RuntimeError(f"Tracker rejection kill switch is active{where}: {refusal.get('reason')}")
 
     def _apply_metadata_loader(self, mt, target, *, cues=False):
         if self.metadata_loader is None:
@@ -2969,7 +3322,7 @@ class LtEngine:
         *,
         magnet='',
         metadata_timeout=30.0,
-        file_index=0,
+        file_index=None,
         file_name='',
         intent='play',
         cap_bytes=0,
@@ -3007,7 +3360,7 @@ class LtEngine:
         self,
         raw_torrent,
         *,
-        file_index=0,
+        file_index=None,
         file_name='',
         intent='play',
         cap_bytes=0,
@@ -3111,12 +3464,7 @@ class LtEngine:
 
         mt.handle = handle
         mt.last_prios = init_prios
-        lt_hash = str(handle.info_hash()).lower()
-        with self.lock:
-            self.torrents[h] = mt
-            self.handle_map[lt_hash] = mt
-            for item_id in ids:
-                self.handle_map[item_id] = mt
+        self._register(mt)
         self._reconcile_download_limits()
         self._apply_window(mt)
         try:
@@ -3131,7 +3479,7 @@ class LtEngine:
         magnet,
         *,
         metadata_timeout=30.0,
-        file_index=0,
+        file_index=None,
         file_name='',
         intent='play',
         cap_bytes=0,
@@ -3167,7 +3515,7 @@ class LtEngine:
                 ids,
                 b'',
                 intent=intent,
-                file_index=file_index,
+                file_index=file_index or 0,
                 cap_bytes=cap_bytes,
                 file_size=0,
                 key=key,
@@ -3201,13 +3549,9 @@ class LtEngine:
                 name=params.name or h[:12],
             )
             mt.requested_file_name = file_name
+            mt.requested_file_index = file_index
             mt.tracker_urls = native_trackers
-            lt_hash = str(handle.info_hash()).lower()
-            with self.lock:
-                self.torrents[h] = mt
-                self.handle_map[lt_hash] = mt
-                for item_id in ids:
-                    self.handle_map[item_id] = mt
+            self._register(mt)
             self._reconcile_download_limits()
             # Metadata may win the race with registration for an unpaused add.
             if mt.ti is None:
@@ -3245,7 +3589,7 @@ class LtEngine:
         self,
         infohash,
         *,
-        file_index=0,
+        file_index=None,
         file_name='',
         intent='play',
         cap_bytes=0,
@@ -3458,6 +3802,8 @@ class LtEngine:
                 t.reader_seconds.pop(rid, None)
                 t.landing_windows.pop(rid, None)
                 t.reader_offsets.pop(rid, None)
+                t.ordered_at.pop(rid, None)
+                t.early_readers.discard(rid)
                 t.aims.pop(rid, None)
                 t.landings.pop(rid, None)
                 t.drop_tail(rid, all_requests=True)
@@ -3622,6 +3968,11 @@ class LtEngine:
         idx, rid = int(piece_index), str(reader_id)
         key = rid, str(request_id) if request_id is not None else None
         stale = {'ok': True, 'stale': True, 'ready': False}
+        if track_cursor and not probe:
+            with mt.cond:
+                target = mt.target_for(file_index=file_index, reader_id=rid)
+                if target is not None:
+                    (target.early_readers.discard if verified else target.early_readers.add)(rid)
         if seek_offset is not None and track_cursor:
             hint = self.seek_hint(infohash, rid, int(seek_offset), file_index=file_index, cursor_epoch=cursor_epoch)
             if hint.get('stale') or not hint.get('ok'):
@@ -3661,10 +4012,18 @@ class LtEngine:
                 if read_offset is not None or not a <= target.reader_offsets.get(rid, -1) < b:
                     last = target.reader_offsets.get(rid, a)
                     reapply |= (b - last < SHORT_SLICE) != (b - pos < SHORT_SLICE)
+                    reapply |= self.direct and early and missing and (
+                        not 0 <= pos - target.ordered_at.get(rid, -ORDER_STEP) < ORDER_STEP)
                     target.reader_offsets[rid] = pos
             elif is_tail and missing:
                 reapply |= target.tail_wait_pieces.get(key) != {idx}
                 target.tail_wait_pieces[key] = {idx}
+                if not early or idx in mt.proof_only:
+                    reapply |= target.tail_blocks.pop(key, None) is not None
+                elif not 0 <= pos - target.tail_blocks.get(key, (-ORDER_STEP, 0))[0] < ORDER_STEP:
+                    # An index can be long, and spread over pieces: that of an MP4 often takes several MiB.
+                    target.tail_blocks[key] = pos, min(target.file_size, pos + INDEX_BYTES)
+                    reapply = True
             handle = mt.handle
             known = idx in target.verified
             if not shared and not disk and buf is not None and idx in mt.disk_failed:
@@ -3672,9 +4031,12 @@ class LtEngine:
                 # on demand without delaying a verified response or busy-looping.
                 self._queue_disk_locked(mt, target, idx, blocking=True)
             waiter = object()
+            block = (pos - idx * mt.piece_length + target.file_offset) // min(BLOCK, mt.piece_length)
+            wait = idx, block if early and idx not in mt.proof_only else None
             secondary = not track_cursor and not is_tail and not probe and missing and not target.available(idx)
             if secondary:
                 target.secondary_waits[waiter] = idx
+                mt.quiet_waits[waiter] = wait
                 reapply = True
             slot = WaitingSlice(buf, pinned=buf is not None)
             if missing and (shared or accept_ram):
@@ -3700,10 +4062,8 @@ class LtEngine:
             if missing and early:
                 self._watch_blocks(mt, timeout)
             with mt.cond:
-                if missing and not probe:
-                    block = (pos - idx * mt.piece_length + target.file_offset) // min(BLOCK, mt.piece_length)
-                    waits = mt.quiet_waits if secondary else mt.waits
-                    waits[waiter] = idx, block if early and idx not in mt.proof_only else None
+                if missing and not probe and not secondary:
+                    mt.waits[waiter] = wait
                 while True:
                     if target.stale_reader(rid, cursor_epoch) or (
                         is_tail and missing and key not in target.tail_wait_pieces
@@ -4311,12 +4671,7 @@ class LtEngine:
         else:
             raise ValueError('Either raw_torrent or magnet is required')
         mt.paused = bool(paused)
-        lt_hash = str(handle.info_hash()).lower()
-        with self.lock:
-            self.torrents[h] = mt
-            self.handle_map[lt_hash] = mt
-            for item_id in ids:
-                self.handle_map[item_id] = mt
+        self._register(mt)
         self._reconcile_download_limits()
         self._request_resume_save(mt)
         return {'ok': True, 'hash': h, 'duplicate': False}
@@ -4375,8 +4730,7 @@ class LtEngine:
         flags = (params.flags | lt.torrent_flags.sequential_download) & ~lt.torrent_flags.auto_managed
         if ti.priv():
             flags |= _discovery_mask()
-        flags = (flags | lt.torrent_flags.paused) if paused else (flags & ~lt.torrent_flags.paused)
-        params.flags = flags
+        params.flags = flags | lt.torrent_flags.paused  # Until its alerts find it, like a new one.
         params.download_limit = -1
         params.max_connections = MAX_CONNS_SEED if state == 'LT_SEEDING' else self._download_connections
         handle = self.session.add_torrent(params)
@@ -4440,12 +4794,9 @@ class LtEngine:
         mt.last_status_poll = now_imp - jitter_frac * SEED_STATUS_INTERVAL
         with mt.cond:
             mt.seed_from_have_bits_locked(list(st.pieces))
-        lt_hash = str(handle.info_hash()).lower()
-        with self.lock:
-            self.torrents[h] = mt
-            self.handle_map[lt_hash] = mt
-            for item_id in ids:
-                self.handle_map[item_id] = mt
+        self._register(mt)
+        if not paused:
+            handle.resume()
         self._reconcile_download_limits()
         row = self._torrent_row(mt)
         return {
@@ -4483,9 +4834,10 @@ class LtEngine:
             'seeding_count': len(seeding),
             'port': bound_port,
             'wireless': self._wireless,
-            'dht_enabled': self.config.enable_dht,
+            'dht_enabled': self._dht,
             'boot_id': self.boot_id,
-            'kill_switch': self.ledger.kill_switch(),
+            'native_scheduler': self.direct,
+            'kill_switch': next(iter(self.ledger.kill_switches()), None),
             'libtorrent': lt.__version__,
         }
 
@@ -4510,7 +4862,8 @@ class LtEngine:
         self._pump_thread.join(timeout=2.0)
         self._verify_thread.join(timeout=2.0)
         self._supervise_thread.join(timeout=2.0)
-        self._late_thread.join(timeout=2.0)
+        if self._late_thread.is_alive():
+            self._late_thread.join(timeout=2.0)
         self._ram_workers.shutdown(wait=True)
         self._resume_writer.shutdown(wait=True)
         self._join_bg_threads()

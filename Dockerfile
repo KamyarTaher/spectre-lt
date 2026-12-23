@@ -1,3 +1,11 @@
+FROM ubuntu:24.04 AS native
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        g++ pkg-config python3-dev python3-libtorrent libtorrent-rasterbar-dev libboost-python-dev
+COPY spectre_lt /src/spectre_lt
+WORKDIR /src
+RUN python3 -m spectre_lt.build_native
+
 FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -30,6 +38,10 @@ RUN pip3 install --no-cache-dir --no-build-isolation --no-deps --break-system-pa
     && mkdir -p /var/lib/spectre-lt /data/downloads /data/stream-tmp /run/spectre-lt \
     && chown -R spectre:spectre /var/lib/spectre-lt /data /run/spectre-lt \
     && chmod 0700 /var/lib/spectre-lt
+COPY --from=native /src/spectre_lt/*.so ./spectre_lt/
+RUN cp spectre_lt/*.so "$(cd / && python3 -c 'import os, spectre_lt; print(os.path.dirname(spectre_lt.__file__))')/" \
+    && cd / && python3 -c 'import libtorrent; from spectre_lt import _swarm; \
+        _swarm.attach(libtorrent.session({"listen_interfaces": "127.0.0.1:0", "enable_dht": False}))'
 
 VOLUME ["/var/lib/spectre-lt", "/data", "/run/spectre-lt"]
 EXPOSE 6881/tcp 6881/udp

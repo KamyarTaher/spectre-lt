@@ -14,7 +14,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 try:
     import libtorrent as lt
@@ -183,6 +183,203 @@ writes_blocks = unittest.skipUnless(lt is not None and lt.__version__.startswith
 
 
 @unittest.skipUnless(lt is not None, 'python3-libtorrent is not installed')
+class RestartTests(unittest.TestCase):
+    """What a loaded torrent had already is not read again. What comes after that is, from the first piece on."""
+
+    WIDTH = 64 * 1024
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.payload = random.Random(4).randbytes(32 * self.WIDTH)
+        (self.root / 'seed').mkdir()
+        (self.root / 'seed' / 'film.mkv').write_bytes(self.payload)
+        self.raw = _make_real_torrent(self.root / 'seed' / 'film.mkv')
+        self.hash = str(lt.torrent_info(self.raw).info_hash())
+        self.seeds = lt.session(QUIET)
+        self.seeds.add_torrent({'ti': lt.torrent_info(self.raw), 'save_path': str(self.root / 'seed'),
+                                'flags': lt.torrent_flags.seed_mode})
+        self.cfg = Config(self.root / 'state', self.root / 'data', self.root / 'tmp', self.root / 'ctl.sock', port=0,
+                          listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False)
+        self.folder = self.root / 'data' / 'film'
+        self.film = self.folder / 'film.mkv'
+        self.resume_file = self.cfg.resume_dir / f'{self.hash}.fastresume'
+        self.read, self.done, check = [], [], LtEngine._verify_piece_disk
+
+        def look(eng, mt, target, idx):
+            self.read.append(idx)
+            return check(eng, mt, target, idx)
+
+        patcher = patch.object(LtEngine, '_verify_piece_disk', look)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def until(self, true):
+        deadline = time.monotonic() + 30
+        while not true() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(true())
+
+    @contextlib.contextmanager
+    def engine(self):
+        self.read.clear()
+        self.done.clear()
+        eng = LtEngine(config=self.cfg, on_complete=lambda h, *_, **__: self.done.append(h))
+        try:
+            yield eng
+        finally:
+            eng.shutdown()
+
+    def resume(self, pieces):
+        """The film with its first pieces, and what libtorrent writes down about that."""
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.film.write_bytes(self.payload[:pieces * self.WIDTH].ljust(len(self.payload), b'\0'))
+        session = lt.session({**QUIET, 'alert_mask': lt.alert.category_t.all_categories})
+        handle = session.add_torrent({'ti': lt.torrent_info(self.raw), 'save_path': str(self.folder)})
+        said = []
+
+        def alert(kind):
+            said.extend(session.pop_alerts())
+            return next((a for a in said if isinstance(a, kind)), None)
+
+        self.until(lambda: alert(lt.torrent_checked_alert))
+        handle.save_resume_data(lt.save_resume_flags_t.flush_disk_cache)
+        self.until(lambda: alert(lt.save_resume_data_alert))
+        params = alert(lt.save_resume_data_alert).params
+        self.assertEqual(sum(params.have_pieces), pieces)
+        return bytes(lt.write_resume_data_buf(params))
+
+    def with_seed(self, resume):
+        """The torrent asks the seed as soon as it is loaded."""
+        params = lt.read_resume_data(resume)
+        params.peers = [('127.0.0.1', self.seeds.listen_port())]
+        return bytes(lt.write_resume_data_buf(params))
+
+    def imports(self, eng, resume, state='LT_ACTIVE'):
+        self.assertTrue(eng.import_torrent(self.raw, resume, save_path=self.folder, state=state,
+                                           paused=False)['ok'])
+
+    def goes_on(self, had):
+        self.until(lambda: self.done and len(self.read) >= 32 - had)
+        self.assertEqual(sorted(self.read), list(range(had, 32)))
+        self.assertEqual(self.done, [self.hash])
+        self.assertEqual(self.film.read_bytes(), self.payload)
+
+    def test_an_import_goes_on_with_the_rest(self):
+        for had in (0, 16, 31):
+            with self.subTest(had=had), self.engine() as eng:
+                self.imports(eng, self.with_seed(self.resume(had)))
+                self.goes_on(had)
+                eng.remove_torrent([self.hash], delete_files=False)
+
+    def test_a_restart_goes_on_with_the_rest_while_others_are_still_being_loaded(self):
+        (self.root / 'seed' / 'other.mkv').write_bytes(bytes(self.WIDTH))
+        other = _make_real_torrent(self.root / 'seed' / 'other.mkv')
+        rows, read = Ledger.list_owners, Ledger.read_resume
+
+        def slowly(ledger, h):
+            if h != self.hash:
+                time.sleep(1)
+            return read(ledger, h)
+
+        def film_first(*args, **kw):
+            return sorted(rows(*args, **kw), key=lambda r: r['hash'] != self.hash)
+
+        for had in (0, 16, 31):
+            with self.subTest(had=had):
+                with self.engine() as eng:
+                    eng.claim(other)
+                    self.imports(eng, self.resume(had))
+                self.assertFalse(self.read)
+                self.resume_file.write_bytes(self.with_seed(self.resume_file.read_bytes()))
+                with patch.object(Ledger, 'read_resume', slowly), patch.object(Ledger, 'list_owners', film_first), \
+                        self.engine() as eng:
+                    self.goes_on(had)
+                    self.assertEqual(eng.ledger.get_owner(self.hash)['state'], 'LT_SEEDING')
+                with self.engine() as eng:
+                    mt = eng._lookup_mt(self.hash)
+                    self.until(lambda: mt.checked)
+                    time.sleep(0.5)
+                    self.assertTrue(mt.primary.complete)
+                    self.assertFalse(self.read)
+                    self.assertFalse(self.done)
+                    # A reader still gets nothing that was not checked.
+                    self.assertTrue(eng.attach(self.hash, 'r'))
+                    self.assertTrue(eng.wait_piece(self.hash, 'r', 5, timeout=5)['ready'])
+                    self.assertEqual(self.read, [5])
+                    eng.remove_torrent([self.hash], delete_files=False)
+
+    def test_a_film_without_resume_data_is_checked_once(self):
+        with self.engine() as eng:
+            self.imports(eng, self.resume(32), state='LT_SEEDING')
+        for resume in (None, b'damaged'):
+            with self.subTest(resume=resume), patch.object(Ledger, 'read_resume', return_value=resume), self.engine() as eng:
+                mt = eng._lookup_mt(self.hash)
+                self.until(lambda: mt.primary.complete)
+                time.sleep(0.5)
+                self.assertFalse(self.read)
+                self.assertFalse(self.done)
+
+    def test_a_piece_that_was_lost_is_checked_when_it_comes_again(self):
+        with self.engine() as eng:
+            self.imports(eng, self.resume(32), state='LT_SEEDING')
+        with self.engine() as eng:
+            mt = eng._lookup_mt(self.hash)
+            self.until(lambda: mt.primary.complete)
+            with self.film.open('r+b') as f:
+                f.seek(5 * self.WIDTH)
+                f.write(bytes(self.WIDTH))
+            mt.handle.force_recheck()
+            self.until(lambda: not mt.handle.have_piece(5) and mt.handle.have_piece(31))
+            mt.handle.connect_peer(('127.0.0.1', self.seeds.listen_port()))
+            self.until(lambda: 5 in mt.primary.disk_verified)
+
+    def test_a_film_that_was_complete_when_the_engine_stopped_is_announced(self):
+        with patch.object(LtEngine, '_on_permanent_complete') as complete, self.engine() as eng:
+            self.imports(eng, self.with_seed(self.resume(16)))
+            self.until(lambda: complete.called)
+        self.assertFalse(self.done)
+        with self.engine() as eng:
+            self.until(lambda: self.done)
+            self.assertFalse(self.read)
+            self.assertEqual(eng.ledger.get_owner(self.hash)['state'], 'LT_SEEDING')
+        with self.engine() as eng:
+            time.sleep(0.5)
+            self.assertFalse(self.done)
+
+    def test_a_late_alert_about_a_removed_torrent_says_nothing_about_the_same_one_that_has_come_back(self):
+        handle, held = LtEngine._handle_alert, []
+        late = SimpleNamespace(handle=Mock(info_hash=lambda: self.hash))
+
+        def holds(eng, alert):
+            return held.append(1) if isinstance(alert, lt.torrent_checked_alert) else handle(eng, alert)
+
+        with patch.object(LtEngine, '_handle_alert', holds), self.engine() as eng:
+            eng._on_torrent_checked(late)
+            self.imports(eng, self.resume(32), state='LT_SEEDING')
+            eng._on_torrent_checked(late)
+            mt = eng._lookup_mt(self.hash)
+            self.assertFalse(mt.checked)
+            self.until(lambda: held)
+            eng._on_torrent_checked(SimpleNamespace(handle=mt.handle))
+            self.assertTrue(mt.checked)
+            self.assertFalse(self.read)
+
+    def test_alerts_that_were_lost_do_not_keep_a_film_from_its_end(self):
+        handle = LtEngine._handle_alert
+
+        def loses(eng, alert):
+            return eng._on_alerts_dropped() if isinstance(alert, lt.torrent_checked_alert) else handle(eng, alert)
+
+        with patch.object(LtEngine, '_handle_alert', loses), self.engine() as eng, \
+                self.assertLogs('spectre_lt.engine', 'WARNING'):
+            self.imports(eng, self.with_seed(self.resume(16)))
+            self.until(lambda: self.done)
+            self.assertEqual(self.film.read_bytes(), self.payload)
+
+
+@unittest.skipUnless(lt is not None, 'python3-libtorrent is not installed')
 class UnverifiedReadTests(unittest.TestCase):
     """A slow seed takes seconds for a 1 MiB piece, so its first blocks are readable long before its hash."""
 
@@ -301,13 +498,23 @@ class UnverifiedReadTests(unittest.TestCase):
         with self.daemon() as (eng, client):
             mt, pf = self.reader(eng, client)
             mt.handle.connect_peer(('127.0.0.1', slow.listen_port()))
-            while not any(block['state'] == 1 for piece in mt.handle.get_download_queue() for block in piece['blocks']):
+
+            def asked():
+                if eng.direct:  # What the native scheduler asks for does not show in the download queue.
+                    return any(not int(p.flags) & lt.peer_info.remote_choked for p in mt.handle.get_peer_info())
+                return any(b['state'] == 1 for piece in mt.handle.get_download_queue() for b in piece['blocks'])
+
+            while not asked():
                 time.sleep(0.02)
             mt.handle.connect_peer(('127.0.0.1', fast.listen_port()))
+            began = time.monotonic()
             with self.assertLogs('spectre_lt.engine', 'INFO') as logs:
                 self.assertEqual(pf.read(0, self.PIECE), self.payload[:self.PIECE])
                 logging.getLogger('spectre_lt.engine').info('read')
-            self.assertTrue(any('asked again' in line for line in logs.output), logs.output)
+            if eng.direct:
+                self.assertLess(time.monotonic() - began, 3.8)
+            else:
+                self.assertTrue(any('asked again' in line for line in logs.output), logs.output)
 
     @writes_blocks
     def test_corrupt_block_may_be_read_once_and_the_file_ends_up_right(self):

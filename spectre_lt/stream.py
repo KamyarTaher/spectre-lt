@@ -40,6 +40,7 @@ _RANGE_RE = re.compile(r'^bytes=(\d*)-(\d*)$')
 _STREAM_PATH_RE = re.compile(r'^/stream/([a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?)(?:/(\d+))?$')
 _LOOPBACK_HOSTS = frozenset({'127.0.0.1', 'localhost', '::1'})
 _DEFAULT_HTTP_TIMEOUT = 30.0
+_HEAD_PATIENCE = 0.1  # a request that starts in what is already there and waits longer than that is no header read
 _DEFAULT_MAX_CONCURRENT = 32
 _OVERLOAD_BODY = b'{"ok":false,"error":"server_busy"}'
 _OVERLOAD_RESPONSE = (
@@ -238,6 +239,7 @@ class LtPieceFile:
         self._last_hint_piece = -1
         self._last_hint = None
         self._early = -1, 0  # piece last served before its hash, and the end of what was served of it
+        self._head = 0  # end of what was served without a gap from the first byte on, hashed or not
         self.early = False
         self.handed = (0, 0)
         self._cursor_epoch = 0
@@ -668,10 +670,11 @@ class LtPieceFile:
         return bytes(result)
 
     def _wait_piece(self, idx, cancelled, start, stop, *, track_cursor=True, cursor_epoch=None,
-                    request_id=None, seek_offset=None, probe=False, verified=None):
+                    request_id=None, seek_offset=None, probe=False, verified=None, once=False):
         """Return an owned verified slice, or None for an independently verified disk piece.
 
         An unverified reader may get a slice shorter than asked, holding the blocks written so far.
+        With once=True the answer is False when nothing has come within _HEAD_PATIENCE.
         """
         rpc_failures = 0
         verified = probe or (self.verified if verified is None else verified)
@@ -701,7 +704,8 @@ class LtPieceFile:
             try:
                 wait_kwargs = {
                     'reader_id': self.reader_id, 'piece_index': idx,
-                    'wait_timeout': 0.35 if probe else (0.08 if request_id is not None else 0.4),
+                    'wait_timeout': (0.35 if probe else _HEAD_PATIENCE if once
+                                     else 0.08 if request_id is not None else 0.4),
                     'track_cursor': bool(track_cursor), 'cursor_epoch': cursor_epoch, 'request_id': request_id,
                     'seek_offset': seek_offset, 'read_offset': start, 'read_size': stop - start,
                     'accept_ram': True, 'probe': probe,
@@ -741,6 +745,8 @@ class LtPieceFile:
                 if not res.get('ready'):
                     if probe:
                         raise ValueError('unverified span')
+                    if once:
+                        return False
                     continue
                 if res.get('piece', idx) != idx:
                     raise InterruptedError('wrong verified piece')
@@ -796,6 +802,17 @@ class LtPieceFile:
             return memoryview(buf)[start - a:stop - a]
         raise InterruptedError(self.error)
 
+    def _jump_locked(self, start, epoch):
+        """The epoch to read under after a jump to start, and the offset to announce with the first wait."""
+        if self._combined_wait:
+            self._cursor_epoch += 1
+            epoch = self._cursor_epoch
+            self._last_hint = epoch, start
+            self._early = -1, 0
+            self._last_hint_piece = self.piece(start)
+            self._urgent_tail_waiting = False
+        return epoch, start
+
     def chunks(self, start, end, cancelled=lambda: False, *, track_cursor=True, verified=None):
         """Yield verified (memoryview_or_fd, a, b) chunks covering [start, end), unless verified=False."""
         if not 0 <= start <= end <= self.size or not self.width:
@@ -808,7 +825,8 @@ class LtPieceFile:
             epoch = self._cursor_epoch
             if track_cursor and start < end and not self.complete and not self._is_tail(start):
                 first_i = self.piece(start)
-                head_only = (start < self.prefix and first_i in self.ready
+                # Players read the header again at every jump. That must not move the window.
+                head_only = ((start < self.prefix and first_i in self.ready or start < self._head)
                              and (self._last_hint_piece > first_i + 1 or self._urgent_tail_waiting))
                 if not head_only:
                     self.last_read_byte = start
@@ -817,14 +835,7 @@ class LtPieceFile:
                     if not known and self._last_hint != (epoch, start):
                         if cancelled():
                             raise InterruptedError()
-                        seek_offset = start
-                        if self._combined_wait:
-                            self._cursor_epoch += 1
-                            epoch = self._cursor_epoch
-                            self._last_hint = epoch, start
-                            self._early = -1, 0
-                            self._last_hint_piece = first_i
-                            self._urgent_tail_waiting = False
+                        epoch, seek_offset = self._jump_locked(start, epoch)
         if seek_offset is not None and not self._combined_wait:
             epoch = self.seek_hint(start, expected_epoch=epoch)
             seek_offset = None
@@ -849,12 +860,17 @@ class LtPieceFile:
                 view = self._wait_piece(
                     i, cancelled, start, stop, track_cursor=current, cursor_epoch=None if tail else epoch,
                     request_id=request_id if tail else None, seek_offset=seek_offset, verified=verified,
+                    once=head_only and not tail,
                 )
                 seek_offset = None
                 with self.changed:
                     if self.done.is_set() or self.error or cancelled() or (not tail and epoch != self._cursor_epoch):
                         raise InterruptedError(self.error)
-                    if view is None:
+                    if view is False:
+                        # The connection is still there and wants more: the viewer went back.
+                        head_only = False
+                        epoch, seek_offset = self._jump_locked(start, epoch)
+                    elif view is None:
                         if self.fd is None or i in self.shared or i not in self.disk_verified:
                             raise InterruptedError('unverified disk piece')
                         limit = min(start + (256 * 1024 if head_only else 4 * 1024**2), end)
@@ -865,6 +881,14 @@ class LtPieceFile:
                                 break
                             stop = min(limit, self.span(nxt)[1])
                         fd = os.dup(self.fd)
+                if view is False:
+                    if not self._combined_wait:
+                        epoch = self.seek_hint(start, expected_epoch=epoch)
+                        seek_offset = None
+                    continue
+                with self.changed:
+                    if start <= self._head:
+                        self._head = max(self._head, stop if view is None else start + len(view))
                 if view is not None:
                     stop = start + len(view)
                     yield view, start, stop
@@ -1273,7 +1297,7 @@ def _build_parser():
     src = p.add_mutually_exclusive_group()
     src.add_argument('--torrent', type=Path, help='Optional .torrent file to claim immediately on startup')
     src.add_argument('--magnet', help='Optional magnet URI to claim immediately on startup')
-    p.add_argument('--file-index', type=int, default=0, help='Target file index when claiming on startup')
+    p.add_argument('--file-index', type=int, help='Target file index when claiming on startup')
     p.add_argument('--file-name', default='', help='Optional file name match when claiming on startup')
     p.add_argument('--unverified', action='store_true',
                    help='Serve blocks as soon as they are written, before the SHA-1 check of their piece: '
@@ -1313,7 +1337,7 @@ def main(argv=None):
         res = client.call('claim', timeout=45.0, **claim_kwargs)
         if not res.get('ok'):
             raise SystemExit(f"Failed to claim torrent: {res.get('error')}")
-        claimed = (res['hash'], int(res.get('file_index', args.file_index)), res.get('file_name', ''))
+        claimed = (res['hash'], int(res.get('file_index', args.file_index or 0)), res.get('file_name', ''))
 
     bridge = HttpRangeBridge(host=args.host, port=args.port, rpc_client=client, verified=not args.unverified)
     actual_host, actual_port = bridge.server_address[:2]

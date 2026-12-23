@@ -1,26 +1,63 @@
 # Time to the first picture
 
-How long does a viewer wait for a picture, when a film opens and after a jump to a part that is not downloaded yet? We measured spectre-lt and [TorrServer MatriX.152](https://github.com/YouROK/TorrServer/releases/tag/MatriX.152) on 2026-12-22, with real peers and on simulated networks.
+How long does a viewer wait for a picture, when a film opens and after a jump to a part that is not downloaded yet? We measured spectre-lt 0.5.0 with its native scheduler, spectre-lt 0.4.1 and [TorrServer MatriX.152](https://github.com/YouROK/TorrServer/releases/tag/MatriX.152) on 2026-12-23, with real peers and on simulated networks.
 
-**In short:** with its opt-in unverified reads, spectre-lt 0.3.1 has the first data after a jump a little sooner than TorrServer, and TorrServer delivers a longer stretch a little sooner. On a home line TorrServer starts faster (0.5 against 0.6 to 0.8 s) and stays ahead with pieces of 4 MiB and more. On faster lines the two are about level. By default spectre-lt checks every piece before it hands it over. That costs time, mostly with large pieces.
+**In short:** with the native scheduler, spectre-lt 0.5.0 shows a picture sooner than TorrServer on every simulated network, at the start and after a jump, when both serve data before the check. After a jump on a home line it takes 0.4 to 0.5 s, TorrServer 1.0 to 2.9 s. When both check every piece first, spectre-lt is ahead in all but one of 40 comparisons, there by 0.01 s. With real peers it was ahead in 45 of 48 comparisons. Large pieces still cost time when every piece is checked first: with 16 MiB pieces on a home line about 3.7 s for both.
+
+Where TorrServer was faster:
+
+- Real peers, one machine of three, median start: first MiB after 1.29 s, ours 1.34 s, and 4 MiB after 2.10 s, ours 2.25 s (2.17 s with verified reads). Its slowest tenth took longer: 3.21 s against 1.89 s, and 4.48 s against 2.73 s.
+- Fourteen seeds on a fast line, 1 MiB pieces, verified: median start 0.42 s, ours 0.43 s. The slowest tenth: 0.59 s, ours 0.43 s.
+
+Where 0.4.1 was faster: real peers, one machine of three, verified, first MiB after a jump: median 0.57 s, now 0.60 s. The slowest tenth: 0.94 s, now 0.77 s.
 
 ## Real peers
 
-The Ubuntu 26.04 desktop image from its public swarm: 256 KiB pieces, 7 to 30 peers, a line of about 40 Mbit/s. Ten viewings per engine in turn, each with five jumps. Seconds until the first MiB and until 4 MiB are here.
+The Ubuntu 26.04 desktop image from its public swarm: 256 KiB pieces, a line of 40 Mbit/s. Three machines, ten viewings per engine on each, in turn, each with five jumps. Seconds until the first MiB and until 4 MiB are here, **median / 90th percentile**. A start or a jump without data counts as 12 s. All machines together:
 
-| Engine | First MiB, median / 90th percentile | 4 MiB, median / 90th percentile | Received twice |
-| --- | ---: | ---: | ---: |
-| spectre-lt 0.3.1, unverified | 0.74 / 1.02 | 2.33 / 3.23 | 10 % |
-| spectre-lt 0.3.1 (default) | 0.85 / 1.47 | 2.58 / 4.61 | 12 % |
-| TorrServer MatriX.152 (default) | 1.19 / 1.87 | 2.17 / 3.49 | not measured |
-| spectre-lt 0.2.0 | 1.39 / 1.92 | 2.12 / 2.91 | 4 % |
-| spectre-lt 0.3.0 | 1.58 / 2.19 | 2.71 / 4.10 | 25 % |
+| Engine | Start, first MiB | Start, 4 MiB | Seek, first MiB | Seek, 4 MiB | Received twice |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt 0.5.0, unverified | 1.58 / 2.06 | 2.38 / 3.08 | 0.52 / 0.78 | 1.22 / 1.42 | 5 % |
+| spectre-lt 0.5.0 (default) | 1.54 / 1.98 | 2.45 / 2.84 | 0.61 / 0.81 | 1.27 / 1.48 | 5 % |
+| TorrServer MatriX.152 (default) | 2.00 / 3.81 | 3.13 / 6.94 | 0.83 / 1.48 | 1.64 / 2.23 | not measured |
+| spectre-lt 0.4.1, unverified | 2.75 / 7.13 | 4.09 / 8.15 | 0.63 / 1.04 | 2.23 / 3.08 | 9 % |
+| spectre-lt 0.4.1 (default) | 2.58 / 6.32 | 4.48 / 7.86 | 0.65 / 1.15 | 2.27 / 3.44 | 11 % |
 
-The first MiB is roughly what a player needs for a picture. This test reads bytes, it does not decode. Three earlier runs, made while tuning, gave the same order for the first MiB. Every swarm is different: [run it yourself](public_swarm.py).
+Machine 1:
+
+| Engine | Start, first MiB | Start, 4 MiB | Seek, first MiB | Seek, 4 MiB | Received twice |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt 0.5.0, unverified | 1.81 / 2.35 | 2.63 / 3.13 | 0.53 / 0.83 | 1.23 / 1.42 | 5 % |
+| spectre-lt 0.5.0 (default) | 1.50 / 1.92 | 2.41 / 2.88 | 0.60 / 0.82 | 1.31 / 1.52 | 6 % |
+| TorrServer MatriX.152 (default) | 2.08 / 2.83 | 3.13 / 4.07 | 0.85 / 1.43 | 1.76 / 2.24 | not measured |
+| spectre-lt 0.4.1, unverified | 2.60 / 4.57 | 4.50 / 6.71 | 0.68 / 1.20 | 2.38 / 3.30 | 10 % |
+| spectre-lt 0.4.1 (default) | 2.79 / 6.84 | 4.85 / 9.08 | 0.76 / 1.43 | 2.71 / 3.95 | 12 % |
+
+Machine 2:
+
+| Engine | Start, first MiB | Start, 4 MiB | Seek, first MiB | Seek, 4 MiB | Received twice |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt 0.5.0, unverified | 1.34 / 1.89 | 2.25 / 2.73 | 0.55 / 0.75 | 1.21 / 1.43 | 5 % |
+| spectre-lt 0.5.0 (default) | 1.20 / 1.85 | 2.17 / 2.59 | 0.64 / 0.79 | 1.25 / 1.48 | 5 % |
+| TorrServer MatriX.152 (default) | 1.29 / 3.21 | 2.10 / 4.48 | 0.81 / 1.48 | 1.65 / 2.14 | not measured |
+| spectre-lt 0.4.1, unverified | 2.75 / 6.53 | 4.28 / 7.92 | 0.59 / 0.95 | 2.19 / 2.67 | 10 % |
+| spectre-lt 0.4.1 (default) | 2.36 / 3.10 | 4.53 / 4.93 | 0.68 / 1.06 | 2.21 / 3.37 | 14 % |
+
+Machine 3:
+
+| Engine | Start, first MiB | Start, 4 MiB | Seek, first MiB | Seek, 4 MiB | Received twice |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt 0.5.0, unverified | 1.48 / 1.95 | 2.24 / 2.79 | 0.48 / 0.78 | 1.22 / 1.37 | 5 % |
+| spectre-lt 0.5.0 (default) | 1.64 / 1.98 | 2.62 / 2.84 | 0.60 / 0.77 | 1.25 / 1.42 | 5 % |
+| TorrServer MatriX.152 (default) | 3.21 / 5.11 | 3.85 / 7.89 | 0.83 / 1.50 | 1.59 / 2.17 | not measured |
+| spectre-lt 0.4.1, unverified | 2.77 / 7.13 | 4.03 / 8.15 | 0.61 / 0.98 | 2.00 / 3.30 | 6 % |
+| spectre-lt 0.4.1 (default) | 2.59 / 6.32 | 3.90 / 7.86 | 0.57 / 0.94 | 2.07 / 2.63 | 7 % |
+
+Two starts of 0.4.1 found no peer. One jump of TorrServer brought no data.
 
 ## Simulated networks
 
-Seconds until FFmpeg has decoded one picture. Start and far seek show **median / 90th percentile**, the first seek after a start its median. `n` is starts / seeks. Two of 2,500 seeks failed: TorrServer passed the 20-second limit twice on the home line with 16 MiB pieces.
+Seconds until FFmpeg has decoded one picture, **median / 90th percentile**, the first seek after a start its median. `n` is starts / seeks. None of 3,600 failed.
 
 ### A home line with peers that come and go
 
@@ -28,11 +65,12 @@ Three complete peers and eleven partial ones, some of which choke, arrive late o
 
 | Pieces | Engine | Start | Far seek | First seek after a start | n |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 256 KiB | TorrServer (default) | 0.51 / 0.52 | 1.08 / 1.71 | 1.57 | 10 / 50 |
-| 256 KiB | spectre-lt 0.3.1, unverified | 0.79 / 0.83 | 0.75 / 1.04 | 0.70 | 10 / 50 |
-| 256 KiB | TorrServer, verified | 0.57 / 0.73 | 1.25 / 1.87 | 1.78 | 10 / 50 |
-| 256 KiB | spectre-lt 0.3.1 (default) | 0.84 / 0.87 | 0.84 / 1.21 | 0.90 | 10 / 50 |
-| 256 KiB | spectre-lt 0.2.0 | 1.05 / 1.09 | 1.39 / 2.01 | 1.83 | 10 / 50 |
+| 256 KiB | TorrServer (default) | 0.50 / 0.62 | 1.01 / 1.44 | 1.41 | 10 / 50 |
+| 256 KiB | spectre-lt 0.5.0, unverified | 0.34 / 0.36 | 0.50 / 0.58 | 0.49 | 10 / 50 |
+| 256 KiB | TorrServer, verified | 0.69 / 1.02 | 1.21 / 2.11 | 2.07 | 10 / 50 |
+| 256 KiB | spectre-lt 0.5.0 (default) | 0.40 / 0.54 | 0.60 / 0.70 | 0.60 | 10 / 50 |
+| 256 KiB | spectre-lt 0.4.1, unverified | 0.81 / 0.83 | 0.78 / 1.10 | 0.68 | 10 / 50 |
+| 256 KiB | spectre-lt 0.4.1 (default) | 0.83 / 0.90 | 0.98 / 1.25 | 0.82 | 10 / 50 |
 
 ### A home line with fourteen seeds
 
@@ -40,21 +78,24 @@ The [fourteen seeds](swarm/seeds.txt) behind 40 Mbit/s, so that the line is the 
 
 | Pieces | Engine | Start | Far seek | First seek after a start | n |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 MiB | TorrServer (default) | 0.54 / 0.72 | 1.07 / 1.86 | 1.57 | 10 / 50 |
-| 1 MiB | spectre-lt 0.3.1, unverified | 0.61 / 0.65 | 0.88 / 1.23 | 1.14 | 10 / 50 |
-| 1 MiB | TorrServer, verified | 0.55 / 0.92 | 1.59 / 2.81 | 2.85 | 10 / 50 |
-| 1 MiB | spectre-lt 0.3.1 (default) | 0.68 / 0.92 | 1.06 / 1.33 | 1.20 | 10 / 50 |
-| 1 MiB | spectre-lt 0.2.0 | 0.85 / 0.99 | 1.48 / 2.33 | 2.36 | 10 / 50 |
-| 4 MiB | TorrServer (default) | 0.49 / 0.53 | 1.47 / 2.27 | 2.29 | 10 / 50 |
-| 4 MiB | spectre-lt 0.3.1, unverified | 0.59 / 0.67 | 1.86 / 2.95 | 2.90 | 10 / 50 |
-| 4 MiB | TorrServer, verified | 1.68 / 2.10 | 2.24 / 3.39 | 3.07 | 10 / 50 |
-| 4 MiB | spectre-lt 0.3.1 (default) | 1.21 / 1.23 | 2.24 / 3.94 | 4.01 | 10 / 50 |
-| 4 MiB | spectre-lt 0.2.0 | 1.22 / 1.28 | 2.54 / 3.97 | 4.52 | 10 / 50 |
-| 16 MiB | TorrServer (default) | 0.49 / 0.54 | 3.04 / 9.88 | 8.82 | 10 / 50 |
-| 16 MiB | spectre-lt 0.3.1, unverified | 0.57 / 0.64 | 4.07 / 6.74 | 6.93 | 10 / 50 |
-| 16 MiB | TorrServer, verified | 3.93 / 4.25 | 4.44 / 8.74 | 8.55 | 10 / 50 |
-| 16 MiB | spectre-lt 0.3.1 (default) | 4.49 / 5.32 | 5.56 / 10.67 | 10.74 | 10 / 50 |
-| 16 MiB | spectre-lt 0.2.0 | 4.32 / 4.79 | 5.64 / 12.89 | 12.94 | 10 / 50 |
+| 1 MiB | TorrServer (default) | 0.50 / 0.58 | 1.18 / 1.84 | 1.81 | 10 / 50 |
+| 1 MiB | spectre-lt 0.5.0, unverified | 0.33 / 0.35 | 0.45 / 0.55 | 0.50 | 10 / 50 |
+| 1 MiB | TorrServer, verified | 0.84 / 1.33 | 1.37 / 2.39 | 2.40 | 10 / 50 |
+| 1 MiB | spectre-lt 0.5.0 (default) | 0.62 / 0.68 | 0.94 / 1.15 | 1.13 | 10 / 50 |
+| 1 MiB | spectre-lt 0.4.1, unverified | 0.60 / 0.64 | 0.91 / 1.34 | 1.08 | 10 / 50 |
+| 1 MiB | spectre-lt 0.4.1 (default) | 0.72 / 0.89 | 1.00 / 1.52 | 1.33 | 10 / 50 |
+| 4 MiB | TorrServer (default) | 0.51 / 0.55 | 1.47 / 2.59 | 2.54 | 10 / 50 |
+| 4 MiB | spectre-lt 0.5.0, unverified | 0.28 / 0.31 | 0.47 / 0.53 | 0.51 | 10 / 50 |
+| 4 MiB | TorrServer, verified | 1.70 / 1.97 | 2.27 / 3.22 | 3.09 | 10 / 50 |
+| 4 MiB | spectre-lt 0.5.0 (default) | 1.06 / 1.07 | 1.78 / 2.10 | 2.10 | 10 / 50 |
+| 4 MiB | spectre-lt 0.4.1, unverified | 0.56 / 0.64 | 1.86 / 3.09 | 3.12 | 10 / 50 |
+| 4 MiB | spectre-lt 0.4.1 (default) | 1.27 / 1.28 | 2.22 / 4.10 | 4.13 | 10 / 50 |
+| 16 MiB | TorrServer (default) | 0.48 / 0.50 | 2.89 / 8.77 | 8.96 | 10 / 50 |
+| 16 MiB | spectre-lt 0.5.0, unverified | 0.28 / 0.31 | 0.43 / 0.50 | 0.47 | 10 / 50 |
+| 16 MiB | TorrServer, verified | 3.74 / 3.90 | 4.33 / 8.28 | 8.35 | 10 / 50 |
+| 16 MiB | spectre-lt 0.5.0 (default) | 3.70 / 3.74 | 3.78 / 7.05 | 7.06 | 10 / 50 |
+| 16 MiB | spectre-lt 0.4.1, unverified | 0.56 / 0.60 | 3.76 / 6.40 | 6.09 | 10 / 50 |
+| 16 MiB | spectre-lt 0.4.1 (default) | 4.36 / 4.56 | 5.67 / 10.84 | 11.00 | 10 / 50 |
 
 ### Four seeds, one of them fast
 
@@ -62,21 +103,24 @@ The [fourteen seeds](swarm/seeds.txt) behind 40 Mbit/s, so that the line is the 
 
 | Pieces | Engine | Start | Far seek | First seek after a start | n |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 MiB | TorrServer (default) | 0.54 / 0.60 | 0.69 / 1.04 | 1.02 | 10 / 50 |
-| 1 MiB | spectre-lt 0.3.1, unverified | 0.59 / 0.72 | 0.41 / 1.04 | 0.62 | 10 / 50 |
-| 1 MiB | TorrServer, verified | 0.57 / 0.69 | 0.96 / 1.48 | 1.40 | 10 / 50 |
-| 1 MiB | spectre-lt 0.3.1 (default) | 0.83 / 0.96 | 1.00 / 2.42 | 1.06 | 10 / 50 |
-| 1 MiB | spectre-lt 0.2.0 | 0.98 / 1.00 | 1.00 / 2.11 | 1.19 | 10 / 50 |
-| 4 MiB | TorrServer (default) | 0.53 / 0.56 | 0.90 / 1.52 | 1.70 | 10 / 50 |
-| 4 MiB | spectre-lt 0.3.1, unverified | 0.54 / 0.66 | 0.87 / 1.49 | 1.23 | 10 / 50 |
-| 4 MiB | TorrServer, verified | 0.97 / 1.22 | 1.28 / 1.95 | 1.68 | 10 / 50 |
-| 4 MiB | spectre-lt 0.3.1 (default) | 1.29 / 1.29 | 1.36 / 1.78 | 1.78 | 10 / 50 |
-| 4 MiB | spectre-lt 0.2.0 | 1.29 / 1.62 | 1.42 / 2.71 | 2.82 | 10 / 50 |
-| 16 MiB | TorrServer (default) | 0.53 / 0.58 | 1.78 / 5.65 | 5.49 | 10 / 50 |
-| 16 MiB | spectre-lt 0.3.1, unverified | 0.48 / 0.73 | 1.76 / 3.33 | 3.50 | 10 / 50 |
-| 16 MiB | TorrServer, verified | 2.52 / 2.67 | 2.58 / 5.03 | 5.03 | 10 / 50 |
-| 16 MiB | spectre-lt 0.3.1 (default) | 2.84 / 2.96 | 2.59 / 5.56 | 5.57 | 10 / 50 |
-| 16 MiB | spectre-lt 0.2.0 | 2.81 / 3.04 | 2.63 / 9.02 | 9.03 | 10 / 50 |
+| 1 MiB | TorrServer (default) | 0.54 / 0.64 | 0.68 / 1.34 | 1.34 | 10 / 50 |
+| 1 MiB | spectre-lt 0.5.0, unverified | 0.31 / 0.37 | 0.27 / 0.43 | 0.43 | 10 / 50 |
+| 1 MiB | TorrServer, verified | 0.58 / 0.66 | 1.01 / 1.37 | 1.36 | 10 / 50 |
+| 1 MiB | spectre-lt 0.5.0 (default) | 0.50 / 0.63 | 0.61 / 0.71 | 0.71 | 10 / 50 |
+| 1 MiB | spectre-lt 0.4.1, unverified | 0.54 / 0.62 | 0.47 / 0.98 | 0.61 | 10 / 50 |
+| 1 MiB | spectre-lt 0.4.1 (default) | 0.69 / 0.92 | 0.82 / 2.25 | 1.15 | 10 / 50 |
+| 4 MiB | TorrServer (default) | 0.57 / 0.65 | 0.86 / 1.44 | 1.44 | 10 / 50 |
+| 4 MiB | spectre-lt 0.5.0, unverified | 0.32 / 0.40 | 0.29 / 0.52 | 0.37 | 10 / 50 |
+| 4 MiB | TorrServer, verified | 0.99 / 1.22 | 1.32 / 1.98 | 1.65 | 10 / 50 |
+| 4 MiB | spectre-lt 0.5.0 (default) | 0.83 / 1.05 | 1.13 / 1.39 | 1.38 | 10 / 50 |
+| 4 MiB | spectre-lt 0.4.1, unverified | 0.57 / 0.68 | 0.93 / 1.46 | 1.26 | 10 / 50 |
+| 4 MiB | spectre-lt 0.4.1 (default) | 1.29 / 1.29 | 1.36 / 2.02 | 1.99 | 10 / 50 |
+| 16 MiB | TorrServer (default) | 0.57 / 0.59 | 1.80 / 6.21 | 5.40 | 10 / 50 |
+| 16 MiB | spectre-lt 0.5.0, unverified | 0.32 / 0.37 | 0.30 / 0.47 | 0.37 | 10 / 50 |
+| 16 MiB | TorrServer, verified | 2.52 / 2.80 | 2.64 / 5.06 | 5.06 | 10 / 50 |
+| 16 MiB | spectre-lt 0.5.0 (default) | 2.45 / 2.73 | 2.40 / 4.44 | 4.46 | 10 / 50 |
+| 16 MiB | spectre-lt 0.4.1, unverified | 0.56 / 0.70 | 1.80 / 3.52 | 3.53 | 10 / 50 |
+| 16 MiB | spectre-lt 0.4.1 (default) | 2.75 / 3.23 | 2.64 / 5.17 | 5.17 | 10 / 50 |
 
 ### Fourteen seeds on a fast line
 
@@ -84,25 +128,28 @@ The [fourteen seeds](swarm/seeds.txt) behind 40 Mbit/s, so that the line is the 
 
 | Pieces | Engine | Start | Far seek | First seek after a start | n |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 MiB | TorrServer (default) | 0.44 / 0.47 | 0.45 / 0.62 | 0.66 | 10 / 50 |
-| 1 MiB | spectre-lt 0.3.1, unverified | 0.44 / 0.53 | 0.48 / 0.93 | 0.69 | 10 / 50 |
-| 1 MiB | TorrServer, verified | 0.44 / 0.60 | 0.61 / 0.87 | 0.92 | 10 / 50 |
-| 1 MiB | spectre-lt 0.3.1 (default) | 0.58 / 0.79 | 0.63 / 1.11 | 0.87 | 10 / 50 |
-| 1 MiB | spectre-lt 0.2.0 | 0.64 / 0.68 | 0.82 / 1.39 | 0.97 | 10 / 50 |
-| 4 MiB | TorrServer (default) | 0.44 / 0.44 | 0.60 / 0.93 | 0.85 | 10 / 50 |
-| 4 MiB | spectre-lt 0.3.1, unverified | 0.40 / 0.50 | 0.57 / 0.98 | 0.95 | 10 / 50 |
-| 4 MiB | TorrServer, verified | 0.71 / 0.83 | 0.69 / 1.10 | 1.10 | 10 / 50 |
-| 4 MiB | spectre-lt 0.3.1 (default) | 0.67 / 0.80 | 0.91 / 1.72 | 1.75 | 10 / 50 |
-| 4 MiB | spectre-lt 0.2.0 | 0.79 / 0.81 | 0.85 / 2.16 | 2.16 | 10 / 50 |
-| 16 MiB | TorrServer (default) | 0.44 / 0.45 | 0.86 / 1.94 | 1.79 | 10 / 50 |
-| 16 MiB | spectre-lt 0.3.1, unverified | 0.37 / 0.44 | 0.88 / 2.02 | 1.34 | 10 / 50 |
-| 16 MiB | TorrServer, verified | 1.14 / 1.26 | 1.05 / 1.79 | 1.73 | 10 / 50 |
-| 16 MiB | spectre-lt 0.3.1 (default) | 1.40 / 1.45 | 1.18 / 2.83 | 2.91 | 10 / 50 |
-| 16 MiB | spectre-lt 0.2.0 | 1.40 / 1.43 | 1.15 / 3.95 | 3.96 | 10 / 50 |
+| 1 MiB | TorrServer (default) | 0.41 / 0.43 | 0.46 / 0.64 | 0.63 | 10 / 50 |
+| 1 MiB | spectre-lt 0.5.0, unverified | 0.25 / 0.28 | 0.16 / 0.18 | 0.16 | 10 / 50 |
+| 1 MiB | TorrServer, verified | 0.42 / 0.59 | 0.58 / 0.86 | 0.87 | 10 / 50 |
+| 1 MiB | spectre-lt 0.5.0 (default) | 0.43 / 0.43 | 0.22 / 0.26 | 0.24 | 10 / 50 |
+| 1 MiB | spectre-lt 0.4.1, unverified | 0.37 / 0.42 | 0.47 / 0.74 | 0.57 | 10 / 50 |
+| 1 MiB | spectre-lt 0.4.1 (default) | 0.68 / 0.75 | 0.58 / 1.08 | 0.74 | 10 / 50 |
+| 4 MiB | TorrServer (default) | 0.44 / 0.45 | 0.60 / 0.91 | 0.87 | 10 / 50 |
+| 4 MiB | spectre-lt 0.5.0, unverified | 0.26 / 0.27 | 0.19 / 0.29 | 0.22 | 10 / 50 |
+| 4 MiB | TorrServer, verified | 0.69 / 0.81 | 0.68 / 1.14 | 1.14 | 10 / 50 |
+| 4 MiB | spectre-lt 0.5.0 (default) | 0.53 / 0.53 | 0.47 / 0.58 | 0.57 | 10 / 50 |
+| 4 MiB | spectre-lt 0.4.1, unverified | 0.42 / 0.56 | 0.63 / 0.86 | 0.75 | 10 / 50 |
+| 4 MiB | spectre-lt 0.4.1 (default) | 0.65 / 0.78 | 0.87 / 1.57 | 1.57 | 10 / 50 |
+| 16 MiB | TorrServer (default) | 0.40 / 0.42 | 0.87 / 1.88 | 1.88 | 10 / 50 |
+| 16 MiB | spectre-lt 0.5.0, unverified | 0.25 / 0.27 | 0.17 / 0.24 | 0.18 | 10 / 50 |
+| 16 MiB | TorrServer, verified | 1.20 / 1.23 | 1.01 / 1.84 | 1.82 | 10 / 50 |
+| 16 MiB | spectre-lt 0.5.0 (default) | 0.82 / 0.89 | 0.79 / 1.36 | 1.37 | 10 / 50 |
+| 16 MiB | spectre-lt 0.4.1, unverified | 0.40 / 0.46 | 0.82 / 1.77 | 1.55 | 10 / 50 |
+| 16 MiB | spectre-lt 0.4.1 (default) | 1.39 / 1.40 | 1.09 / 2.91 | 2.96 | 10 / 50 |
 
 ### One 8 MiB/s seed and one at 150 KiB/s
 
-A separate test on the loopback interface, without network delay: 2 MiB pieces, medians of the runs, jumps to 50 % and 75 % of a five-minute film.
+A separate test on the loopback interface, not repeated since 0.3.1, without network delay: 2 MiB pieces, medians of the runs, jumps to 50 % and 75 % of a five-minute film.
 
 | Engine | Start | Jump to 50 % | Jump to 75 % | Runs |
 | --- | ---: | ---: | ---: | ---: |
@@ -110,6 +157,24 @@ A separate test on the loopback interface, without network delay: 2 MiB pieces, 
 | spectre-lt 0.3.1, unverified | 0.53 | 0.98 | 0.98 | 6 |
 | TorrServer (default) | 0.52 | 1.93 | 1.25 | 6 |
 | TorrServer, verified | 0.29 | 2.47 | 1.74 | 6 |
+
+## Five hours without a break
+
+The same code ran for 5.2 hours on each of four GitHub machines. Beside 60 seeding torrents, two viewers went through films from restless local peers again and again, and a third watched free images from their public swarms. With the native scheduler that made 12,820 viewings on three machines. There was no crash and no wrong byte, and the scheduler never switched itself off.
+
+| Ubuntu 26.04, medians | With the native scheduler | Without |
+| --- | ---: | ---: |
+| Real peers, start, 4 MiB | 0.56 s | 0.63 s |
+| Real peers, jump, 4 MiB | 0.44 s | 0.55 s |
+| Local peers, viewer 1, start, 4 MiB | 1.07 s | 0.99 s |
+| Local peers, viewer 1, jump, 4 MiB | 1.51 s | 1.75 s |
+| Local peers, viewer 2, start, 4 MiB | 1.27 s | 1.16 s |
+| Local peers, viewer 2, jump, 4 MiB | 0.72 s | 0.60 s |
+| Memory in use after 10 minutes / 5 hours | 21 / 20 MiB | 18 / 20 MiB |
+| Memory held after 10 minutes / 5 hours | 54 / 101 MiB | 51 / 97 MiB |
+| Processor time | 4,080 s | 5,713 s |
+
+So the native scheduler was slower in three of these rows, all with local peers. Those run on the same machine as the engine, without any network delay, and only one machine ran without the native scheduler. On ARM the memory held rose to 193 MiB, with 25 MiB in use: glibc keeps what was freed.
 
 ## How it is measured
 
@@ -153,7 +218,7 @@ The tracker lists all fourteen endpoints. Two peers hold off on the BitTorrent h
 
 ## Limits
 
-- One public swarm on one evening. Another torrent or another line can give another order.
+- One public swarm, on three machines on one day. Another torrent or another line can give another order.
 - The larger tables use simulated swarms, and only the changing one has partial, choking and vanishing peers.
 - FFmpeg is started afresh for every position. A player that stays open behaves differently, and so does a TV that wants several seconds of film before it starts.
 - Stalls during playback are not measured.

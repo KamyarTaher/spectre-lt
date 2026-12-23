@@ -8,6 +8,18 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 
 [Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
 
+## 0.5.0
+
+**A picture sooner, at the start and after a jump.** An optional [native scheduler](#native-scheduler-recommended) asks for every block from the peer that delivers it first. With [unverified reads](#4-unverified-reads-opt-in-faster-seeks), a jump on a simulated home line takes about half a second, whatever the size of the pieces. 0.4.1 took 0.8 to 3.8 s. The [measurements](benchmarks/RESULTS.md) also show where another engine is faster, and there are [known limits](#known-limits-of-the-native-scheduler).
+
+- A restart no longer reads and checks every finished film again.
+- A tracker that refuses this client is named in `health` and gets another chance after a day.
+- A file is found by its number where libtorrent has changed its name.
+- The daemon gives back the memory that a burst has used.
+- With `private_only`, the DHT stays off altogether.
+
+`SPECTRE_LT_NATIVE_SCHEDULER=false` goes back to libtorrent's own picker.
+
 ## 0.4.1
 
 A player that paces the session with `set_throttle` can give the limits back to the configuration with `"download_bps": null`.
@@ -36,10 +48,31 @@ Enabling `sequential_download` in libtorrent gets linear playback from byte 0 wo
 - `disk_write_mode = 0` (`always_pwrite`) for predictable pwrite I/O.
 - `POSIX_FADV_DONTNEED` immediately after SHA-1 disk verification when no active reader is attached, and on a rolling 32 MiB trailing window behind active `LtPieceFile` readers.
 
+The daemon also fixes glibc's two limits for freed memory at 1 MiB, unless `MALLOC_TRIM_THRESHOLD_` or `MALLOC_MMAP_THRESHOLD_` is set. Left alone, glibc raises them with each larger block, up to 64 MiB, and what a burst has used stays with the process. After 160 viewings it held 34 MiB instead of 98.
+
 ### 2. Keeping block writes off the synchronous flush path on NVMe/SSD
 Setting `disk_io_write_mode = enable_os_cache` keeps incoming block writes in the OS page cache instead of forcing synchronous flushes per piece. The independent SHA-1 verifier (`_verify_piece_disk`) then `pread`s the freshly written pages straight from hot cache before either the verifier (idle download) or the streaming reader (`LtPieceFile`) evicts them with `POSIX_FADV_DONTNEED`.
 
-### 3. Two-phase focused seeks and verified reads
+### 3. The native scheduler: every block from the peer that delivers it first
+libtorrent's picker decides which peer is asked for which block, and Python has no say in it. Three of its habits cost a viewer time:
+- It keeps a second or more of requests under way per peer. We found 1.5 to 8 MiB of them at the moment of a jump. They come first, and the last block a picture needs often waited a second in the queue of one peer.
+- It gives a block to the first peer with room, however slow, and to peers it knows nothing of.
+- It starts every piece at its first block. With 16 MiB pieces that is 8 MiB too much for an average jump, and nearly all of the last piece for an index of a few KiB.
+
+`spectre_lt/_swarm.cpp` is an optional libtorrent plugin that sends the requests for a reader itself. The engine only tells it an order: what the reader is stopped at and what a picture needs after it, then the index of the file, the rest of the piece, and the pieces ahead. The plugin has one rule: **a block goes to the peer that would deliver it first.**
+- It measures how long each peer takes per block, and asks it for a quarter of a second in advance, less when nobody waits, more when the peer is far away or sends in bursts. In the 50 ms after a reader has what it wanted it asks for nothing: many jump right then.
+- A slow or far peer gets the first block that it delivers before the others would get to it, or none. A new peer first shows what it can do on a block nobody waits for.
+- When everything a reader waits for is under way, a peer with nothing else to do takes over a block that it would have clearly sooner. That is not free: a cancel seldom reaches the other peer in time, and then the block comes twice. A peer that pauses for a moment is not late: that takes half a second of silence.
+- A peer that refuses a request, chokes us, or answers later ones in its place, gets none for a second, then for 2, 4 and up to 16. The block goes to somebody else.
+- A peer never has more requests in its queue than it takes. Those that were cancelled count until it has answered them, and for three seconds if it does not.
+- After a jump it cancels what nobody wants any more and asks for the new position in the same moment. These messages leave at once. libtorrent's wait until the peer has confirmed the one before, up to a tenth of a second on a busy line, and for their share of the upload limit.
+- An unverified reader starts in the middle of a piece. The part before it follows once the picture is there.
+
+Everything else stays with libtorrent: connections, choking, uploads, writing, hashing, and finding out who sent bad data. For that, a piece with a wrong hash is fetched again from one peer alone, while everything else goes on: from the fastest, where every failed attempt a peer had a part in counts as if it were four times slower. A peer that got blocks into two failed attempts without having been asked for them is disconnected when it sends the next one. The plugin also corrects a fault there: libtorrent counts up to 8 good pieces per peer in a field that ends at 7, and so banned its best peers after the next bad piece. A torrent that nobody reads behaves exactly as without it. When its last viewer leaves, libtorrent has each peer back as soon as nothing of ours is left in its queue. There are no deadlines, no landing windows and no recovery loop in this mode.
+
+[Build it once](#native-scheduler-recommended). `health` says `"native_scheduler": true` when it is in use. Without it, everything in the next section applies.
+
+### 3b. Focused seeks with libtorrent's picker, and verified reads
 - **First-frame window and cruising pipeline.** During a cold open or while blocked on a missing seek piece `p`, `p` gets priority 7 and a zero deadline. The landing reservation covers `max(6 MiB, 8s * playback_bps)`, at most 16 MiB before piece rounding. Within that reservation, the scheduler requests at priority 2 the pieces covering 1 MiB from the read position or 200 ms of measured throughput, whichever is larger. This keeps peers busy on a fast line and limits queued data when a player jumps again. A piece large enough to hold the first frame gets a single successor, so fast peers can still rescue its last blocks from slow ones. Unrelated pieces are filtered to 0. Once cruising (`p` verified), the lookahead expands to 6 pieces ahead (`p+1` at priority 6, `p+2..p+6` at priority 2) for smooth continuous playback. Background torrents without active readers switch back to full-file priority 1 to complete to 100% seeding.
 - **Media bitrate.** The initial window includes one second of media by default, subject to the reservation cap. A player that needs two 2-second segments can pass `first_cuts_seconds=4` to `LtPieceFile` or `attach`. The player's bytes-per-second hint takes precedence. For Matroska files without a hint, the scheduler can estimate the average from the verified Segment Info duration and file size.
 - **Measuring the line.** The scheduler begins with the full landing reservation. It narrows the window only after 150 ms of measured traffic below 10 MiB/s. A faster burst can exhaust two minimum windows before the first verification, so it restores the full reservation immediately. Each peak expires after four seconds.
@@ -115,6 +148,16 @@ python3 -m venv --system-site-packages .venv
 python -m pip install .
 ```
 
+### Native scheduler (recommended)
+Starts and jumps are faster with it, most of all with large pieces and on a line that the swarm can fill, and hardly anything arrives twice. It is compiled for the libtorrent on your machine:
+
+```bash
+sudo apt-get install -y g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev
+python3 -m spectre_lt.build_native
+```
+
+It works with the libtorrent 2.0 packages of Debian and Ubuntu, and is part of the Docker image. The plugin reaches into libtorrent's own objects, and where things are in them depends on how the library was built. So it only runs with the very library it was built for and tried with. Run the command again after an upgrade of libtorrent or Python: until then the daemon works without it, and says so in its log. The same if it should ever fail while in use.
+
 ### macOS
 - **Client-only native install (no libtorrent needed):** `LtPieceFile`, `RpcClient`, `HttpRangeBridge`, `Ledger`, and `torrent_id` are 100% Python stdlib and install natively into any Python >= 3.10 venv (`python3 -m venv .venv && . .venv/bin/activate && python -m pip install .`).
 - **Running the daemon (`spectre-lt`):** On macOS, either run the provided Ubuntu 24.04 `Dockerfile` (`docker build -t spectre-lt .`) or install prebuilt `libtorrent` >= 2.0 wheels (`pip install libtorrent`) in your virtual environment when available for your Python version and architecture.
@@ -156,6 +199,8 @@ ffprobe "$STREAM_URL"
 
 You can also pass `--magnet "magnet:?xt=urn:btih:...&tr=..."` instead of `--torrent`. Include a tracker or a known peer for metadata bootstrap. Magnet claims suppress DHT, LSD and PEX until metadata confirms a public torrent. Claims check global and per-tracker rejection switches before adding a handle.
 
+In a torrent with several files, choose one with `--file-name` or its number, `--file-index`. The name is looked up first. The number decides when two files have that name, or when libtorrent has changed it, as it does with characters that a file system may not take. A name that is not found is an error only without a number.
+
 ### 3. Stream directly from Python with `LtPieceFile`
 
 ```python
@@ -187,7 +232,7 @@ with LtPieceFile(meta['hash'], file_index=meta['file_index'], meta=meta, rpc_cli
 
 Use `stream.set_playback_hints(duration=seconds, seek_cues=pairs)` to supply a verified duration and index without seeking. Each pair holds a timestamp in seconds and a file byte offset. For subtitles or background work, pass `track_cursor=False` to `read()` or `chunks()`.
 
-When embedding `LtEngine`, pass `metadata_loader(infohash, file_index, file_size, file_name, *, cues)` to look up the same hints. Return a dict with `duration`, `playback_bps` or `seek_cues`. The engine sets `cues=True` on a far seek or aim. The optional `on_complete(infohash, name, *, is_pack)` callback can refresh a library after a file in a pack finishes or a completed download moves to permanent storage. It may run more than once.
+When embedding `LtEngine`, pass `metadata_loader(infohash, file_index, file_size, file_name, *, cues)` to look up the same hints. Return a dict with `duration`, `playback_bps` or `seek_cues`. The engine sets `cues=True` on a far seek or aim. The optional `on_complete(infohash, name, *, is_pack)` callback can refresh a library after a file in a pack finishes or a completed download moves to permanent storage. It may run more than once, and for a download that was complete at the last stop also before the constructor has returned.
 
 ### 4. Unverified reads (opt-in, faster seeks)
 
@@ -210,7 +255,7 @@ You can also pass `verified=False` for one `read()` or `chunks()` call. If playb
 - Bytes that are not written yet are never returned: the engine reads only blocks whose write libtorrent reported as complete, and refuses a range where the file has a hole.
 - Pieces shared with a neighbouring file always wait for their hash, because part of them may live in libtorrent's part file. `read_verified()` stays verified too.
 
-**Limits.** libtorrent requests the blocks of a piece from the first one, and its API offers no way to start elsewhere. A seek that lands in the middle of a 16 MiB piece still waits for the half before it. The gain also needs libtorrent 2.0: version 2.1 keeps a piece in memory until it is complete, so an unverified reader waits about as long as a verified one there.
+**Limits.** Without the [native scheduler](#native-scheduler-recommended), libtorrent requests the blocks of a piece from the first one. A seek that lands in the middle of a 16 MiB piece then still waits for the half before it. The gain also needs libtorrent 2.0: version 2.1 keeps a piece in memory until it is complete, so an unverified reader waits about as long as a verified one there.
 
 Block alerts are switched on only while an unverified reader waits, and for two seconds after.
 
@@ -234,6 +279,10 @@ Every request and response is a single newline-delimited JSON object over `AF_UN
 {"cmd": "remove_torrent", "hashes": ["<40-hex>"], "delete_files": false}
 ```
 
+### When a tracker refuses this client
+
+Some trackers accept only certain BitTorrent clients. After such a refusal the daemon takes no new torrent of that tracker for a day, or until the tracker accepts another one, so that it does not ask again and again. The others go on. `health` shows the refusal under `kill_switch`, with the tracker and its reason, and `{"cmd": "clear_kill_switch", "host": "tracker.example.org"}` ends it at once.
+
 ## Configuration
 
 | Environment variable | Default | Description |
@@ -245,27 +294,28 @@ Every request and response is a single newline-delimited JSON object over `AF_UN
 | `SPECTRE_LT_PORT` | `6881` | BitTorrent P2P TCP/UDP peer port (UPnP and NAT-PMP are disabled) |
 | `SPECTRE_LT_LISTEN_INTERFACES` | `0.0.0.0:<port>` | Libtorrent P2P wire `listen_interfaces` (BitTorrent peer socket only, required for outbound/inbound peer connections; pin to `127.0.0.1:<port>` for offline or loopback-only testing). Control RPC (`0600` Unix socket) and the HTTP bridge (`127.0.0.1:8765`) never bind to `0.0.0.0` by default |
 | `SPECTRE_LT_NETWORK_MODE` | `auto` | `auto` (Linux route probe), `wifi`, or `ethernet` |
-| `SPECTRE_LT_ENABLE_DHT` | `true` | Enable session DHT for public torrents; `private=1` torrents always disable DHT/LSD/PEX per BEP 27 |
+| `SPECTRE_LT_ENABLE_DHT` | `true` | Enable session DHT for public torrents, entered through the public servers of BitTorrent, uTorrent, Transmission and libtorrent; `private=1` torrents always disable DHT/LSD/PEX per BEP 27 |
 | `SPECTRE_LT_ENABLE_LSD` | `false` | Enable Local Service Discovery for public torrents (ignored on `private=1` torrents per BEP 27) |
 | `SPECTRE_LT_PRIVATE_ONLY` | `false` | When `true`, reject torrents without `private=1` |
 | `SPECTRE_LT_IDLE_DL_LIMIT` | `6 MiB/s` (Wi-Fi) / `0` (Ethernet) | Idle download rate cap in bytes/s (`0` = unlimited) |
 | `SPECTRE_LT_PLAY_UPLOAD_LIMIT` | `262144` (256 KiB/s) | Upload cap during Wi-Fi playback openings |
 | `SPECTRE_LT_IDLE_UPLOAD_LIMIT` | `10485760` (10 MiB/s) | Default session upload rate cap in bytes/s |
+| `SPECTRE_LT_NATIVE_SCHEDULER` | `true` | Use the [native scheduler](#native-scheduler-recommended) where it has been built. `false` goes back to libtorrent's own picker at the next start |
 | `SPECTRE_LT_ALLOWED_HOSTS` | *(empty)* | Optional comma-separated extra `Host` header hostnames allowed by loopback-bound `spectre-lt-http` in addition to `127.0.0.1`, `localhost`, and `::1` |
 
 ## Reproducible P2P random-seek benchmark
 
 ### With real peers
 
-The Ubuntu desktop image from its public swarm, behind a line of about 40 Mbit/s. Fifty jumps per engine, seconds until the data is here:
+The Ubuntu desktop image from its public swarm, behind a line of 40 Mbit/s, on three machines. 30 starts and 150 jumps per engine, seconds until the data is here, **median / 90th percentile**:
 
-| Engine | First MiB, median / 90th percentile | 4 MiB, median / 90th percentile | Received twice |
-| --- | ---: | ---: | ---: |
-| spectre-lt 0.3.1, unverified | 0.74 / 1.02 | 2.33 / 3.23 | 10 % |
-| spectre-lt 0.3.1 (default) | 0.85 / 1.47 | 2.58 / 4.61 | 12 % |
-| TorrServer MatriX.152 (default) | 1.19 / 1.87 | 2.17 / 3.49 | not measured |
-| spectre-lt 0.2.0 | 1.39 / 1.92 | 2.12 / 2.91 | 4 % |
-| spectre-lt 0.3.0 | 1.58 / 2.19 | 2.71 / 4.10 | 25 % |
+| Engine | Start, first MiB | Start, 4 MiB | Seek, first MiB | Seek, 4 MiB | Received twice |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt 0.5.0, unverified | 1.58 / 2.06 | 2.38 / 3.08 | 0.52 / 0.78 | 1.22 / 1.42 | 5 % |
+| spectre-lt 0.5.0 (default) | 1.54 / 1.98 | 2.45 / 2.84 | 0.61 / 0.81 | 1.27 / 1.48 | 5 % |
+| TorrServer MatriX.152 (default) | 2.00 / 3.81 | 3.13 / 6.94 | 0.83 / 1.48 | 1.64 / 2.23 | not measured |
+| spectre-lt 0.4.1, unverified | 2.75 / 7.13 | 4.09 / 8.15 | 0.63 / 1.04 | 2.23 / 3.08 | 9 % |
+| spectre-lt 0.4.1 (default) | 2.58 / 6.32 | 4.48 / 7.86 | 0.65 / 1.15 | 2.27 / 3.44 | 11 % |
 
 ### On simulated networks
 
@@ -273,18 +323,18 @@ Seconds until FFmpeg has decoded one picture, **median start / median far seek**
 
 | Swarm, pieces | spectre-lt | spectre-lt unverified | TorrServer | TorrServer verified |
 | --- | ---: | ---: | ---: | ---: |
-| home line, changing peers, 256 KiB | 0.84 / 0.84 | 0.79 / 0.75 | 0.51 / 1.08 | 0.57 / 1.25 |
-| home line, 14 seeds, 1 MiB | 0.68 / 1.06 | 0.61 / 0.88 | 0.54 / 1.07 | 0.55 / 1.59 |
-| home line, 14 seeds, 4 MiB | 1.21 / 2.24 | 0.59 / 1.86 | 0.49 / 1.47 | 1.68 / 2.24 |
-| home line, 14 seeds, 16 MiB | 4.49 / 5.56 | 0.57 / 4.07 | 0.49 / 3.04 | 3.93 / 4.44 |
-| 4 seeds, 1 MiB | 0.83 / 1.00 | 0.59 / 0.41 | 0.54 / 0.69 | 0.57 / 0.96 |
-| 4 seeds, 4 MiB | 1.29 / 1.36 | 0.54 / 0.87 | 0.53 / 0.90 | 0.97 / 1.28 |
-| 4 seeds, 16 MiB | 2.84 / 2.59 | 0.48 / 1.76 | 0.53 / 1.78 | 2.52 / 2.58 |
-| 14 seeds, 1 MiB | 0.58 / 0.63 | 0.44 / 0.48 | 0.44 / 0.45 | 0.44 / 0.61 |
-| 14 seeds, 4 MiB | 0.67 / 0.91 | 0.40 / 0.57 | 0.44 / 0.60 | 0.71 / 0.69 |
-| 14 seeds, 16 MiB | 1.40 / 1.18 | 0.37 / 0.88 | 0.44 / 0.86 | 1.14 / 1.05 |
+| home line, changing peers, 256 KiB | 0.40 / 0.60 | 0.34 / 0.50 | 0.50 / 1.01 | 0.69 / 1.21 |
+| home line, 14 seeds, 1 MiB | 0.62 / 0.94 | 0.33 / 0.45 | 0.50 / 1.18 | 0.84 / 1.37 |
+| home line, 14 seeds, 4 MiB | 1.06 / 1.78 | 0.28 / 0.47 | 0.51 / 1.47 | 1.70 / 2.27 |
+| home line, 14 seeds, 16 MiB | 3.70 / 3.78 | 0.28 / 0.43 | 0.48 / 2.89 | 3.74 / 4.33 |
+| 4 seeds, 1 MiB | 0.50 / 0.61 | 0.31 / 0.27 | 0.54 / 0.68 | 0.58 / 1.01 |
+| 4 seeds, 4 MiB | 0.83 / 1.13 | 0.32 / 0.29 | 0.57 / 0.86 | 0.99 / 1.32 |
+| 4 seeds, 16 MiB | 2.45 / 2.40 | 0.32 / 0.30 | 0.57 / 1.80 | 2.52 / 2.64 |
+| 14 seeds, 1 MiB | 0.43 / 0.22 | 0.25 / 0.16 | 0.41 / 0.46 | 0.42 / 0.58 |
+| 14 seeds, 4 MiB | 0.53 / 0.47 | 0.26 / 0.19 | 0.44 / 0.60 | 0.69 / 0.68 |
+| 14 seeds, 16 MiB | 0.82 / 0.79 | 0.25 / 0.17 | 0.40 / 0.87 | 1.20 / 1.01 |
 
-`spectre-lt` checks every piece before it serves it, unless a reader asks for [unverified reads](#4-unverified-reads-opt-in-faster-seeks). TorrServer MatriX.152 serves data before the check by default, so compare the middle two columns with each other, and the outer two. TorrServer is ahead on a home line at the start and with pieces of 4 MiB and more. See the [90th percentiles, raw data, limits and withdrawn results](benchmarks/RESULTS.md).
+`spectre-lt` checks every piece before it serves it, unless a reader asks for [unverified reads](#4-unverified-reads-opt-in-faster-seeks). TorrServer MatriX.152 serves data before the check by default, so compare the middle two columns with each other, and the outer two. With the native scheduler spectre-lt was ahead in 79 of 80 medians and 90th percentiles on these networks, and in 45 of 48 with real peers. See the [90th percentiles, raw data, limits and withdrawn results](benchmarks/RESULTS.md).
 
 ### Loopback benchmark
 
@@ -335,6 +385,18 @@ python3 -m unittest discover -s tests -v
 - **Linux-specific OS hints.** `POSIX_FADV_DONTNEED` page eviction and `/proc/net/route` wireless auto-detection are active on Linux; macOS and other POSIX hosts degrade cleanly to standard reads and explicit `SPECTRE_LT_NETWORK_MODE`.
 - **Localhost HTTP bridge.** `spectre-lt-http` binds strictly to `127.0.0.1` by default, rejects non-loopback `Host` headers to prevent DNS rebinding, limits served MIME types to `video/*` and `audio/*` (`application/octet-stream` fallback), and sets `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. It performs no authentication; place it behind an authenticated reverse proxy if exposing it beyond loopback.
 - **No media metadata or discovery.** `spectre-lt` does not fetch artwork, search indexers, or scrape tracker sites. Optional bitrate and Matroska Cues hints can be supplied by callers via `set_playback_hints` or `seek_hint`.
+
+### Known limits of the native scheduler
+
+They are rare. None of them shows a wrong picture or stops the engine.
+
+- **A film that was already downloading when it is opened.** With pieces of 4 MiB or more, while its first piece is still on the way, reading at another place can begin 0.2 to 0.5 s later than without the native scheduler, and 1.6 s later with a single slow peer. A film that is opened right away is not affected.
+- **A single peer on the same machine or local network without the fast extension** can take three seconds longer to send the first data to such a film. We did not see it with a network delay of 10 ms or more.
+- **After a damaged piece** the first MiB can take up to 1.8 s. A peer that had a part in that piece can have more requests waiting than it accepts, up to 88 instead of 50. libtorrent's picker does that more often and goes further, up to 660 instead of 250. An honest peer that answers more than three seconds late, three times over two failed tries of the same piece, is disconnected. It may connect again.
+- **Peers without any network delay, several viewers at once:** in a [five-hour run](benchmarks/RESULTS.md#five-hours-without-a-break) the first 4 MiB of a film took a tenth of a second longer than without the native scheduler. With real peers in the same run they came sooner.
+- **Jumping away and straight back** while a block is arriving can fetch these 16 KiB twice.
+- **When the process runs out of memory,** the native scheduler switches itself off until the next start. At that moment a peer may get more requests than it accepts.
+- **A program that embeds the engine and calls `force_recheck()`** on a finished film: if a piece turns out damaged, the engine still takes the film for complete. Nothing in spectre-lt calls it.
 
 ## Contributing and security
 

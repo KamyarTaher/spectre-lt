@@ -3,12 +3,15 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
+import ctypes
+from dataclasses import replace
 import fcntl
 import json
 import logging
 import math
 import os
 from pathlib import Path
+import platform
 import signal
 import socket
 import threading
@@ -193,7 +196,7 @@ class LtDaemon:
             raw,
             magnet=str(req.get('magnet') or ''),
             metadata_timeout=_clamp_metadata_timeout(req.get('metadata_timeout', 30.0)),
-            file_index=int(req.get('file_index', 0)),
+            file_index=None if req.get('file_index') is None else int(req['file_index']),
             file_name=str(req.get('file_name') or ''),
             intent=req.get('intent', 'play'),
             cap_bytes=int(req.get('cap_bytes', 0)),
@@ -201,12 +204,12 @@ class LtDaemon:
             meta=req.get('meta') or {},
             already_claimed=bool(req.get('already_claimed', False)),
         )
-        return {'ok': True, **meta}
+        return self._ok_or_missing(meta)  # Removed by somebody else at the same moment.
 
     def _cmd_select_file(self, req):
         meta = self.engine.select_file(
             req.get('hash', ''),
-            file_index=int(req.get('file_index', 0)),
+            file_index=None if req.get('file_index') is None else int(req['file_index']),
             file_name=str(req.get('file_name') or ''),
             intent=req.get('intent', 'play'),
             cap_bytes=int(req.get('cap_bytes', 0)),
@@ -558,7 +561,8 @@ def _config_from_args(args, env=None):
         sock_path = Path(state_dir) / 'ctl.sock'
     else:
         sock_path = base.sock_path
-    return Config(
+    return replace(
+        base,
         state_dir=state_dir,
         data_dir=args.data_dir or base.data_dir,
         stream_tmp_dir=stream_tmp_dir,
@@ -569,14 +573,27 @@ def _config_from_args(args, env=None):
         enable_dht=base.enable_dht if args.enable_dht is None else args.enable_dht,
         enable_lsd=base.enable_lsd if args.enable_lsd is None else args.enable_lsd,
         private_only=base.private_only if args.private_only is None else args.private_only,
-        idle_dl_limit=base.idle_dl_limit,
-        play_upload_limit=base.play_upload_limit,
-        idle_upload_limit=base.idle_upload_limit,
     )
+
+
+def _give_memory_back():
+    """Keep glibc's limits for memory that is free and stays with the process, 1 MiB at the end of each of its heaps.
+
+    Left alone it raises them with each larger block that is freed, up to 64 MiB. After one large read, what a burst in
+    libtorrent's threads has used never goes back. What the environment sets for them stays. Other C libraries have no
+    such limits.
+    """
+    if platform.libc_ver()[0] != 'glibc':
+        return
+    mallopt = ctypes.CDLL(None).mallopt
+    for limit, name in (-1, 'MALLOC_TRIM_THRESHOLD_'), (-3, 'MALLOC_MMAP_THRESHOLD_'):
+        if name not in os.environ:
+            mallopt(limit, 1024 * 1024)
 
 
 def main(argv=None):
     args = _build_parser().parse_args(argv)
+    _give_memory_back()
     logging.basicConfig(
         level=getattr(logging, args.log_level),
         format='%(asctime)s %(levelname)s %(name)s: %(message)s',

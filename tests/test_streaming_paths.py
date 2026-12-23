@@ -2,6 +2,7 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import errno
+import gc
 import hashlib
 import inspect
 import itertools
@@ -18,6 +19,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from urllib.request import Request, urlopen
+import weakref
 
 from spectre_lt import _matroska, _ram, engine
 from spectre_lt.config import Config, PLAY_BUFFER_DL_LIMIT, PLAY_UPLOAD_RATE_LIMIT
@@ -49,6 +51,9 @@ class Handle(_FakeHandle):
 
     def read_piece(self, idx):
         self.calls.append(('read_piece', idx))
+
+    def resume(self):
+        self.calls.append(('resume',))
 
 
 class LocalRPC:
@@ -86,6 +91,8 @@ class StreamingPaths(unittest.TestCase):
         eng._rpc_closing = threading.Event()
         eng.shutdown_ev = threading.Event()
         eng._explicit_rates = {}
+        eng._alerts_lost = False
+        eng._checked_early = set()
         eng._pump_pass = 0
         eng._blocks_lock = threading.Lock()
         eng._queue_lock = threading.Lock()
@@ -302,6 +309,125 @@ class StreamingPaths(unittest.TestCase):
         self.assertFalse(self.mt.window_dirty)
         self.assertEqual(self.mt.last_prios[0], 7)
 
+    def test_the_dht_is_entered_by_every_server_found_in_time(self):
+        late = threading.Event()
+        self.addCleanup(late.set)
+        known = {'one.example': ['192.0.2.1'], 'two.example': ['192.0.2.2', '192.0.2.3']}
+
+        def look_up(host, port, family, kind):
+            if host == 'slow.example':
+                late.wait(10)
+            if host not in known:
+                raise OSError('no such name')
+            return [(family, kind, 17, '', (address, int(port))) for address in known[host]]
+
+        with patch.object(engine.socket, 'getaddrinfo', look_up):
+            servers = 'slow.example:1,one.example:6881,gone.example:2,two.example:80'
+            began = time.monotonic()
+            self.assertEqual(engine._dht_addresses(servers, seconds=0.2),
+                             '[192.0.2.1]:6881,[192.0.2.2]:80,[192.0.2.3]:80')
+            self.assertLess(time.monotonic() - began, 2)
+            # Without any address libtorrent goes on trying the names.
+            servers = 'slow.example:1,gone.example:2'
+            self.assertEqual(engine._dht_addresses(servers, seconds=0.05), servers)
+
+    def dry_reader(self):
+        """A reader waits for thirty seconds, two looks a second. Something comes at 20 and 21, and at 30 it gives up.
+
+        Returns when the DHT was asked for peers, and when it was entered again and where. It knows nobody up to look 7.
+        """
+        self.eng._last_ledger_retry = time.monotonic()
+        self.eng.ledger_retry_interval = 30
+        self.eng.opening_watchdog_seconds = self.eng._disk_queue = 0
+        self.eng._refresh_network = self.eng._expire_boost = self.eng._allow_utp = Mock()
+        looks, asked, entered, speed = itertools.count(1), [], [], 0
+        self.handle.force_dht_announce = lambda: asked.append(look)
+        self.eng.session.add_dht_node = lambda server: entered.append((look, server))
+        self.eng._spawn_bg = lambda target, name: target()
+        self.eng._dht_family = engine.socket.AF_UNSPEC
+        self.handle.status = lambda: SimpleNamespace(total_wanted=100, download_payload_rate=speed,
+            upload_payload_rate=0, num_peers=1, num_seeds=0, progress=0, paused=False)
+        waiter = object()
+
+        def wait(seconds):
+            nonlocal look, speed
+            look = next(looks)
+            if look == 1:
+                self.mt.waits[waiter] = 0, None
+            speed = 1000 if look in (20, 21) else 0
+            self.eng._dht_nodes = 0 if look < 8 else 100
+            if look == 30:
+                self.mt.waits.clear()
+            return look > 60
+
+        look = 0
+        with patch.object(self.eng.shutdown_ev, 'wait', side_effect=wait), \
+                patch.object(engine, '_dht_addresses', return_value='[192.0.2.1]:6881,two.example:80') as self.lookups, \
+                patch.object(engine, '_torrent_state', return_value='downloading'):
+            self.eng._supervise_loop()
+        return asked, entered
+
+    def test_a_reader_that_gets_nothing_asks_the_dht_again(self):
+        self.eng._dht = True
+        asked, entered = self.dry_reader()
+        # After 1, 2, 4 and 8 seconds, from the start and from the moment nothing comes any more.
+        self.assertEqual(asked, [2, 4, 8, 16, 23, 25, 29])
+        # It is entered again for as long as it knows nobody.
+        servers = ('192.0.2.1', 6881), ('two.example', 80)
+        self.assertEqual(entered, [(n, server) for n in (2, 4) for server in servers])
+        self.lookups.assert_called_with(engine.DHT_SERVERS, engine.socket.AF_UNSPEC)
+
+    def test_no_dht_and_no_lookup_for_a_private_film_or_without_dht(self):
+        for dht, private in ((False, False), (True, True)):
+            with self.subTest(dht=dht, private=private):
+                self.install()
+                self.eng._dht, self.mt.private = dht, private
+                self.assertEqual(self.dry_reader(), ([], []))
+                self.lookups.assert_not_called()
+
+    def test_a_resolver_that_hangs_gets_no_more_lookups(self):
+        release, asked = threading.Event(), []
+        self.addCleanup(release.set)
+
+        def look_up(host, *_):
+            asked.append(host)
+            release.wait(10)
+            raise OSError
+
+        with patch.object(engine.socket, 'getaddrinfo', look_up):
+            for _ in range(5):
+                self.assertEqual(engine._dht_addresses('one.example:1,two.example:2', seconds=0.02),
+                                 'one.example:1,two.example:2')
+            self.assertEqual(sorted(asked), ['one.example', 'two.example'])
+            release.set()
+            while any(t.name == 'lt-dht-lookup' for t in threading.enumerate()):
+                time.sleep(0.01)
+            engine._dht_addresses('one.example:1', seconds=0.02)
+            self.assertEqual(len(asked), 3)
+
+    def test_two_films_at_once_do_not_look_up_the_same_server(self):
+        class Slow(set):
+            def update(self, names):
+                time.sleep(0.05)  # Long enough for the other one to look as well.
+                super().update(names)
+
+        release, asked = threading.Event(), []
+        self.addCleanup(release.set)
+
+        def look_up(host, *_):
+            asked.append(host)
+            release.wait(10)
+            raise OSError
+
+        with patch.object(engine.socket, 'getaddrinfo', look_up), patch.object(engine, '_looking_up', Slow()):
+            both = [threading.Thread(target=engine._dht_addresses, args=('one.example:1', engine.socket.AF_INET, 0.02))
+                    for _ in range(2)]
+            for one in both:
+                one.start()
+            for one in both:
+                one.join()
+        self.assertEqual(asked, ['one.example'])
+
     def test_damaged_resume_rebuilds_selection_from_metainfo(self):
         self.eng.torrents.clear()
         self.eng.ledger.list_owners = Mock(return_value=[dict(hash=HASH, torrent=b'blob',
@@ -314,18 +440,19 @@ class StreamingPaths(unittest.TestCase):
                                disable_dht=8, disable_lsd=16, disable_pex=32),
                                storage_mode_t=SimpleNamespace(storage_mode_sparse=0), torrent_info=lambda _: ti,
                                add_torrent_params=lambda: params, read_resume_data=Mock(side_effect=RuntimeError),
-                               torrent_status=SimpleNamespace(states=SimpleNamespace(checking_resume_data=2)),
+                               torrent_status=SimpleNamespace(states=SimpleNamespace(checking_files=1, checking_resume_data=2)),
                                torrent_handle=SimpleNamespace(query_pieces=1))
         self.eng.session.add_torrent.return_value = self.handle
         self.handle.torrent_file = lambda: ti
-        self.handle.status = lambda _: SimpleNamespace(save_path=str(self.root), pieces=[], state=3, paused=False,
+        self.handle.status = lambda _: SimpleNamespace(save_path=str(self.root), pieces=[], state=1, paused=False,
             is_seeding=False, is_finished=False, num_seeds=0, download_payload_rate=0, progress=0, total_wanted=MIB)
         with patch.object(engine, 'lt', fake), patch.object(engine, '_torrent_state', return_value='downloading'), \
                 self.assertLogs('spectre_lt.engine', 'WARNING'):
             self.eng._load_persistent()
         self.assertEqual(self.eng.torrents[HASH].primary.file_index, 1)
         self.assertEqual(params.file_priorities, [0, 1])
-        self.assertEqual(params.flags, 4 | 8 | 16 | 32)
+        self.assertEqual(params.flags, 1 | 4 | 8 | 16 | 32)  # Paused until its alerts find it.
+        self.assertIn(('resume',), self.handle.calls)
 
     def test_verified_bitrate_sets_one_second_floor_unless_player_supplies_it(self):
         self.install(MIB // 4)
@@ -463,6 +590,19 @@ class StreamingPaths(unittest.TestCase):
             self.mt.guard_timer = later = Mock()
             old()
             self.assertIs(self.mt.guard_timer, later)
+
+    def test_a_film_that_is_gone_does_not_wait_for_the_garbage_collector(self):
+        self.addCleanup(gc.enable)
+        gc.disable()
+        with self.mt.cond:
+            self.eng._schedule_expansion_locked(self.mt, 0.01)
+            timer = self.mt.guard_timer
+        timer.join(5)
+        self.assertIsNone(self.mt.guard_timer)
+        gone = weakref.ref(self.mt)
+        del timer
+        self.install()
+        self.assertIsNone(gone())
 
     def test_tail_request_without_cursor_option_does_not_move_the_picture(self):
         self.eng.seek_hint(HASH, 'r', 10 * MIB)
@@ -962,6 +1102,55 @@ class StreamingPaths(unittest.TestCase):
         pf.read(9 * MIB, 10)
         self.assertEqual(pf._cursor_epoch, epoch + 1)
 
+    def test_going_back_to_the_start_asks_for_what_follows(self):
+        # A player reads the header again at every jump, so a read from what is already there moves nothing.
+        # One that goes on and waits is a viewer who went back.
+        for verified in (True, False):
+            with self.subTest(verified=verified):
+                self.install()
+                self.mt.blocks = {}
+                rpc = LocalRPC(self.eng)
+                pf = LtPieceFile(HASH, meta=self.t.metadata_dict(self.mt), reader_id='r', rpc_client=rpc,
+                                 verified=verified)
+                self.addCleanup(pf.close)
+                if verified:
+                    self.t.file_path.write_bytes(b'b' * MIB)
+                    with self.mt.cond:
+                        self.t.disk_verified.add(0)
+                        self.mt.record_verified_locked(0, time.monotonic())
+                else:
+                    self.write_blocks(0, range(8))
+                there = MIB if verified else 8 * 16384
+                self.assertEqual(pf.read(0, there), b'b' * there)
+                pf.seek_hint(20 * MIB)
+
+                gone = threading.Event()
+
+                def header():
+                    for _, _, end in pf.chunks(0, 3 * MIB, cancelled=gone.is_set):
+                        if end == there:
+                            gone.set()  # The player has what it wanted and closes the connection.
+
+                with self.assertRaises(InterruptedError):
+                    header()
+                self.assertEqual(self.t.reader_cursors, {'r': 20})
+                self.assertEqual(self.window()[0][20], 7)
+
+                left = threading.Event()
+                with ThreadPoolExecutor(1) as pool:
+                    back = pool.submit(lambda: list(pf.chunks(0, 3 * MIB, cancelled=left.is_set)))
+                    limit = time.monotonic() + 2
+                    missing = there // MIB
+                    try:
+                        while self.t.reader_cursors != {'r': missing} and time.monotonic() < limit:
+                            time.sleep(0.005)
+                        cursors, wanted = dict(self.t.reader_cursors), self.window()[0][missing]
+                    finally:
+                        left.set()
+                    with self.assertRaises(InterruptedError):
+                        back.result(2)
+                self.assertEqual((cursors, wanted), ({'r': missing}, 7))
+
     def test_unverified_reader_recovers_from_a_failed_snapshot(self):
         self.write_blocks(5, [0])
         self.mt.blocks = None
@@ -1059,6 +1248,337 @@ class StreamingPaths(unittest.TestCase):
         self.t.reader_cursors['r'] = 21
         self.eng._apply_window(self.mt)
         self.assertFalse(cancels())
+
+    def direct(self, **install):
+        """The native scheduler, as far as the engine sees it. Returns the orders it gets."""
+        self.install(**install)
+        native = Mock(failure=Mock(return_value=''))
+        for name, value in (('_swarm', native), ('PICTURE_BYTES', 1536 * 1024), ('ORDER_STEP', 512 * 1024)):
+            binding = patch.object(engine, name, value)
+            binding.start()
+            self.addCleanup(binding.stop)
+        self.eng.direct = True
+        return native.read_order
+
+    def order(self):
+        with self.mt.cond:
+            return engine.reading_order_locked(self.mt, compute_window_locked(self.mt)[0])
+
+    def test_order_of_a_verified_reader(self):
+        orders = self.direct()
+        # Before anybody reads there is no order. Then come the pieces of the picture, whole, and the window.
+        self.t.readers.clear()
+        self.assertEqual(self.order(), ([], 0))
+        self.t.readers.add('r')
+        ranges, waited = self.order()
+        self.assertEqual((ranges[:waited], waited), ([(0, 0, 64), (1, 0, 64)], 2))
+        self.assertEqual(ranges[waited:], [(p, 0, 64) for p in range(2, 6)])
+        self.eng.seek_hint(HASH, 'r', 20 * MIB + 900_000)
+        handle, ranges, waited = orders.call_args.args
+        self.assertIs(handle, self.handle)
+        self.assertEqual(ranges[:waited], [(20, 0, 64), (21, 0, 64), (22, 0, 64)])
+        # The first piece has no hash yet and stays wanted, behind everything else.
+        self.assertEqual([p for p, *_ in ranges[waited:]][-1], 0)
+        self.assertEqual({p for p, *_ in ranges}, {0, *range(20, 27)})
+        # Nothing cancels by deadline. The whole file stays wanted, or libtorrent would tell every peer without a
+        # piece of the window that it is not interested, and be choked for that.
+        self.assertFalse({'set_piece_deadline', 'clear_piece_deadlines'} & {c[0] for c in self.handle.calls})
+        self.assertEqual(self.mt.last_prios, [1] * 40)
+        self.handle.calls.clear()
+        self.eng.seek_hint(HASH, 'r', 5 * MIB)
+        self.eng.seek_hint(HASH, 'r', 20 * MIB + 900_000)
+        self.assertFalse(self.handle.calls)
+        # With web seeds libtorrent's own picker goes on for them, and needs the window.
+        self.mt.web_seeded = True
+        self.eng._apply_window(self.mt)
+        self.assertEqual({p for p, prio in enumerate(self.mt.last_prios) if prio}, {p for p, *_ in ranges})
+        self.mt.web_seeded = False
+        self.eng._apply_window(self.mt)
+        # The same window is not sent twice.
+        orders.reset_mock()
+        self.eng._apply_window(self.mt)
+        orders.assert_not_called()
+        # The reader goes on: nothing is waited for, the pieces ahead follow in order, the index before them.
+        with self.mt.cond:
+            for p in (0, 20):
+                self.mt.record_verified_locked(p, time.monotonic())
+        self.t.landing_windows.clear()
+        ranges, waited = self.order()
+        self.assertEqual((ranges[0], waited), ((21, 0, 64), 0))
+        # Nobody reads any more: libtorrent finishes the file by itself.
+        self.eng.detach(HASH, 'r')
+        self.assertEqual(orders.call_args.args[1:], ([], 0))
+
+    def test_without_a_reader_nothing_differs(self):
+        def window(direct, **install):
+            orders = self.direct(**install)
+            self.eng.direct = direct
+            self.t.readers.clear()
+            with patch.object(engine, 'compute_window_locked', wraps=compute_window_locked) as work:
+                for p in (None, 0, 1, 2):
+                    if p is not None:
+                        with self.mt.cond:
+                            self.mt.record_verified_locked(p, time.monotonic())
+                    self.eng._apply_window(self.mt)
+            orders.assert_not_called()
+            return [c[:2] for c in self.handle.calls], self.mt.last_prios, self.mt.active_deadlines, work.call_count
+
+        for install in (dict(), dict(intent='prebuffer', cap_bytes=8 * MIB), dict(intent='prefetch'),
+                        dict(intent='prefetch', cap_bytes=3 * MIB)):
+            with self.subTest(**install):
+                before, now = window(False, **install), window(True, **install)
+                self.assertTrue(before[0])
+                self.assertEqual(before, now)
+
+    def test_deadlines_end_when_a_reader_comes_and_return_when_it_leaves(self):
+        orders = self.direct(intent='prebuffer', cap_bytes=8 * MIB)
+        self.t.readers.clear()
+        self.eng._apply_window(self.mt)
+        self.assertTrue(self.mt.active_deadlines)
+        calls = self.handle.calls
+        calls.clear()
+        orders.side_effect = lambda handle, ranges, waited: calls.append(('order', len(ranges), waited))
+        self.t.intent = 'play'
+        self.eng.attach(HASH, 'r')
+        self.eng.seek_hint(HASH, 'r', 0)
+        names = [c[0] for c in calls]
+        self.assertLess(names.index('clear_piece_deadlines'), names.index('order'))
+        self.assertNotIn('set_piece_deadline', names)
+        self.assertFalse(self.mt.active_deadlines or self.mt.deadline_due or self.mt.armed_pieces or self.mt.urgent)
+        calls.clear()
+        self.t.intent = 'prebuffer'
+        self.eng.detach(HASH, 'r')
+        self.assertEqual([c for c in calls if c[0] == 'order'], [('order', 0, 0)])
+        self.assertTrue(self.mt.active_deadlines)
+
+    def test_order_starts_in_the_middle_of_a_piece_without_hashes(self):
+        orders = self.direct(width=16 * MIB)
+        at = 16 * MIB * 10 + 9 * MIB + 5
+        wait = dict(read_offset=at, read_size=MIB, raw_ram=True, cursor_epoch=1)
+        self.eng.wait_piece(HASH, 'r', 10, 0, seek_offset=at, verified=False, **wait)
+        ranges, waited = orders.call_args.args[1:]
+        self.assertEqual(ranges[:waited], [(10, 576, 673)])  # 1.5 MiB from its first block on,
+        # Then the rest of the piece. What is waited for is no read-ahead: a peer too slow for it would find it again.
+        self.assertEqual(ranges[waited:waited + 3], [(10, 673, 1024), (10, 0, 576), (11, 0, 1024)])
+        # It moves on within the piece, and the order follows in steps.
+        orders.reset_mock()
+        for step, calls in ((100_000, 0), (600_000, 1), (700_000, 1)):
+            self.eng.wait_piece(HASH, 'r', 10, 0, verified=False, **{**wait, 'read_offset': at + step})
+            self.assertEqual(orders.call_count, calls)
+        self.assertEqual(orders.call_args.args[1][0][1], (9 * MIB + 5 + 600_000) // 16384)
+        # The same position with hashes needs the whole piece. So does a piece that failed one.
+        self.mt.proof_only.add(10)
+        self.assertEqual(self.order()[0][0], (10, 0, 1024))
+        self.mt.proof_only.clear()
+        self.eng.wait_piece(HASH, 'r', 10, 0, **wait)
+        self.assertEqual(self.order()[0][0], (10, 0, 1024))
+        # Near the end of a piece the picture continues in the next one.
+        self.eng.wait_piece(HASH, 'r', 10, 0, verified=False, **{**wait, 'read_offset': 16 * MIB * 11 - 20_000})
+        ranges, waited = self.order()
+        self.assertEqual(ranges[:waited], [(10, 1022, 1024), (11, 0, 95)])
+
+    def test_order_of_an_index_read_and_of_two_readers(self):
+        orders = self.direct(width=16 * MIB)
+        size = self.t.file_size
+        read = dict(track_cursor=False, request_id='index', read_offset=size - 14_820, read_size=14_820)
+        self.eng.seek_hint(HASH, 'r', 0)
+        self.eng.wait_piece(HASH, 'r', 39, 0, verified=False, **read)
+        ranges, waited = orders.call_args.args[1:]
+        self.assertEqual(ranges[:waited], [(39, 1023, 1024)])  # One block, not 16 MiB.
+        # The position can wait. What is under way there must not be cancelled: players do this at every jump.
+        self.assertEqual(ranges[waited], (0, 0, 1024))
+        # The index of an MP4 can take several MiB. The order goes along with the reader.
+        orders.reset_mock()
+        long = {**read, 'read_size': MIB}
+        for at, calls in ((size - 5 * MIB, 1), (size - 5 * MIB + 100_000, 1), (size - 4 * MIB, 2)):
+            self.eng.wait_piece(HASH, 'r', 39, 0, verified=False, **{**long, 'read_offset': at})
+            self.assertEqual(orders.call_count, calls)
+        ranges, waited = orders.call_args.args[1:]
+        self.assertEqual(ranges[:waited], [(39, 768, 832)])
+        self.eng.wait_piece(HASH, 'r', 39, 0, verified=False, **read)
+        self.eng.attach(HASH, 'second')
+        self.eng.seek_hint(HASH, 'second', 16 * MIB * 20)
+        ranges, waited = orders.call_args.args[1:]
+        self.assertEqual(ranges[:waited], [(39, 1023, 1024), (20, 0, 1024)])
+        self.eng.release_tail(HASH, 'r', request_id='index')
+        self.assertFalse(self.t.tail_blocks)
+        ranges, waited = orders.call_args.args[1:]
+        self.assertEqual(set(ranges[:waited]), {(0, 0, 1024), (20, 0, 1024)})
+        self.eng.detach(HASH, 'second')
+        self.eng.detach(HASH, 'r')
+        self.assertFalse({'r', 'second'} & (self.t.early_readers | self.t.ordered_at.keys()))
+
+    def test_order_of_a_background_read_and_of_a_reader_that_wants_more(self):
+        orders = self.direct()
+        self.eng.seek_hint(HASH, 'r', 10 * MIB)
+        orders.reset_mock()
+        # Subtitles: right behind the picture, from the block they need on. The position stays where it is.
+        at = 30 * MIB + 5 * 16384
+        self.eng.wait_piece(HASH, 'r', 30, 0, track_cursor=False, verified=False, read_offset=at, read_size=1000)
+        first, last = orders.call_args_list[0].args[1:], orders.call_args.args[1:]
+        ranges, waited = first
+        self.assertEqual(ranges[:waited], [(10, 0, 64), (11, 0, 64)])
+        self.assertEqual(ranges[waited:waited + 2], [(30, 5, 64), (30, 0, 5)])
+        self.assertNotIn(30, [p for p, *_ in last[0]])
+        # A player that needs four seconds before it shows anything.
+        self.eng.set_playback_hints(HASH, playback_bps=MIB)
+        self.eng.attach(HASH, 'more', first_cuts_seconds=4)
+        self.eng.detach(HASH, 'r')
+        self.eng.seek_hint(HASH, 'more', 20 * MIB)
+        ranges, waited = orders.call_args.args[1:]
+        self.assertEqual(ranges[:waited], [(p, 0, 64) for p in range(20, 24)])
+
+    def test_an_index_that_needs_its_hash_is_waited_for_as_a_whole(self):
+        self.direct()
+        size = self.t.file_size
+        end = dict(track_cursor=False, request_id='index', read_offset=size - 10_000, read_size=10_000)
+
+        def waited():
+            ranges, count = self.order()
+            return ranges[:count]
+
+        self.eng.wait_piece(HASH, 'r', 39, 0, verified=False, **end)
+        self.assertIn((39, 63, 64), waited())
+        # Its hash was wrong once, so nobody gets a block of it before the next one is right.
+        self.mt.proof_only.add(39)
+        self.assertIn((39, 0, 64), waited())
+        self.eng.wait_piece(HASH, 'r', 39, 0, verified=False, **end)
+        self.assertFalse(self.t.tail_blocks)
+        self.assertIn((39, 0, 64), waited())
+        self.mt.proof_only.clear()
+        # The same request goes on elsewhere, and now wants verified bytes. The old place is not waited for any more.
+        self.eng.wait_piece(HASH, 'r', 39, 0, verified=False, **end)
+        self.eng.wait_piece(HASH, 'r', 38, 0, verified=True, track_cursor=False, request_id='index',
+                            read_offset=38 * MIB, read_size=1000)
+        self.assertIn((38, 0, 64), waited())
+        self.assertNotIn(39, {piece for piece, _, _ in waited()})
+
+    def test_index_comes_right_behind_the_first_picture(self):
+        orders = self.direct(width=16 * MIB)
+        size = self.t.file_size
+        self.t.file_path.write_bytes(seek_head(size - 14_820).ljust(3 * 16384, b'x'))
+        os.truncate(self.t.file_path, size)
+        self.mt.blocks = {0: {0, 1}}
+        read = dict(read_offset=0, read_size=MIB, raw_ram=True)
+        self.assertTrue(self.eng.wait_piece(HASH, 'r', 0, 0, verified=False, **read)['unverified'])
+        ranges, waited = orders.call_args.args[1:]
+        self.assertEqual(ranges[:waited + 1], [(0, 0, 96), (39, 1023, 1024)])
+        self.assertEqual(self.mt.last_prios[39], 1)
+        # Bytes without a hash decide what is fetched first, never what a reader is told.
+        self.assertIsNone(self.t.metadata_dict(self.mt)['cues_offset'])
+        self.assertEqual(self.t.tail_pieces(), [39])
+        # A reader that wants hashes gets the piece of the index whole, once the start of the file has one. That
+        # takes a while here, and must not stop the film.
+        self.t.early_readers.clear()
+        self.t.cues_hint = None
+        with self.mt.cond:
+            self.t.learn_container(0, seek_head(size - 14_820))
+        ranges, waited = self.order()
+        self.assertEqual(ranges[:waited], [(0, 0, 1024)])
+        self.assertEqual(ranges[waited:waited + 2], [(1, 0, 1024), (39, 0, 1024)])
+
+    def test_order_knows_short_and_shared_pieces(self):
+        # The file starts and ends within pieces, and the last piece of the torrent is short.
+        self.direct(width=MIB, entries=[('a.txt', 1000), ('movie.mkv', 3 * MIB), ('b.txt', 20_000)], file_index=1)
+        self.t.early_readers.add('r')
+        ranges, waited = self.order()
+        self.assertEqual(ranges[:waited], [(0, 0, 64), (1, 0, 33)])  # Piece 0 is shared: all of it.
+        self.eng.seek_hint(HASH, 'r', 3 * MIB - 10)
+        self.assertEqual(self.order()[0][0], (3, 0, 2))
+
+    def test_a_failed_window_is_sent_again(self):
+        orders = self.direct()
+        self.mt.window_dirty = True
+        with patch.object(self.handle, 'prioritize_pieces', side_effect=RuntimeError):
+            self.eng.seek_hint(HASH, 'r', 10 * MIB)
+        self.assertTrue(self.mt.window_dirty)
+        orders.reset_mock()
+        self.eng._apply_window(self.mt)
+        orders.assert_called_once()
+        self.assertEqual(self.mt.last_prios[10], 1)
+
+    def test_a_module_that_fails_is_given_up_for_good(self):
+        orders = self.direct()
+        self.eng.seek_hint(HASH, 'r', 4 * MIB)
+        self.assertTrue(self.mt.last_order)
+        self.eng._late_thread, self.eng._plain = Mock(), {'connection_speed': 40}
+        orders.side_effect = RuntimeError('broken')
+        orders.reset_mock()
+        with self.assertLogs('spectre_lt.engine', 'WARNING') as logs:
+            self.eng.seek_hint(HASH, 'r', 10 * MIB)
+            self.eng.seek_hint(HASH, 'r', 20 * MIB)
+        self.assertEqual(len(logs.output), 1)
+        orders.assert_called_once()
+        engine._swarm.give_up.assert_called_once_with('broken')  # The other torrents go back to libtorrent as well.
+        self.eng._late_thread.start.assert_called_once_with()
+        self.eng.session.apply_settings.assert_any_call({'connection_speed': 40})
+        # The ordinary scheduler has taken over in the same moment: the piece of the reader has a deadline.
+        self.assertFalse(self.eng.direct)
+        self.assertIsNone(self.mt.last_order)
+        self.assertIn(20, self.mt.active_deadlines)
+
+    def test_a_module_that_runs_out_of_memory_is_given_up_too(self):
+        orders = self.direct()
+        self.eng._late_thread, self.eng._plain = Mock(), {}
+        orders.side_effect = MemoryError()  # Without a word, and to the module no reason means that nothing is wrong.
+        with self.assertLogs('spectre_lt.engine', 'WARNING'):
+            self.eng.seek_hint(HASH, 'r', 4 * MIB)
+        engine._swarm.give_up.assert_called_once_with('MemoryError')
+
+    def test_a_module_that_fails_where_nobody_calls_it_is_given_up(self):
+        self.direct()
+        self.eng.seek_hint(HASH, 'r', 4 * MIB)
+        self.eng._late_thread, self.eng._plain = Mock(), {}
+        self.eng._refresh_network = self.eng._expire_boost = self.eng._allow_utp = Mock()
+        self.eng._last_ledger_retry, self.eng.ledger_retry_interval = time.monotonic(), 30
+        engine._swarm.failure.return_value = 'broken'
+        with patch.object(self.eng.shutdown_ev, 'wait', side_effect=[False, False, True]), \
+                self.assertLogs('spectre_lt.engine', 'WARNING') as logs:
+            self.eng._supervise_loop()
+        self.assertEqual([line for line in logs.output if 'broken' in line], logs.output[:1])
+        self.assertFalse(self.eng.direct)
+        self.assertTrue(self.mt.window_dirty)
+
+    def test_libtorrent_has_its_peers_back_only_when_it_knows_what_is_wanted(self):
+        # With the first deadline it drops everything it was about to ask for.
+        orders, calls = self.direct(), []
+        self.eng.seek_hint(HASH, 'r', 4 * MIB)
+        orders.side_effect = lambda _, ranges, waited: calls.append(('order', len(ranges)))
+        with patch.object(self.handle, 'set_piece_deadline', lambda *_: calls.append('deadline')):
+            self.eng.detach(HASH, 'r')
+        self.assertIn('deadline', calls)
+        self.assertEqual(calls[-1], ('order', 0))
+        self.assertEqual(calls.count(('order', 0)), 1)
+
+    def test_the_order_ends_with_the_film_and_with_the_audience(self):
+        orders = self.direct()
+        self.eng.seek_hint(HASH, 'r', 0)
+        self.assertTrue(self.mt.last_order)
+        orders.reset_mock()
+        self.t.complete = True
+        self.eng._apply_window(self.mt)
+        self.assertEqual(orders.call_args.args[1:], ([], 0))
+        self.eng._apply_window(self.mt)
+        orders.assert_called_once()
+
+    def test_direct_shared_piece_comes_from_verified_memory(self):
+        self.direct(width=4096, entries=[('first.txt', 17), ('file.mkv', 40000)], file_index=1)
+        data = b'a' * 17 + b'b' * (4096 - 17)
+        self.mt.ti.hash_for_piece = lambda i: hashlib.sha1(data).digest()
+        self.eng._apply_window(self.mt)
+        self.eng._on_piece_finished(SimpleNamespace(handle=self.handle, piece_index=0))
+        self.assertIn(('read_piece', 0), self.handle.calls)  # No deadline asks libtorrent to send it by itself.
+        self.assertFalse(self.eng.wait_piece(HASH, 'r', 0, timeout=0)['ready'])
+        self.alert(0, data)
+        self.drain_ram()
+        res = self.eng.wait_piece(HASH, 'r', 0, timeout=0)
+        self.assertEqual(base64.b64decode(res['shared_b64']), data[17:])
+        self.assertFalse(res['disk_verified'])
+        # A whole piece of the file goes to the check of the disk, first in line when a reader waits for it.
+        self.mt.waits['w'] = 3, None
+        for piece in (5, 3):
+            self.eng._on_piece_finished(SimpleNamespace(handle=self.handle, piece_index=piece))
+        self.assertEqual([self.eng.verify_q.get_nowait()[-1] for _ in range(2)], [3, 5])
 
     def test_piece_left_early_stays_wanted_until_verified(self):
         self.install(16 * MIB)
@@ -1301,6 +1821,30 @@ class StreamingPaths(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'kill switch'):
             self.eng.claim(magnet='magnet:?xt=urn:btih:' + HASH)
         self.eng.session.add_torrent.assert_not_called()
+
+    def test_a_tracker_that_refuses_the_client_is_named_and_gets_another_chance(self):
+        ledger, urls = self.eng.ledger, ['https://tracker.example.org/a']
+        self.eng._refused_by = set()
+        alert = SimpleNamespace(tracker_url=lambda: urls[0], num_peers=1, failure_reason=lambda: 'Client not allowed')
+        with patch.object(self.eng, '_find_by_alert', return_value=self.mt):
+            self.eng._on_tracker_error(alert)
+            self.assertEqual(ledger.kill_switches()[0]['host'], 'tracker.example.org')
+            with self.assertRaisesRegex(RuntimeError, 'for tracker.example.org: Client not allowed'):
+                self.eng._check_trackers(urls)
+            self.eng._check_trackers(['https://other.example.org/a'])
+            # It takes another torrent of this client.
+            self.eng._on_tracker_reply(alert)
+        for thread in list(self.eng._bg_threads):
+            thread.join(5)
+        self.eng._check_trackers(urls)
+        self.assertEqual(ledger.kill_switches(), [])
+        # Or a day has passed. What a person has switched off stays off.
+        ledger.set_kill_switch('banned', host='tracker.example.org')
+        ledger.set_kill_switch('by hand')
+        self.assertEqual([refusal['host'] for refusal in ledger.kill_switches()], ['', 'tracker.example.org'])
+        with ledger.db() as conn:
+            conn.execute('UPDATE lt_meta SET updated_at = updated_at - 86401')
+        self.assertEqual([refusal['host'] for refusal in ledger.kill_switches()], [''])
 
     def test_fresh_magnet_clears_paused_and_disables_discovery_until_public(self):
         self.eng.torrents.clear()

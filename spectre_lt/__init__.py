@@ -1,7 +1,7 @@
 """spectre-lt: libtorrent 2.0 instant-seek BitTorrent streaming daemon and library."""
 import importlib
 
-__version__ = '0.4.1'
+__version__ = '0.5.0'
 
 _EXPORTS = {
     'Config': ('spectre_lt.config', 'Config'),

@@ -1,6 +1,9 @@
 """Unit tests for spectre_lt.torrent_id bencode parsing and infohash extraction."""
 import base64
+import contextlib
+import gc
 import hashlib
+import sys
 import unittest
 
 from spectre_lt import torrent_id
@@ -99,6 +102,13 @@ class TorrentIdTests(unittest.TestCase):
         self.assertFalse(meta['pure_v2'])
         self.assertEqual(meta['files'], [{'name': 'ElephantsDream/ElephantsDream_1080p.mkv', 'size': 2 * 1024 * 1024}])
 
+        # Nor does this leave anything for the garbage collector.
+        self.addCleanup(gc.enable)
+        gc.disable()
+        gc.collect()
+        torrent_id.inspect(hybrid_raw)
+        self.assertEqual(gc.collect(), 0)
+
         pure_v2_info = dict(hybrid_info)
         del pure_v2_info[b'pieces']
         pure_v2_raw = bencode({b'info': pure_v2_info})
@@ -136,6 +146,16 @@ class TorrentIdTests(unittest.TestCase):
             torrent_id.magnet_ids('https://example.org/not-a-magnet')
         with self.assertRaises(ValueError):
             torrent_id.magnet_ids('magnet:?dn=BigBuckBunny')
+
+    def test_a_torrent_that_has_been_read_does_not_wait_for_the_garbage_collector(self):
+        self.addCleanup(gc.enable)
+        gc.disable()
+        good, *_ = make_v1_single_torrent()
+        for raw in (good, good + b'e'):
+            before = sys.getrefcount(raw)
+            with contextlib.suppress(ValueError):
+                torrent_id.inspect(raw)
+            self.assertEqual(sys.getrefcount(raw), before)
 
     def test_malformed_bencode_rejected(self):
         bad_payloads = [

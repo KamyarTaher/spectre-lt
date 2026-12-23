@@ -3,13 +3,20 @@
 Runs completely without python3-libtorrent installed by testing the pure scheduler,
 FileTarget/ManagedTorrent data structures, and mocked handle interactions.
 """
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
+import sysconfig
 import tempfile
 import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
+from spectre_lt import build_native
 from spectre_lt.config import WIFI_IDLE_DL_LIMIT, Config
 from spectre_lt.engine import (
     BACKGROUND_DL_LIMIT,
@@ -18,6 +25,8 @@ from spectre_lt.engine import (
     MAX_CONNS_SEED,
     MAX_CONNS_WIFI,
     NEXT_DEADLINE_MS,
+    OPENING_SECONDS,
+    OPENING_SLOTS,
     TAIL_WARM_DEADLINE_MS,
     FileTarget,
     LtEngine,
@@ -176,6 +185,7 @@ class EngineUnitTests(unittest.TestCase):
         self.assertEqual(s_wifi['max_out_request_queue'], 48)
         self.assertEqual(s_wifi['download_rate_limit'], WIFI_IDLE_DL_LIMIT)
         self.assertTrue(s_wifi['enable_dht'])
+        self.assertGreater(len({server.split('.')[-2] for server in s_wifi['dht_bootstrap_nodes'].split(',')}), 2)
         self.assertFalse(s_wifi['enable_lsd'])
 
         eth_cfg = Config(
@@ -415,6 +425,78 @@ class EngineUnitTests(unittest.TestCase):
         eng._reconcile_download_limits()
         self.assertEqual(h1.max_connections_applied, MAX_CONNS_DOWNLOAD)
         self.assertEqual(h2.download_limit_applied, BACKGROUND_DL_LIMIT)
+
+        # A film that opens tries more addresses at first, with the native scheduler. Nobody else gets less for it.
+        seeds, eng.direct = h4.max_connections_applied, True
+        eng._reconcile_download_limits()
+        self.assertEqual(h1.max_connections_applied, OPENING_SLOTS)
+        self.assertEqual((h2.max_connections_applied, h3.max_connections_applied, h4.max_connections_applied),
+                         (MAX_CONNS_BACKGROUND, MAX_CONNS_BACKGROUND, seeds))
+        mt1.called_at -= OPENING_SECONDS
+        eng._reconcile_download_limits()
+        self.assertEqual(h1.max_connections_applied, MAX_CONNS_DOWNLOAD)
+        # The same when it is opened again and there is something left to fetch.
+        eng.session, eng._failcount = Mock(), 3
+        eng._call_peers(mt1, h1)
+        self.assertEqual(h1.max_connections_applied, OPENING_SLOTS)
+        eng._wireless = True
+        eng._reconcile_download_limits()
+        self.assertEqual(h1.max_connections_applied, MAX_CONNS_WIFI)
+
+
+class NativeModuleTests(unittest.TestCase):
+    def test_a_missing_module_is_told_from_one_that_does_not_load(self):
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / 'spectre_lt'
+            shutil.copytree(Path(build_native.__file__).parent, package,
+                            ignore=shutil.ignore_patterns('_swarm*.so', '__pycache__'))
+
+            def missing():
+                look = 'import spectre_lt.engine as engine; print(type(engine._swarm_missing).__name__)'
+                return subprocess.run([sys.executable, '-c', look], cwd=folder, env={**os.environ, 'PYTHONPATH': folder},
+                                      capture_output=True, text=True, check=True).stdout.strip()
+
+            # The engine tells how to build it in the one case, and warns in the other.
+            self.assertEqual(missing(), 'ModuleNotFoundError')
+            (package / ('_swarm' + sysconfig.get_config_var('EXT_SUFFIX'))).write_bytes(b'no library')
+            self.assertEqual(missing(), 'ImportError')
+
+    def test_it_is_not_built_for_libtorrent_2_1(self):
+        with patch.object(build_native.subprocess, 'run', return_value=SimpleNamespace(stdout='2.1.3\n')) as run, \
+                self.assertRaisesRegex(SystemExit, 'not available for libtorrent 2.1.3'):
+            build_native.build(Path('/nowhere'))
+        run.assert_called_once()
+
+    def test_it_is_only_built_from_one_set_of_packages(self):
+        # What Python loads, what tells the compiler how that was built, and the headers.
+        library, flags, header = '/usr/lib/libtorrent-rasterbar.so.2.0.10', '/usr/lib/pkgconfig', '/usr/include/libtorrent/version.hpp'
+        versions = {}
+
+        def said(*command):
+            what = ' '.join(command)
+            for part, answer in ((build_native.LOADED, library), ('pcfiledir', flags), ('--libs', '-ltorrent-rasterbar'),
+                                 ('-M', f'null.o: /dev/null {header}'), ('readelf', '  Build ID: 12ab')):
+                if part in what:
+                    return answer
+            if command[:2] == ('dpkg-query', '-S'):
+                if command[2] not in versions:
+                    raise subprocess.CalledProcessError(1, command, stderr=f'no path found matching pattern {command[2]}')
+                return f'{command[2]}-package:amd64: {command[2]}'
+            return versions[command[-1].removesuffix('-package:amd64')]
+
+        with patch.object(build_native, 'said', said):
+            versions.update({library: '2.0.10-1', flags + '/libtorrent-rasterbar.pc': '2.0.10-1', header: '2.0.10-1'})
+            self.assertEqual(build_native.library(), ('12ab', '-ltorrent-rasterbar'))
+            versions[library] = '2.0.10-2'
+            with self.assertRaisesRegex(SystemExit, 'another libtorrent than the one there are headers for'):
+                build_native.library()
+            del versions[library]  # Somebody has built it on their own.
+            with self.assertRaises(subprocess.CalledProcessError):
+                build_native.library()
+
+    def test_the_flags_of_libtorrent_do_not_choose_the_language(self):
+        command = build_native.command(Path('out'), 'id', '-std=c++14 -DTORRENT_LINKING_SHARED -ltorrent-rasterbar')
+        self.assertEqual([part for part in command if part.startswith('-std=')][-1], '-std=c++17')
 
 
 if __name__ == '__main__':

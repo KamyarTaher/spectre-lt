@@ -7,14 +7,18 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import socket
 import stat
+import subprocess
+import sys
 import tempfile
+import textwrap
 import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -462,10 +466,19 @@ class TorrentAndEngineSecurityTests(unittest.TestCase):
         self.assertEqual(_resolve_file_index(ti, 0, 'Season1/Episode02.mkv'), 1)
         # Mistyped/missing file_name MUST raise ValueError (never silently fall back to file 0!).
         with self.assertRaisesRegex(ValueError, 'File not found'):
-            _resolve_file_index(ti, 0, 'Epsiode01.mkv')
+            _resolve_file_index(ti, None, 'Epsiode01.mkv')
         # Ambiguous file_name MUST raise ValueError!
         with self.assertRaisesRegex(ValueError, 'Ambiguous file_name'):
-            _resolve_file_index(ti, 0, 'Episode01.mkv')
+            _resolve_file_index(ti, None, 'Episode01.mkv')
+        with self.assertRaisesRegex(ValueError, 'Ambiguous file_name'):
+            _resolve_file_index(ti, 1, 'Episode01.mkv')
+        # A number settles what the name leaves open: two files of that name, or one that libtorrent has renamed.
+        self.assertEqual(_resolve_file_index(ti, 2, 'Episode01.mkv'), 2)
+        self.assertEqual(_resolve_file_index(ti, 3, 'Unique\u200eSpecial.mkv'), 3)
+        self.assertEqual(_resolve_file_index(ti, 1), 1)
+        self.assertEqual(_resolve_file_index(ti), 0)
+        with self.assertRaisesRegex(ValueError, 'out of range'):
+            _resolve_file_index(ti, 4, 'Epsiode01.mkv')
 
     def test_import_add_manual_claim_and_accept_metadata_security_parity(self):
         raw_pub, h_pub = make_v1_single_torrent(
@@ -711,6 +724,11 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
         self.assertEqual(cfg_cli.sock_path, self.root / 'cli.sock')
         self.assertEqual(cfg_cli.stream_tmp_dir, self.root / 'cli-tmp')
 
+        # What has no flag of its own keeps the value of the environment.
+        cfg_env = _config_from_args(args, env={'SPECTRE_LT_NATIVE_SCHEDULER': 'false', 'SPECTRE_LT_IDLE_DL_LIMIT': '7'})
+        self.assertFalse(cfg_env.native_scheduler)
+        self.assertEqual(cfg_env.idle_dl_limit, 7)
+
     def test_daemon_require_lt_before_lock_and_clean_system_exit(self):
         # Missing libtorrent fails BEFORE creating state_dir or acquiring daemon.lock.
         with patch.object(lt_engine, 'lt', None):
@@ -731,6 +749,60 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
             finally:
                 fcntl.flock(held, fcntl.LOCK_UN)
 
+    def test_limits_of_the_environment_and_other_c_libraries_are_left_alone(self):
+        for libc, environment, calls in (
+            ('glibc', {}, [call(-1, 1 << 20), call(-3, 1 << 20)]),
+            ('glibc', {'MALLOC_MMAP_THRESHOLD_': '1'}, [call(-1, 1 << 20)]),
+            ('', {}, []),
+        ):
+            with self.subTest(libc=libc, environment=environment), patch.dict(os.environ, environment, clear=True), \
+                    patch('spectre_lt.daemon.platform.libc_ver', return_value=(libc, '')), \
+                    patch('spectre_lt.daemon.ctypes.CDLL') as library:
+                lt_daemon._give_memory_back()
+                self.assertEqual(library.return_value.mallopt.mock_calls, calls)
+
+    @unittest.skipUnless(platform.libc_ver()[0] == 'glibc', 'about the memory of glibc')
+    def test_the_daemon_gives_back_what_a_burst_has_used(self):
+        code = textwrap.dedent('''
+            import ctypes, threading
+            from unittest.mock import patch
+            from spectre_lt import daemon
+
+            libc = ctypes.CDLL(None)
+            libc.malloc.restype, libc.free.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+
+            def held():
+                with open('/proc/self/status') as f:
+                    return next(int(line.split()[1]) for line in f if line.startswith('RssAnon'))
+
+            def use(count, size):
+                blocks = [libc.malloc(size) for _ in range(count)]
+                for b in blocks:
+                    ctypes.memset(b, 1, size)
+                for b in blocks:
+                    libc.free(b)
+
+            def burst():
+                use(1, 16 << 20)  # as for a viewer
+                use(1500, 16384)  # as in libtorrent
+
+            class Daemon:
+                def __init__(self, config): pass
+                def start(self): pass
+                def stop(self): pass
+                def serve_forever(self):
+                    before = held()
+                    thread = threading.Thread(target=burst)
+                    thread.start()
+                    thread.join()
+                    print(held() - before)
+
+            with patch.object(daemon, 'LtDaemon', Daemon):
+                daemon.main([])
+        ''')
+        left = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, check=True, timeout=30).stdout
+        self.assertLess(int(left), 4096)  # KiB of 24 MiB
+
     def test_daemon_rpc_input_caps_and_socket_framing(self):
         d = LtDaemon(config=self.cfg)
         d.engine = Mock()
@@ -748,6 +820,8 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
         for bad_to in (float('nan'), float('inf'), float('-inf'), True):
             with self.assertRaises(ValueError):
                 d.dispatch({'cmd': 'claim', 'metadata_timeout': bad_to})
+        d.engine.claim.return_value = None  # Somebody else has just removed it.
+        self.assertEqual(d.dispatch({'cmd': 'claim', 'torrent_b64': ''}), {'ok': False, 'error': 'absent'})
 
         # extra_pieces capped at 256.
         d.dispatch({'cmd': 'need_tail', 'hash': 'a' * 40, 'extra_pieces': list(range(256))})
@@ -926,6 +1000,8 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
         eng.port = 0
         eng._wireless = False
         eng.boot_id = 'test-boot'
+        eng._dht = False
+        eng._checked_early = set()
         eng.torrents = {}
         eng.handle_map = {}
         removed_handles = []
@@ -938,6 +1014,7 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
             # health() must report actual bound session port when configured port == 0.
             h = eng.health()
             self.assertEqual(h['port'], 41234)
+            self.assertFalse(h['dht_enabled'])  # What runs, not what the configuration allows.
 
             # Mistyped requested_file_name on a single-file magnet must reject and clean up.
             class _FakeFS:
@@ -965,6 +1042,7 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
                 intent='play',
                 primary_file_index=0,
                 requested_file_name='DefinitelyWrongName.mkv',
+                requested_file_index=None,
                 cap_bytes=None,
                 error=None,
                 guard_timer=None,

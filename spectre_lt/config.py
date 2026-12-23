@@ -142,6 +142,7 @@ class Config:
     idle_dl_limit: int | None = None
     play_upload_limit: int = PLAY_UPLOAD_RATE_LIMIT
     idle_upload_limit: int = IDLE_UPLOAD_RATE_LIMIT
+    native_scheduler: bool = True  # used where it has been built, see build_native.py
 
     def __post_init__(self):
         mode = (self.network_mode or 'auto').strip().lower()
@@ -201,6 +202,7 @@ class Config:
             idle_dl_limit=idle_dl_limit,
             play_upload_limit=play_up,
             idle_upload_limit=idle_up,
+            native_scheduler=_parse_bool(src.get('SPECTRE_LT_NATIVE_SCHEDULER'), True),
         )
 
     @property

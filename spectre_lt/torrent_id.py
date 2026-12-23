@@ -77,6 +77,8 @@ def _decode(raw):
         return obj, info
     except (IndexError, KeyError, OverflowError) as exc:
         raise ValueError('Malformed bencoded torrent') from exc
+    finally:
+        read = None  # It refers to itself, and with it the torrent would stay until the garbage collector comes.
 
 
 def _reject_symlink_entry(attrs):
@@ -89,6 +91,16 @@ def _reject_symlink_entry(attrs):
         raise ValueError('Torrents containing BEP 47 symlink entries are not allowed')
 
 
+def _tree_files(tree, parts=()):
+    """Every file of a BEP 52 file tree: the parts of its path, and its attributes."""
+    for name, child in tree.items():
+        if isinstance(child, dict):
+            if name:
+                yield from _tree_files(child, (*parts, name))
+            else:
+                yield list(parts), child
+
+
 def _check_no_symlinks(info):
     _reject_symlink_entry(info)
     files = info.get(b'files')
@@ -97,15 +109,8 @@ def _check_no_symlinks(info):
             _reject_symlink_entry(entry)
     file_tree = info.get(b'file tree')
     if isinstance(file_tree, dict):
-        def walk(tree):
-            for name, child in tree.items():
-                if isinstance(child, dict):
-                    if name == b'':
-                        _reject_symlink_entry(child)
-                    else:
-                        walk(child)
-
-        walk(file_tree)
+        for _, attrs in _tree_files(file_tree):
+            _reject_symlink_entry(attrs)
 
 
 def metainfo_files(info):
@@ -125,14 +130,6 @@ def metainfo_files(info):
             return
         yield {'name': b'/'.join(parts).decode('utf-8', 'replace'), 'size': size}
 
-    def walk(tree, parts):
-        for name, child in tree.items():
-            if isinstance(child, dict):
-                if name:
-                    yield from walk(child, [*parts, name])
-                else:
-                    yield from entry(parts, child)
-
     if isinstance(info.get(b'files'), list):
         for f in info[b'files']:
             if isinstance(f, dict):
@@ -140,7 +137,8 @@ def metainfo_files(info):
                 if isinstance(parts, list):
                     yield from entry(parts, f)
     elif isinstance(info.get(b'file tree'), dict):
-        yield from walk(info[b'file tree'], [])
+        for parts, attrs in _tree_files(info[b'file tree']):
+            yield from entry(parts, attrs)
     else:
         yield from entry([info.get(b'name.utf-8') or info.get(b'name')], info)
 
