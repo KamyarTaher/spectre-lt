@@ -17,8 +17,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <future>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -75,13 +75,17 @@ constexpr double unknown_pace = 0.13;   // seconds per block of a peer that has 
 constexpr double unknown_trip = 0.10;   // and its round trip
 constexpr double doubt = 0.3;           // seconds until its first block is late,
 constexpr double patience = 0.5;        // and seconds of silence until those of a peer we know are
-constexpr int longest_rest = 4;         // a peer that refuses or loses requests rests for a second, then 2, 4 ... 16
-constexpr int amends = 64;              // blocks, for one refusal less on its account
+constexpr double settling = 3;          // seconds until nobody expects an answer to a cancelled request any more
+constexpr int longest_rest = 4;         // a peer whose requests come to nothing rests for a second, then 2, 4 ... 16,
+constexpr int amends = 64;              // and one step less for so many blocks
+constexpr double forgetting = 30;       // or seconds
 constexpr int lessons = 8;              // blocks until a peer is well known
 constexpr int growth = 2;               // so many more requests for each block of a new peer
 constexpr int most_blocks = 2000;
 constexpr auto check_every = std::chrono::milliseconds(50);
 constexpr double compare_every = 2;     // seconds, with what libtorrent has of the pieces in the order
+constexpr int most_uncalled = 2;        // failed tries of a piece a peer may have had a part in without having been asked
+constexpr std::size_t most_records = 1000;  // of peers that had a part in the tries of a piece
 
 // Never instantiated. A derived class may name the protected members of its base.
 struct peer_access : lt::peer_connection
@@ -91,6 +95,8 @@ struct peer_access : lt::peer_connection
 	static lt::io_context& context(lt::peer_connection& peer) { return (peer.*(&peer_access::get_context))(); }
 	// What the upload limit lets it send now.
 	static int& quota(lt::peer_connection& peer) { return (peer.*(&peer_access::m_quota))[upload_channel]; }
+	// How many requests libtorrent's own picker wants to have under way at it.
+	static std::uint16_t& queue(lt::peer_connection& peer) { return peer.*(&peer_access::m_desired_queue_size); }
 };
 
 struct range
@@ -98,8 +104,8 @@ struct range
 	int piece, first, end;  // blocks
 };
 
-// Once the plugin has failed, every torrent goes back to libtorrent's own picker within a moment, for good. The engine
-// looks twice a second, and then does without.
+// Once the plugin has failed, every torrent goes back to libtorrent's own picker, for good. The engine looks twice a
+// second, and then does without.
 struct
 {
 	std::mutex mutex;
@@ -116,6 +122,7 @@ void give_up(std::string const& why)
 
 struct swarm;
 
+// A peer, and what becomes of the requests it gets: ours, and those of libtorrent's own picker.
 struct member final : lt::peer_plugin
 {
 	member(std::shared_ptr<swarm> s, lt::peer_connection_handle const& h, lt::peer_connection& p)
@@ -128,34 +135,10 @@ struct member final : lt::peer_plugin
 		round_trip = between(made, steady::now());
 		hurry();
 	}
-	// A request is a few bytes. By default TCP keeps those back until the peer has confirmed the ones before,
-	// which on a busy line takes a tenth of a second.
-	void hurry();
-	// An upload limit is for what others get from us. It does not hold up the 17 bytes of a request or a cancel, nor
-	// what little waits before them. Behind a block for the peer they wait like everything else.
-	void ask(lt::peer_request const& r)
+	bool on_handshake(lt::span<char const> const features) override
 	{
-		auto const before = asked.size();
-		pass();
-		asking = true;
-		peer_access::ask(peer, r);
-		asking = false;
-		// Or else the same block would be asked for again, for ever.
-		if (asked.size() <= before) throw std::runtime_error("a request did not get out");
-	}
-	void cancel(lt::peer_request const& r)
-	{
-		pass();
-		peer_access::cancel(peer, r);
-	}
-	void pass()
-	{
-		// Places in all that was ever put in line for this peer. What has left the line is what was sent.
-		std::int64_t const sent = peer.statistics().total_payload_upload() + peer.statistics().total_protocol_upload();
-		std::int64_t const end = sent + peer.send_buffer_size();
-		if (end - ours > 1000) block = end;  // More than a few short messages came behind our last one.
-		if (block <= sent) peer_access::quota(peer) = std::max(peer_access::quota(peer), int(end - sent) + 17);
-		ours = end + 17;
+		fast = features[7] & 4;
+		return true;
 	}
 	bool on_extension_handshake(lt::bdecode_node const& h) override
 	{
@@ -175,11 +158,25 @@ struct member final : lt::peer_plugin
 	{
 		lt::peer_request what;
 		moment when;
-		int before;  // blocks that had come from this peer by then
+		std::int64_t before;  // blocks that had come from this peer by then
 		bool ours;  // or else libtorrent's own
 		moment passed{};  // the first time it answered a later request instead
-		int failures = 0;  // of the piece since then
+		moment cancelled{};
 	};
+
+	enum class fate { came, refused, choked, cancelled, gone };
+
+	// A request is a few bytes. By default TCP keeps those back until the peer has confirmed the ones before,
+	// which on a busy line takes a tenth of a second.
+	void hurry();
+	void ask(lt::peer_request const& r);
+	void cancel(lt::peer_request const& r);
+	void pass();
+	bool over(lt::peer_request r, fate how, request* found = nullptr);
+	void leave();
+	void give_back();
+	void rest(moment now);
+	void measure(request const& r, moment now);
 
 	bool known() const { return pace > 0; }
 
@@ -193,41 +190,17 @@ struct member final : lt::peer_plugin
 	bool usable(moment const now) const
 	{ return open && now >= rests_until && !stalled(now) && handle.is_interesting() && !handle.is_disconnecting(); }
 
-	// It has no room, or no wish. Somebody else gets the block, and this one is left alone for a while, or it would be
-	// asked for the same block again in the same moment.
-	void rest(moment const now)
-	{
-		if (now < rests_until) return;
-		rests_until = now + std::chrono::seconds(1 << std::min(refusals, longest_rest));
-		++refusals;
-	}
-
 	// Peers answer in order, give or take a few that come from the disk at different times. One that has answered later
 	// requests for a while has lost this one, or never meant to answer.
 	bool lost(request const& q, moment const now) const
 	{ return q.passed != moment{} && between(q.passed, now) > std::max(patience, 4 * per_block()); }
-	// The first of those we have cancelled will hardly come any more.
-	void overlook()
-	{
-		overdue.push_back(dropped.front());
-		dropped.pop_front();
-	}
-	// A cancelled block may still come after its piece has failed, but not after it has failed twice. Or else a peer could
-	// save them up, and spoil one try after the other.
-	void failed(int const piece)
-	{
-		for (auto* const list : {&asked, &dropped, &overdue})
-			for (auto& q : *list) q.failures += static_cast<int>(q.what.piece) == piece;
-		for (auto* const list : {&dropped, &overdue})
-			list->erase(std::remove_if(list->begin(), list->end(), [](request const& q) { return q.failures > 1; }), list->end());
-	}
 	double trip() const { return known() ? nearest : unknown_trip; }
 	double per_block() const { return known() ? pace : unknown_pace; }
 
-	// So many requests may be under way. Those we have cancelled may still be in its queue.
+	// So many requests may be under way. Those that were cancelled may still be in its queue.
 	int depth(double const seconds = under_way) const
 	{
-		int const room = accepts - int(dropped.size());
+		int const room = accepts - int(cancelled.size());
 		if (!known()) return std::min(1, room);
 		// Two round trips, or a far peer never gets going: TCP sends twice as much after each. And two bursts, when it
 		// sends in bursts: an upload limit in libtorrent lets blocks go twice a second. A slow peer is silent between
@@ -236,11 +209,11 @@ struct member final : lt::peer_plugin
 			silence > std::max(0.25, 3 * pace) ? 2 * silence : 0.0});
 		int const blocks = std::max(2, int(std::lround(std::min(time / pace, 1e6))));
 		// A few blocks in a burst say little about the next hundred. Begin like TCP.
-		return std::min({blocks, room, 1 + growth * received});
+		return std::min({blocks, room, 1 + growth * int(std::min<std::int64_t>(received, most_blocks))});
 	}
 
 	// Seconds until one more block would be here.
-	double soonest() const { return std::max(trip(), double(asked.size() + dropped.size() + 1) * per_block()); }
+	double soonest() const { return std::max(trip(), double(asked.size() + cancelled.size() + 1) * per_block()); }
 
 	// Seconds until block number i of those under way should be here. Peers pause for a moment all the time, and
 	// then send everything at once: a block is not late before its peer has been silent for a while.
@@ -248,25 +221,25 @@ struct member final : lt::peer_plugin
 	{
 		double const quiet = between(std::max(last, asked.front().when), now);
 		// What was cancelled before it is mostly on its way and comes first.
-		auto const stale = std::count_if(dropped.begin(), dropped.end(), [&](request const& r) { return r.when <= asked[i].when; });
+		auto const stale = std::count_if(cancelled.begin(), cancelled.end(), [&](request const& r) { return r.when <= asked[i].when; });
 		double const left = std::max(trip() - between(asked[i].when, now), double(stale + long(i) + 1) * per_block() - quiet);
 		return left > 0 ? left : quiet > (known() ? patience : doubt) ? quiet : 0;
 	}
 
-	void measure(request const& r, moment now);
-
 	std::shared_ptr<swarm> owner;
 	lt::peer_connection_handle handle;
 	lt::peer_connection& peer;  // owns this plugin
-	lt::address const address;  // The handle is dead already when the plugin goes.
-	std::deque<request> asked;
-	std::deque<request> dropped;  // cancelled, may come all the same
-	std::deque<request> overdue;  // cancelled long ago: counts for nothing, but was asked for
+	lt::address const address;
+	// Not deques. GCC 15 and later leave out a write that only matters when the second allocation of a push_back fails, and
+	// then a deque points into memory it has given back.
+	std::vector<request> asked;  // under way
+	std::vector<request> cancelled;  // and not answered yet
 	bool open = false;  // unchoked us
+	bool fast = false;  // answers every request, with the block or with a refusal
 	bool asking = false;  // the request that is being sent is ours
 	int accepts = 250;  // requests at once, unless it says otherwise
 	std::int64_t ours = 0, block = 0;  // where our last message ends in the line, and the last block for the peer
-	int received = 0;  // blocks
+	std::int64_t received = 0;  // blocks
 	moment const made = steady::now();
 	double round_trip = 0;  // seconds, 0 when the peer connected to us
 	double nearest = 10;  // seconds, the least a block took
@@ -274,9 +247,10 @@ struct member final : lt::peer_plugin
 	double silence = 0;  // the longest in the last two seconds with blocks under way
 	moment silence_at{}, last{}, busy{};  // busy: since when there has always been a request under way
 	double spent = 0;  // seconds on the first blocks
-	int refusals = 0;  // and lost requests
-	moment rests_until{};
-	std::deque<moment> recent;  // blocks of the last second, since then
+	int steps = 0;  // how long it rests the next time
+	moment rested{}, rests_until{};  // the last time it was sent to rest
+	std::int64_t received_then = 0;
+	std::list<moment> recent;  // blocks of the last second, since then
 };
 
 struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
@@ -287,21 +261,20 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 	{
 		auto const native = h.native_handle();
 		if (!native || h.type() != lt::connection_type::bittorrent) return {};
-		auto const m = std::make_shared<member>(shared_from_this(), h, *native);
-		members.push_back(m.get());
-		native->no_download(leading);
-		m->hurry();  // One that connected to us. The others do it once they are connected.
+		auto const made = std::make_shared<member>(shared_from_this(), h, *native);
+		members.push_back(made.get());
+		native->no_download(reads);
+		made->hurry();  // One that connected to us. The others do it once they are connected.
 		start_clock();
-		return m;
+		return made;
 	}
 
 	void on_piece_pass(lt::piece_index_t const piece) override
 	{
-		if (!order.empty())
+		if (auto const it = pieces.find(static_cast<int>(piece)); it != pieces.end())
 		{
-			auto& p = pieces[static_cast<int>(piece)];
-			p = piece_state{};
-			p.done = true;
+			it->second = piece_state{};
+			it->second.done = true;
 		}
 		spoilt.erase(static_cast<int>(piece));
 		// libtorrent gives a peer a point for each good piece it had a part in, up to 8, but keeps them in four bits,
@@ -324,10 +297,15 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 		int const piece = static_cast<int>(index);
 		auto const it = pieces.find(piece);
 		if (it == pieces.end()) return;  // Nobody wants it any more.
-		auto& again = spoilt[piece];
-		again.from = nullptr;
-		for (auto const& address : it->second.parts) ++again.blame[address];
-		for (auto* const m : members) m->failed(piece);
+		auto& tries = spoilt[piece];
+		tries.from = nullptr;
+		if (tries.records.size() > most_records) tries.records.clear();
+		for (auto const& [address, uncalled] : it->second.parts)
+		{
+			auto& r = tries.records[address];
+			++r.blame;
+			r.uncalled += uncalled;
+		}
 		it->second.failed = true;
 		it->second.parts.clear();
 		for (auto& b : it->second.blocks) b = slot{};
@@ -340,13 +318,7 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 		later([piece, but](swarm& s)
 		{
 			for (auto* const m : s.members)
-			{
-				if (m == but) continue;
-				std::vector<lt::peer_request> gone;
-				for (auto const& q : m->asked)
-					if (static_cast<int>(q.what.piece) == piece) gone.push_back(q.what);
-				for (auto const& r : gone) s.cancel(*m, r);
-			}
+				if (m != but) s.cancel(*m, [&](member::request const& q) { return static_cast<int>(q.what.piece) == piece; });
 		});
 	}
 
@@ -360,75 +332,78 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 		auto const it = spoilt.find(piece);
 		if (it == spoilt.end()) return true;
 		if (pieces[piece].failed) return false;
-		auto& again = it->second;
-		if (!again.from || !again.from->usable(now))
+		auto& tries = it->second;
+		if (!tries.from || !tries.from->usable(now))
 		{
-			auto const* const before = again.from;
-			if (before) ++again.blame[before->address];
-			again.from = nullptr;
+			auto const* const before = std::exchange(tries.from, nullptr);
+			if (before) ++tries.records[before->address].blame;
 			double least = 0;
 			for (auto* const other : members)
 			{
 				if (!other->usable(now) || !other->handle.has_piece(lt::piece_index_t(piece))) continue;
-				int const blame = std::min(20, again.blame[other->address]);
-				double const cost = std::ldexp(other->per_block(), 2 * blame);
-				if (again.from && cost >= least) continue;
-				again.from = other;
+				double const cost = std::ldexp(other->per_block(), 2 * std::min(20, tries.of(other->address).blame));
+				if (tries.from && cost >= least) continue;
+				tries.from = other;
 				least = cost;
 			}
-			if (before) withdraw(piece, again.from);
+			if (before) withdraw(piece, tries.from);
 		}
-		return again.from == &m;
+		return tries.from == &m;
 	}
 
-	// While there is an order, libtorrent asks these peers for nothing by itself. When it cannot write, it asks nobody
-	// for anything until it is told to try again, and so does this plugin.
+	// libtorrent takes a block from whoever sends it, asked or not. Honest peers do that when a cancel comes too late, bad ones
+	// to spoil the next try as well. So a peer is not believed any more once two tries have failed that it had such a part in.
+	bool spoils(member const& m, lt::peer_request const& r)
+	{
+		auto const it = spoilt.find(static_cast<int>(r.piece));
+		auto const* const s = find(r);
+		return it != spoilt.end() && s && !s->here && it->second.of(m.address).uncalled >= most_uncalled;
+	}
+
+	// May we ask for blocks? While there is an order the peers are ours, and libtorrent's own picker rests. A full disk does
+	// not change that. But then libtorrent takes no blocks until the engine tells it to try again.
+	bool asks() const { return reads && !full; }
+
 	void lead()
 	{
-		bool const reads = !order.empty();
-		bool const now = reads && !(handle.flags() & lt::torrent_flags::upload_mode);
-		if (now == leading) return;
-		leading = now;
-		for (auto* const m : members)
+		bool const now = !order.empty(), before = std::exchange(reads, now);
+		full = now && (handle.flags() & lt::torrent_flags::upload_mode);
+		if (now && !before) for (auto* const m : members)
 		{
-			m->peer.no_download(now);
+			m->peer.no_download(true);
 			m->hurry();
-			if (now) continue;
-			// libtorrent knows nothing of our requests, and would ask others for the same blocks.
-			std::vector<lt::peer_request> gone;
-			for (auto const& q : m->asked)
-				if (q.ours) gone.push_back(q.what);
-			for (auto const& r : gone) cancel(*m, r);
-			m->dropped.clear();
-			m->overdue.clear();
-			// What it was blamed for came of mixing peers. From here on libtorrent does not.
-			if (auto* const p = m->peer.peer_info_struct(); p && p->trust_points < 0) p->trust_points = 0;
 		}
-		if (!reads) hand_back();
-	}
-
-	// Nothing stays behind, neither here nor in libtorrent.
-	void hand_back()
-	{
+		if (!asks()) for (auto* const m : members) cancel(*m, [](member::request const& q) { return q.ours; });
+		if (now) return;
 		pieces.clear();
 		spoilt.clear();
 		missing = 0;
-		// libtorrent asks a peer for more when a block of its own comes in, or when the peer has something new. Those with
-		// nothing under way would wait for that forever. A change of what is wanted makes it look at each of them again: of a
-		// piece that is here already, or else of one that is not wanted, it changes nothing in the end.
-		auto const wanted = handle.get_piece_priorities();
-		std::size_t best = 0;
-		for (std::size_t p = 0; p < wanted.size(); ++p)
-		{
-			if (wanted[p] == lt::dont_download) best = p;
-			if (!handle.have_piece(lt::piece_index_t(int(p)))) continue;
-			best = p;
-			break;
-		}
-		if (wanted.empty()) return;
-		lt::piece_index_t const index(static_cast<int>(best));
-		handle.piece_priority(index, wanted[best] == lt::dont_download ? lt::default_priority : lt::dont_download);
-		handle.piece_priority(index, wanted[best]);
+		// What a peer was blamed for came of mixing peers. From here on libtorrent does not.
+		if (before) for (auto* const m : members)
+			if (auto* const p = m->peer.peer_info_struct(); p && p->trust_points < 0) p->trust_points = 0;
+		bool some = false;
+		for (auto* const m : members) some |= let_go(*m);
+		if (some) wake();
+	}
+
+	// libtorrent gets a peer back as soon as none of our requests can be in its queue any more. It knows nothing of them, and
+	// asks at once for as much as the peer takes.
+	bool let_go(member& m)
+	{
+		if (reads || !m.peer.no_download() || !m.cancelled.empty()) return false;
+		m.give_back();
+		return true;
+	}
+
+	// libtorrent asks a peer for more when a block comes in, or when the peer has something new. Those with nothing under way
+	// would wait for that forever. When what is wanted changes, it looks at each of them again. One piece off and on again
+	// is such a change. In a single call: after the first of two, a torrent that lacks nothing else would be finished.
+	void wake()
+	{
+		lt::piece_index_t const piece(0);
+		auto const before = handle.piece_priority(piece);
+		handle.prioritize_pieces(std::vector<std::pair<lt::piece_index_t, lt::download_priority_t>>{
+			{piece, before == lt::dont_download ? lt::default_priority : lt::dont_download}, {piece, before}});
 	}
 
 	// Not from within a call of libtorrent, and never with an exception: that would end the process.
@@ -444,9 +419,28 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 		{
 			if (handle.is_valid()) give_up(std::string("in libtorrent's thread: ") + e.what());  // Or else it was removed.
 			order.clear();
-			try { lead(); }
+			due = false;
+			try { lead(); start_clock(); }
 			catch (std::exception const&) {}
 		}
+	}
+	// Once for all that happens until then.
+	void share_out_soon()
+	{
+		if (!asks() || members.empty() || std::exchange(due, true)) return;
+		later([](swarm& s)
+		{
+			s.due = false;
+			s.share_out();
+		});
+	}
+
+	template <typename Which> void cancel(member& m, Which const& which)
+	{
+		std::vector<lt::peer_request> gone;
+		for (auto const& q : m.asked)
+			if (which(q)) gone.push_back(q.what);
+		for (auto const& r : gone) m.cancel(r);
 	}
 
 	struct slot
@@ -460,12 +454,23 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 		bool done = false;
 		bool failed = false;  // its hash was wrong, and libtorrent has not cleared it yet
 		std::vector<slot> blocks;
-		std::set<lt::address> parts;  // who sent some of it
+		std::map<lt::address, bool> parts;  // who sent some of it, and whether uncalled for
+	};
+	struct record
+	{
+		int blame = 0;  // failed tries it had a part in, and times it gave up
+		int uncalled = 0;  // failed tries it had a part in without having been asked
 	};
 	struct retry
 	{
 		member* from = nullptr;  // the one peer it is fetched from
-		std::map<lt::address, int> blame;  // so many failed attempts with a part of theirs, or given up by them
+		std::map<lt::address, record> records;
+
+		record of(lt::address const& a) const
+		{
+			auto const it = records.find(a);
+			return it != records.end() ? it->second : record{};
+		}
 	};
 
 	void take_order(std::vector<range> wanted, int first);
@@ -475,10 +480,7 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 	lt::peer_request request_for(int piece, int block) const;
 	slot* find(lt::peer_request const& r);
 	bool in_order(lt::peer_request const& r) const;
-	void forget(member& m, lt::peer_request const& r);
-	void cancel(member& m, lt::peer_request const& r);
-	void release(member& m);
-	void arrived(member& m, lt::peer_request const& r);
+	void arrived(member& m, lt::peer_request const& r, bool uncalled);
 	bool give(member& m, moment now);
 	void share_out();
 
@@ -489,79 +491,21 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 	int urgent = 0;  // so many ranges of the order are waited for
 	int missing = 0;  // so many of their blocks, at the last look
 	moment satisfied{};  // when it became none
-	bool leading = false;
+	bool reads = false;  // somebody does
+	bool full = false;  // the disk is
+	bool due = false;  // share_out() is
 	std::shared_ptr<lt::torrent_info const> info;
 	int block_size = 0x4000;
 	std::map<int, retry> spoilt;  // pieces with a wrong hash
 	std::unique_ptr<boost::asio::steady_timer> timer;
 	bool ticking = false;
 	moment compared{};
-	long compared_so_often = 0;
+	long checks = 0, comparisons = 0;
 };
 
 // ---- A peer
 
-member::~member()
-{
-	owner->release(*this);
-	auto& all = owner->members;
-	all.erase(std::remove(all.begin(), all.end(), this), all.end());
-	for (auto& [piece, again] : owner->spoilt)
-		if (again.from == this)
-		{
-			++again.blame[address];
-			again.from = nullptr;
-		}
-}
-
-void member::hurry()
-{
-	lt::error_code ignored;
-	peer.get_socket().set_option(boost::asio::ip::tcp::no_delay(owner->leading), ignored);
-}
-
-bool member::on_unchoke()
-{
-	open = true;
-	// libtorrent only takes note of the unchoke after this call.
-	if (owner->leading) owner->later([](swarm& s) { s.share_out(); });
-	return false;
-}
-
-void member::sent_interested()
-{
-	if (owner->leading) owner->later([](swarm& s) { s.share_out(); });
-}
-
-bool member::on_choke()
-{
-	open = false;
-	owner->release(*this);
-	if (owner->leading) owner->later([](swarm& s) { s.share_out(); });
-	return false;
-}
-
-void member::on_disconnect(lt::error_code const&)
-{
-	open = false;
-	owner->release(*this);
-	if (owner->leading) owner->later([](swarm& s) { s.share_out(); });
-}
-
-// Also for a request of libtorrent's own picker.
-void member::sent_request(lt::peer_request const& r)
-{
-	auto const now = steady::now();
-	if (asked.empty())
-	{
-		busy = now;
-		recent.clear();
-	}
-	asked.push_back({r, now, received, asking});
-	if (auto* const s = owner->find(r)) s->from.push_back(this);
-}
-
-bool take(std::deque<member::request>& list, lt::peer_request const& r, member::request* const found = nullptr)
+bool take(std::vector<member::request>& list, lt::peer_request const& r, member::request* const found = nullptr)
 {
 	auto const it = std::find_if(list.begin(), list.end(), [&](member::request const& q) { return q.what == r; });
 	if (it == list.end()) return false;
@@ -570,54 +514,189 @@ bool take(std::deque<member::request>& list, lt::peer_request const& r, member::
 	return true;
 }
 
-// When libtorrent cancels one itself, for example with a deadline from before there was an order.
-void member::sent_cancel(lt::peer_request const& r)
+member::~member()
 {
-	request found{};
-	if (!take(asked, r, &found)) return;
-	owner->forget(*this, r);
-	if (owner->leading) dropped.push_back(found);  // Nobody counts them otherwise, or ever takes them off the list.
+	leave();
+	auto& all = owner->members;
+	all.erase(std::remove(all.begin(), all.end(), this), all.end());
+	for (auto& [piece, tries] : owner->spoilt)
+		if (tries.from == this) tries.from = nullptr;
 }
 
-// libtorrent also calls it for our own cancel, when the peer lacks the fast extension.
-bool member::on_reject(lt::peer_request const& r)
+void member::hurry()
 {
-	if (take(dropped, r) || !take(asked, r)) return false;
-	owner->forget(*this, r);
-	rest(steady::now());
-	if (owner->leading) owner->later([](swarm& s) { s.share_out(); });
-	return false;
+	lt::error_code ignored;
+	peer.get_socket().set_option(boost::asio::ip::tcp::no_delay(peer.no_download()), ignored);
 }
 
+// libtorrent has it back. In its slow start it wants one more request under way for each block that comes, and ours counted
+// too. So a peer could get work for many seconds at once, and the others none. Now each begins with what it sends in one.
+void member::give_back()
+{
+	if (known()) peer_access::queue(peer) = std::uint16_t(std::min(double(accepts), std::max(2.0, 1 / pace)));
+	peer.no_download(false);
+	hurry();
+}
+
+// An upload limit is for what others get from us. It does not hold up the 17 bytes of a request or a cancel, nor what little
+// waits before them. Behind a block for the peer they wait like everything else.
+void member::pass()
+{
+	// Places in all that was ever put in line for this peer. What has left the line is what was sent.
+	std::int64_t const sent = peer.statistics().total_payload_upload() + peer.statistics().total_protocol_upload();
+	std::int64_t const end = sent + peer.send_buffer_size();
+	if (end - ours > 1000) block = end;  // More than a few short messages came behind our last one.
+	if (block <= sent) peer_access::quota(peer) = std::max(peer_access::quota(peer), int(end - sent) + 17);
+	ours = end + 17;
+}
+
+void member::ask(lt::peer_request const& r)
+{
+	auto const before = asked.size();
+	pass();
+	asking = true;
+	peer_access::ask(peer, r);
+	asking = false;
+	// Or else the same block would be asked for again, for ever.
+	if (asked.size() <= before) throw std::runtime_error("a request did not get out");
+}
+
+void member::cancel(lt::peer_request const& r)
+{
+	pass();
+	peer_access::cancel(peer, r);
+}
+
+// ---- The life of a request. It begins here, also when it is one of libtorrent's own picker,
+
+void member::sent_request(lt::peer_request const& r)
+{
+	auto& s = *owner;
+	auto const now = steady::now();
+	if (asked.empty())
+	{
+		busy = now;
+		recent.clear();
+	}
+	asked.push_back({r, now, received, asking});
+	if (auto* const b = s.find(r)) b->from.push_back(this);
+}
+
+// and it ends here, whatever ends it. Its block is free for others then.
+bool member::over(lt::peer_request const r, fate const how, request* const found)
+{
+	request q{};
+	if (!take(asked, r, &q)) return false;
+	if (auto* const b = owner->find(r)) b->from.erase(std::remove(b->from.begin(), b->from.end(), this), b->from.end());
+	if (found) *found = q;
+	if (how == fate::refused || how == fate::choked) rest(steady::now());
+	// The peer has yet to answer: the block may be on its way, or the request still in its queue. A choke empties that, but
+	// with the fast extension it says so for each. While nobody reads, libtorrent keeps account of its own.
+	if ((how == fate::cancelled || (how == fate::choked && fast)) && (owner->reads || q.ours))
+	{
+		q.cancelled = steady::now();
+		cancelled.push_back(q);
+	}
+	return true;
+}
+
+// The block has come: for this request, for one that was cancelled too late, or for none that we know of.
 bool member::on_piece(lt::peer_request const& r, lt::span<char const>)
 {
+	auto& s = *owner;
 	auto const now = steady::now();
 	request found{};
 	// Cancelled too late and asked for again: this answers the first of the two. The other one is cancelled below.
-	bool const wanted = take(dropped, r, &found) || take(asked, r, &found);
-	if (!wanted && !take(overdue, r) && owner->spoilt.count(static_cast<int>(r.piece)))
+	bool const late = take(cancelled, r, &found), wanted = !late && over(r, fate::came, &found);
+	if (!wanted && s.spoils(*this, r))
 	{
-		// Somebody has spoilt this piece before, and nobody asked this peer for the block. It goes before libtorrent takes it.
 		handle.disconnect(lt::errors::invalid_piece, lt::operation_t::bittorrent, lt::peer_connection_interface::failure);
 		return false;
 	}
-	if (wanted)
+	if (wanted || late)
 	{
 		measure(found, now);
-		// What was cancelled before this one will not come, and not every peer says so.
-		while (!dropped.empty() && dropped.front().when < found.when) overlook();
 		for (auto& q : asked)
 			if (q.when < found.when && q.passed == moment{}) q.passed = now;
-		// libtorrent keeps its own account. Nobody else would clear up here while nobody reads.
-		while (!owner->leading && !asked.empty() && asked.front().passed != moment{} && lost(asked.front(), now))
-			asked.pop_front();
+		// Without a word about it, a peer has thrown away what was cancelled before this one.
+		if (!fast) cancelled.erase(std::remove_if(cancelled.begin(), cancelled.end(),
+			[&](request const& q) { return q.when < found.when; }), cancelled.end());
 	}
-	owner->arrived(*this, r);
-	if (owner->leading) owner->guarded([this, now](swarm& s)
-	{
-		while (int(asked.size()) < depth() && s.give(*this, now)) {}
-	});
+	s.arrived(*this, r, !wanted && !late);
+	s.let_go(*this);
+	while (int(asked.size()) < depth() && s.give(*this, now)) {}
 	return false;
+}
+
+// It was cancelled, by us or by libtorrent.
+void member::sent_cancel(lt::peer_request const& r)
+{
+	over(r, fate::cancelled);
+}
+
+// The peer refuses it, or confirms a cancel.
+bool member::on_reject(lt::peer_request const& r)
+{
+	auto& s = *owner;
+	if (!fast) return false;  // The peer cannot say that. libtorrent does, with each cancel and after a choke.
+	if (!take(cancelled, r)) over(r, fate::refused);
+	s.let_go(*this);
+	s.share_out_soon();
+	return false;
+}
+
+// The peer refuses all of them,
+bool member::on_choke()
+{
+	auto& s = *owner;
+	open = false;
+	while (!asked.empty()) over(asked.front().what, fate::choked);
+	if (!fast) cancelled.clear();
+	s.let_go(*this);
+	s.share_out_soon();
+	return false;
+}
+
+// or is gone.
+void member::on_disconnect(lt::error_code const&)
+{
+	auto& s = *owner;
+	open = false;
+	leave();
+	s.share_out_soon();
+}
+
+void member::leave()
+{
+	while (!asked.empty()) over(asked.front().what, fate::gone);
+	cancelled.clear();
+}
+
+// A request came to nothing, and it was the peer's doing: it refused it, choked us, lost it or fell silent. Somebody else gets
+// the block, and this one is left alone for a second. Or else it would be asked for the same block again in the same
+// moment, as fast as it can refuse. Each time it takes twice as long.
+void member::rest(moment const now)
+{
+	if (!owner->reads || now < rests_until) return;
+	auto const better = (received - received_then) / amends + std::int64_t(between(rested, now) / forgetting);
+	steps = int(std::max<std::int64_t>(0, steps - better));
+	rests_until = now + std::chrono::seconds(1 << steps);
+	steps = std::min(steps + 1, longest_rest);
+	rested = now;
+	received_then = received;
+}
+
+bool member::on_unchoke()
+{
+	auto& s = *owner;
+	open = true;
+	s.share_out_soon();  // libtorrent only takes note of the unchoke after this call.
+	return false;
+}
+
+void member::sent_interested()
+{
+	owner->share_out_soon();
 }
 
 void member::measure(request const& r, moment const now)
@@ -633,14 +712,13 @@ void member::measure(request const& r, moment const now)
 		silence_at = now;
 	}
 	// So many blocks came since it was asked, itself included. What was cancelled may be among them, or not.
-	int const came = std::max(1, ++received - r.before);
-	if (refusals > 0 && received % amends == 0) --refusals;
+	auto const came = double(std::max<std::int64_t>(1, ++received - r.before));
 	if (received <= lessons)
 	{
 		// The first blocks spend most of their time on the way. What counts is how long the peer was busy with
 		// each: since the one before, or since the request could have come back.
 		spent += std::max(0.0003, std::min(between(last, now), waited - std::min(round_trip, 0.8 * waited)));
-		pace = spent / received;
+		pace = spent / double(received);
 	}
 	else pace = (3 * pace + waited / came) / 4;
 	last = now;
@@ -676,40 +754,15 @@ bool swarm::in_order(lt::peer_request const& r) const
 		{ return w.piece == piece && w.first <= block && block < w.end; });
 }
 
-void swarm::forget(member& m, lt::peer_request const& r)
+void swarm::arrived(member& m, lt::peer_request const& r, bool const uncalled)
 {
-	auto* const s = find(r);
-	if (!s) return;
-	s->from.erase(std::remove(s->from.begin(), s->from.end(), &m), s->from.end());
-}
-
-// A peer that has sent the block already is not to blame.
-void swarm::cancel(member& m, lt::peer_request const& r)
-{
-	member::request found{};
-	if (!take(m.asked, r, &found)) return;
-	forget(m, r);
-	m.cancel(r);
-	m.dropped.push_back(found);
-}
-
-void swarm::release(member& m)
-{
-	for (auto const& q : m.asked) forget(m, q.what);
-	for (auto* const list : {&m.dropped, &m.asked})
-	{
-		if (leading) m.overdue.insert(m.overdue.end(), list->begin(), list->end());
-		list->clear();
-	}
-}
-
-void swarm::arrived(member& m, lt::peer_request const& r)
-{
-	auto* const s = find(r);
-	if (!s) return;
-	s->here = true;
-	pieces[static_cast<int>(r.piece)].parts.insert(m.address);
-	for (auto* const other : std::exchange(s->from, {})) cancel(*other, r);
+	auto const it = pieces.find(static_cast<int>(r.piece));
+	auto* const b = find(r);
+	if (!b || b->here) return;  // libtorrent has it already.
+	it->second.parts[m.address] |= uncalled;
+	if (it->second.failed) return;  // It may have cleared the piece since, or not. The next look tells.
+	b->here = true;
+	for (auto* const other : std::exchange(b->from, {})) other->cancel(r);
 }
 
 // Takes over what libtorrent has of the pieces in the order: of the new ones, or of all. After the first look
@@ -726,7 +779,7 @@ void swarm::compare(bool const all)
 	std::sort(open.begin(), open.end());
 	open.erase(std::unique(open.begin(), open.end()), open.end());
 	if (open.empty()) return;
-	++compared_so_often;
+	++comparisons;
 	auto const partial = handle.get_download_queue();
 	auto const& files = info->files();
 	for (int const piece : open)
@@ -791,79 +844,67 @@ void swarm::take_order(std::vector<range> const wanted, int const first)
 	}
 	if (given_up.yes) order.clear();
 	lead();
-	if (order.empty()) return;
+	if (order.empty()) return start_clock();
 	// What is not in the order any more is looked up again when it comes back.
 	std::set<int> here;
 	for (auto const& w : order) here.insert(w.piece);
 	for (auto it = pieces.begin(); it != pieces.end();) it = here.count(it->first) ? std::next(it) : pieces.erase(it);
 	for (auto it = spoilt.begin(); it != spoilt.end();) it = here.count(it->first) ? std::next(it) : spoilt.erase(it);
 	compare(false);
-	if (leading) for (auto* const m : members)
-	{
-		// What nobody wants any more.
-		std::vector<lt::peer_request> gone;
-		for (auto const& q : m->asked)
-			if (!in_order(q.what)) gone.push_back(q.what);
-		for (auto const& r : gone) cancel(*m, r);
-	}
+	if (asks()) for (auto* const m : members)  // What nobody wants any more.
+		cancel(*m, [&](member::request const& q) { return !in_order(q.what); });
 	share_out();
 	start_clock();
 }
 
+// It runs while somebody reads, and until libtorrent has all its peers back. Without a peer there is nothing to do.
 void swarm::start_clock()
 {
-	if (order.empty() || members.empty() || std::exchange(ticking, true)) return;
+	if (ticking || members.empty() || (!reads && std::none_of(members.begin(), members.end(),
+		[](member const* const m) { return m->peer.no_download(); }))) return;
 	if (!timer) timer = std::make_unique<boost::asio::steady_timer>(peer_access::context(members.front()->peer));
-	check();
-}
-
-// Finds blocks that are late while no other peer has anything to do.
-void swarm::check()
-{
 	timer->expires_after(check_every);
 	timer->async_wait([weak = weak_from_this()](boost::system::error_code const& e)
 	{
-		auto const self = weak.lock();
-		if (e || !self) return;
-		// Without a peer there is nothing to do. The next one starts it again.
-		if (self->order.empty() || self->members.empty())
+		if (auto const self = weak.lock(); self && !e) self->guarded([](swarm& s)
 		{
-			self->ticking = false;
-			return;
-		}
-		self->guarded([](swarm& s)
-		{
-			if (given_up.yes) s.order.clear();
-			s.lead();
-			if (!s.leading) return;
-			auto const now = steady::now();
-			for (auto* const m : s.members)
-			{
-				while (!m->dropped.empty() && between(m->dropped.front().when, now) > 3) m->overlook();
-				while (!m->overdue.empty() && between(m->overdue.front().when, now) > 30) m->overdue.pop_front();
-				std::vector<lt::peer_request> gone;
-				for (auto const& q : m->asked)
-					if (m->lost(q, now)) gone.push_back(q.what);
-				if (!gone.empty()) m->rest(now);
-				// It has said nothing for so long. Later it gets another chance, like a new one.
-				if (!m->asked.empty() && between(std::max(m->last, m->asked.front().when), now) > 10)
-				{
-					for (auto const& q : m->asked) gone.push_back(q.what);
-					m->pace = m->spent = 0;
-					m->received = 0;
-				}
-				for (auto const& r : gone) s.cancel(*m, r);
-			}
-			if (between(s.compared, now) > compare_every
-				|| std::any_of(s.pieces.begin(), s.pieces.end(), [](auto const& p) { return p.second.failed; }))
-			{
-				s.compared = now;
-				s.compare(true);
-			}
-			s.share_out();
+			s.ticking = false;
+			s.check();
+			s.start_clock();
 		});
-		self->check();
 	});
+	ticking = true;
+}
+
+void swarm::check()
+{
+	++checks;
+	auto const now = steady::now();
+	for (auto* const m : members)
+	{
+		m->cancelled.erase(m->cancelled.begin(), std::find_if(m->cancelled.begin(), m->cancelled.end(),
+			[&](member::request const& q) { return between(q.cancelled, now) <= settling; }));
+		// Requests that come to nothing. One that has said nothing for so long gets another chance later, like a new one.
+		bool const silent = !m->asked.empty() && between(std::max(m->last, m->asked.front().when), now) > 10;
+		bool const lost = std::any_of(m->asked.begin(), m->asked.end(), [&](member::request const& q) { return m->lost(q, now); });
+		if (!asks() || (!silent && !lost)) continue;
+		cancel(*m, [&](member::request const& q) { return silent || m->lost(q, now); });
+		m->rest(now);
+		if (!silent) continue;
+		m->pace = m->spent = 0;
+		m->received = m->received_then = 0;
+	}
+	if (given_up.yes) order.clear();
+	lead();
+	if (!asks()) return;
+	// Also to see when libtorrent has cleared a piece that has failed.
+	if (between(compared, now) > compare_every
+		|| std::any_of(pieces.begin(), pieces.end(), [](auto const& p) { return p.second.failed; }))
+	{
+		compared = now;
+		compare(true);
+	}
+	share_out();
 }
 
 // Asks this peer for one more block: the first in the order that a reader waits for and nobody was asked for. When there
@@ -871,7 +912,7 @@ void swarm::check()
 // nothing for it. Counts what is still missing on the way.
 bool swarm::give(member& m, moment const now)
 {
-	if (!m.usable(now)) return false;
+	if (!asks() || !m.usable(now)) return false;
 	double const mine = m.soonest();
 	auto const has = [&](member const& who, int const piece) { return may(who, piece, now); };
 	auto const ask = [&](int const piece, int const block)
@@ -952,14 +993,14 @@ bool swarm::give(member& m, moment const now)
 		{
 			// Two at a time. When both are late, the first one has had its chance.
 			auto const& from = pieces[piece].blocks[std::size_t(block)].from;
-			if (from.size() > 1) cancel(*from.front(), request_for(piece, block));
+			if (from.size() > 1) from.front()->cancel(request_for(piece, block));
 			return ask(piece, block);
 		}
 	}
 	// A reader that goes on has moved the order within milliseconds. Many jump as soon as they have what they wanted.
 	if (!missing && between(satisfied, now) < pause) return false;
 	// Whoever has a long queue cannot take over a late block, and has much to finish at the next jump.
-	if (missing ? double(m.asked.size() + m.dropped.size()) * m.per_block() > aside
+	if (missing ? double(m.asked.size() + m.cancelled.size()) * m.per_block() > aside
 		: int(m.asked.size()) >= m.depth(read_ahead)) return false;
 	// A slow peer reads ahead where it is still in time when the reader gets there at full speed, or as far as it goes.
 	double rate = 0;
@@ -988,7 +1029,7 @@ bool swarm::give(member& m, moment const now)
 // One block at a time, always to the peer that would deliver it first.
 void swarm::share_out()
 {
-	if (!leading) return;
+	if (!asks()) return;
 	auto const now = steady::now();
 	std::vector<member*> able;
 	for (auto* const m : members)
@@ -1023,6 +1064,7 @@ std::string failure()
 	std::lock_guard<std::mutex> lock(given_up.mutex);
 	return given_up.why;
 }
+
 
 void check_that_it_works() { if (given_up.yes) throw std::runtime_error(failure()); }
 
@@ -1101,7 +1143,7 @@ void read_order(lt::torrent_handle handle, boost::python::list const& ranges, in
 	catch (lt::system_error const&) {}  // The torrent is gone.
 }
 
-// What the plugin holds of a torrent, for tests and for whoever looks for a leak. Waits for the network thread.
+// What the plugin holds of a torrent, for tests and for whoever looks for a leak. Waits for libtorrent's thread.
 boost::python::dict look(lt::torrent_handle handle)
 {
 	auto const answer = std::make_shared<std::promise<std::map<std::string, long>>>();
@@ -1112,11 +1154,12 @@ boost::python::dict look(lt::torrent_handle handle)
 		if (auto const s = find_swarm(h))
 		{
 			held = {{"order", s->order.size()}, {"pieces", s->pieces.size()}, {"spoilt", s->spoilt.size()},
-				{"ticking", s->ticking}, {"compared", s->compared_so_often}};
+				{"ticking", s->ticking}, {"checks", s->checks}, {"compared", s->comparisons}};
 			for (auto const* const m : s->members)
 			{
-				held["cancelled"] += long(m->dropped.size() + m->overdue.size());
+				held["cancelled"] += long(m->cancelled.size());
 				held["ours"] += long(std::count_if(m->asked.begin(), m->asked.end(), [](auto const& q) { return q.ours; }));
+				held["peers"] += m->peer.no_download();
 			}
 		}
 		answer->set_value(held);

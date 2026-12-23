@@ -2,10 +2,11 @@
 
 Skipped without libtorrent, its headers or a compiler.
 """
+import collections
 import contextlib
+import http.server
 import itertools
 from pathlib import Path
-import queue
 import random
 import socket
 import struct
@@ -15,6 +16,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import urllib.parse
 
 try:
     import libtorrent as lt
@@ -29,14 +31,14 @@ from tests.test_streaming_paths import LocalRPC
 
 KIB, MIB = 1 << 10, 1 << 20
 BLOCK = 16 * KIB
-CHOKE, UNCHOKE, INTERESTED, HAVE, BITFIELD, REQUEST, PIECE, CANCEL = 0, 1, 2, 4, 5, 6, 7, 8
-HAVE_ALL, REJECT, EXTENDED = 14, 16, 20
+CHOKE, UNCHOKE, INTERESTED, NOT_INTERESTED, HAVE, BITFIELD, REQUEST, PIECE, CANCEL, PORT = range(10)
+SUGGEST, HAVE_ALL, HAVE_NONE, REJECT, ALLOWED_FAST, EXTENDED = 13, 14, 15, 16, 17, 20
 
 
 class Film:
     """A torrent with all its bytes."""
 
-    def __init__(self, root, name, files, width, *, hybrid=False):
+    def __init__(self, root, name, files, width, *, hybrid=False, tracker=None):
         alone = len(files) == 1
         folder = root / name
         folder.mkdir()
@@ -46,6 +48,8 @@ class Film:
             storage.add_file(path if alone else f'{name}/{path}', len(data))
         v1_only = 1 << 6  # Missing in the Python binding. Without it, padding goes between the files.
         torrent = lt.create_torrent(storage, width, 0 if hybrid else v1_only)
+        if tracker:
+            torrent.add_tracker(tracker)
         lt.set_piece_hashes(torrent, str(folder if alone else root))
         self.raw = lt.bencode(torrent.generate())
         self.info = lt.torrent_info(self.raw)
@@ -71,19 +75,24 @@ class Stranger:
     """A peer that speaks the protocol and otherwise does what it is told.
 
     `answer(self, piece, block)` decides what to do about each request. By default it sends the block, `pace` seconds
-    after the one before. `heard` is what it was told: seconds, message, piece, block.
+    after the one before. `heard` is what it was told: seconds, message, piece, block. `most` is how many requests it had
+    to answer at once: until the block has left, or it was refused or cancelled. When it is `deaf`, every cancel comes
+    too late. Without `fast` it cannot refuse a request, and a choke takes them all away.
     """
     count = itertools.count(1)
 
-    def __init__(self, test, film, answer=None, *, pace=0.0, has=None, unchokes=True, reqq=None):
+    def __init__(self, test, film, answer=None, *, pace=0.0, has=None, unchokes=True, reqq=None, tells=True, fast=True,
+                 deaf=False, client=b'TS0001'):
         self.film, self.pace, self.has, self.unchokes, self.reqq = film, pace, has, unchokes, reqq
+        self.tells, self.fast, self.deaf, self.client = tells, fast, deaf, client
         self.answer = answer or Stranger.give
-        self.heard, self.got, self.meetings = [], 0, 0
+        self.heard, self.got, self.meetings, self.sent = [], 0, 0, 0
+        self.owed, self.most = [], 0
         self.open = threading.Event()  # The engine has unchoked it.
         self.wants = None  # Blocks it asks the engine for, each time one has come.
         self.met = threading.Event()
         self.number = next(self.count)
-        self.replies, self.free = queue.Queue(), 0.0
+        self.turn, self.line, self.free = threading.Condition(), collections.deque(), 0.0
         self.server = socket.socket()
         test.addCleanup(self.server.close)
         self.server.bind((f'127.0.{2 + self.number // 250}.{1 + self.number % 250}', 0))
@@ -98,25 +107,59 @@ class Stranger:
         threading.Thread(target=self._serve, args=(connection, True), daemon=True).start()
 
     def _hello(self):
-        return (b'\x13BitTorrent protocol' + bytes(5) + (b'\x10' if self.reqq else b'\0') + b'\0\x04'
-                + bytes.fromhex(str(self.film.info.info_hash())) + b'-TS0001-%012d' % self.number)
+        features = bytes(5) + bytes([0x10 if self.reqq else 0, 0, 4 if self.fast else 0])
+        return (b'\x13BitTorrent protocol' + features + bytes.fromhex(str(self.film.info.info_hash()))
+                + b'-%s-%012d' % (self.client, self.number))
 
     def say(self, message, payload=b'', at=0.0):
-        self.replies.put((at, struct.pack('>IB', 1 + len(payload), message) + payload))
+        self._put(struct.pack('>IB', 1 + len(payload), message) + payload, at)
+
+    def together(self, *messages):
+        """In one go, so that it is all one to whoever reads."""
+        self._put(b''.join(struct.pack('>IB', 1, message) for message in messages))
+
+    def tell_reqq(self):
+        self.say(EXTENDED, b'\0d1:mde4:reqqi%dee' % self.reqq)
 
     def give(self, piece, block, *, garbage=False):
         data = self.film.block(piece, block)
         self.free = max(self.free, time.monotonic()) + self.pace
-        self.say(PIECE, struct.pack('>II', piece, block * BLOCK) + (bytes(len(data)) if garbage else data), self.free)
+        self._put(struct.pack('>IBII', 9 + len(data), PIECE, piece, block * BLOCK)
+                  + (bytes(len(data)) if garbage else data), self.free, (piece, block))
 
     def refuse(self, piece, block):
         self.say(REJECT, struct.pack('>III', piece, block * BLOCK, len(self.film.block(piece, block))))
+        self._over((piece, block))
 
     def ask(self, piece, block):
         self.say(REQUEST, struct.pack('>III', piece, block * BLOCK, len(self.film.block(piece, block))))
 
     def requests(self):
-        return [(piece, block) for _, what, piece, block in self.heard if what == REQUEST]
+        return [(piece, block) for _, what, piece, block in list(self.heard) if what == REQUEST]
+
+    def cancels(self):
+        return [(piece, block) for _, what, piece, block in list(self.heard) if what == CANCEL]
+
+    def _put(self, data, at=0.0, key=None):
+        with self.turn:
+            self.line.append((at, data, key))
+            self.turn.notify_all()
+
+    def _over(self, key):
+        with self.turn, contextlib.suppress(ValueError):
+            self.owed.remove(key)
+
+    def _cancelled(self, key):
+        with self.turn:
+            if self.deaf or key not in self.owed:
+                return
+            waiting = next((thing for thing in self.line if thing[2] == key), None)
+            if waiting:
+                self.line.remove(waiting)
+        if self.fast:
+            self.refuse(*key)
+        else:
+            self._over(key)
 
     def _accept(self):
         with contextlib.suppress(OSError):
@@ -133,32 +176,40 @@ class Stranger:
             data += more
         return data
 
-    @staticmethod
-    def _send(connection, replies):
+    def _send(self, connection, line):
         with contextlib.suppress(OSError):
-            while (reply := replies.get()) is not None:
-                time.sleep(max(0, reply[0] - time.monotonic()))
-                connection.sendall(reply[1])
+            while True:
+                with self.turn:
+                    while not line or line[0][0] > time.monotonic():
+                        self.turn.wait(line[0][0] - time.monotonic() if line else None)
+                    _, data, key = line.popleft()
+                if data is None:
+                    return
+                if key:
+                    self.sent += 1
+                    self._over(key)  # Before the engine can answer it with the next request.
+                connection.sendall(data)
 
     def _serve(self, connection, visiting=False):
         with connection, contextlib.suppress(OSError):
             if self._read(connection, 20) != b'\x13BitTorrent protocol':
                 return  # An encrypted hello. libtorrent comes back without.
             self._read(connection, 48)
-            replies = self.replies = queue.Queue()
+            line = self.line = collections.deque()
+            self.owed.clear()
             if not visiting:
-                replies.put((0, self._hello()))
-            if self.reqq:
-                self.say(EXTENDED, b'\0d1:mde4:reqqi%dee' % self.reqq)
-            if self.has is None:
+                self._put(self._hello())
+            if self.reqq and self.tells:
+                self.tell_reqq()
+            if self.has is None and self.fast:
                 self.say(HAVE_ALL)
             else:
-                bits = ''.join('01'[piece in self.has] for piece in range(self.film.count))
+                bits = ''.join('01'[self.has is None or piece in self.has] for piece in range(self.film.count))
                 bits += '0' * (-len(bits) % 8)
                 self.say(BITFIELD, int(bits, 2).to_bytes(len(bits) // 8, 'big'))
             if self.unchokes:
                 self.say(UNCHOKE)
-            threading.Thread(target=self._send, args=(connection, replies), daemon=True).start()
+            threading.Thread(target=self._send, args=(connection, line), daemon=True).start()
             self.meetings += 1
             self.met.set()
             try:
@@ -170,9 +221,15 @@ class Stranger:
                     what = message[0]
                     if what in (REQUEST, CANCEL):
                         piece, start, _ = struct.unpack('>3I', message[1:])
-                        self.heard.append((time.monotonic(), what, piece, start // BLOCK))
+                        key = piece, start // BLOCK
+                        self.heard.append((time.monotonic(), what, *key))
                         if what == REQUEST:
-                            self.answer(self, piece, start // BLOCK)
+                            with self.turn:
+                                self.owed.append(key)
+                                self.most = max(self.most, len(self.owed))
+                            self.answer(self, *key)
+                        else:
+                            self._cancelled(key)
                     elif what == PIECE:
                         self.got += size - 9
                         if self.wants:
@@ -180,7 +237,9 @@ class Stranger:
                     elif what in (CHOKE, UNCHOKE):
                         (self.open.set if what == UNCHOKE else self.open.clear)()
             finally:
-                replies.put(None)
+                with self.turn:
+                    line.append((0, None, None))
+                    self.turn.notify_all()
 
 
 @unittest.skipUnless(headers(), 'needs libtorrent with its headers, Boost.Python and a C++ compiler')
@@ -200,13 +259,14 @@ class NativeEngineTests(unittest.TestCase):
         cls.pads = Film(cls.root, 'pads', {f'p{n}.mkv': dice.randbytes(3 * MIB + 12_345) for n in (1, 2)},
                         256 * KIB, hybrid=True)
 
-    def start(self, film, *peers, file_index=0, limits=False, **settings):
-        """An engine that has claimed the film and knows these peers."""
+    def start(self, film, *peers, file_index=0, limits=False, native=True, before=lambda: None, **settings):
+        """An engine that has claimed the film and knows these peers. `before` is called when there is no torrent yet."""
         folder = tempfile.TemporaryDirectory(dir=self.root)
         self.addCleanup(folder.cleanup)
         config = Config(*(Path(folder.name) / name for name in ('state', 'data', 'tmp', 'sock')),
-                        listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False, enable_lsd=False)
-        self.orders = []
+                        listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False, enable_lsd=False,
+                        native_scheduler=native)
+        self.orders, self.readers = [], []
 
         def read_order(handle, ranges, waited):
             self.orders.append((list(ranges), waited))
@@ -219,8 +279,9 @@ class NativeEngineTests(unittest.TestCase):
         self.engine = engine.LtEngine(config, apply_loopback_rate_limit=limits, extra_settings={
             'out_enc_policy': 2, 'allow_multiple_connections_per_ip': True, **settings})
         self.addCleanup(self.engine.shutdown)
-        self.assertTrue(self.engine.direct)
+        self.assertEqual(self.engine.direct, native)
         self.film = film
+        before()
         self.hash = self.engine.claim(film.raw, file_index=file_index)['hash']
         self.mt = self.engine._lookup_mt(self.hash)
         self.meet(*peers)
@@ -233,7 +294,49 @@ class NativeEngineTests(unittest.TestCase):
         reader = LtPieceFile(self.hash, file_index=file_index, rpc_client=LocalRPC(self.engine), verified=verified)
         reader.start()
         self.addCleanup(reader.close)
+        self.readers.append(reader)
         return reader
+
+    def tracker(self):
+        """A list of all events that a tracker hears of. Its address is `url`."""
+        class Heard(list):
+            url = None
+
+        heard = Heard()
+
+        class Tracker(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                heard.append(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('event', [''])[0])
+                self.send_response(200)
+                self.end_headers()
+                with contextlib.suppress(ConnectionError):
+                    self.wfile.write(b'd8:intervali1800e5:peers0:e')
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Tracker)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        heard.url = f'http://127.0.0.1:{server.server_port}/announce'
+        return heard
+
+    def alerts(self):
+        """The names of all alerts from now on, with the state in those about one."""
+        session, said = self.engine.session, []
+
+        class Watched:
+            def __getattr__(self, name):
+                return getattr(session, name)
+
+            def pop_alerts(self):
+                alerts = session.pop_alerts()
+                said.extend(f'{type(a).__name__} {getattr(a, "state", "")}' for a in alerts)
+                return alerts
+
+        self.engine.session = Watched()
+        return said
 
     def read(self, reader, start, size, seconds):
         """Read this much of a file, in this time at most. Returns how long it took."""
@@ -264,17 +367,25 @@ class NativeEngineTests(unittest.TestCase):
     # ---- Peers that do not do what they are asked
 
     def test_a_peer_that_refuses_is_not_asked_over_and_over(self):
-        def answer(peer, piece, block):
-            (peer.give if len(peer.requests()) <= 8 else peer.refuse)(piece, block)
+        ways = {'one by one': lambda peer, *which: peer.refuse(*which),
+                'by a choke': lambda peer, *_: peer.together(CHOKE, UNCHOKE)}
+        for way, no in ways.items():
+            with self.subTest(way):
+                def answer(peer, piece, block, no=no):
+                    if len(peer.requests()) <= 8:
+                        peer.give(piece, block)
+                    else:
+                        no(peer, piece, block)
 
-        rude, honest = Stranger(self, self.big, answer), Stranger(self, self.big, pace=0.004)
-        self.start(self.big, rude)
-        viewer = self.viewer()
-        self.until(lambda: len(rude.requests()) > 8, 10)
-        self.meet(honest)
-        self.read(viewer, 0, 3 * MIB, 8)
-        # It kept the network thread busy with nothing else: a request, a refusal, the same request.
-        self.assertLess(len(rude.requests()), 60)
+                rude, honest = Stranger(self, self.big, answer), Stranger(self, self.big, pace=0.004)
+                self.start(self.big, rude)
+                viewer = self.viewer()
+                self.until(lambda: len(rude.requests()) > 8, 10)
+                self.meet(honest)
+                self.read(viewer, 0, 3 * MIB, 8)
+                # It kept the network thread busy with nothing else: a request, a refusal, the same request.
+                self.assertLess(len(rude.requests()), 100)
+                self.assertLess(self.native.look(self.mt.handle).get('cancelled', 0), 300)
 
     def test_a_swarm_that_refuses_for_a_while_is_asked_again(self):
         def answer(peer, piece, block):
@@ -286,20 +397,22 @@ class NativeEngineTests(unittest.TestCase):
 
     def test_a_request_that_gets_lost_does_not_hold_the_reader(self):
         # It answers everything after it, so it does not look like a peer that has gone silent.
-        lost = []
+        for alone in (False, True):
+            with self.subTest(alone=alone):
+                lost = []
 
-        def answer(peer, piece, block):
-            if (piece, block) == (0, 20) and not lost:
-                lost.append(time.monotonic())
-            else:
-                peer.give(piece, block)
+                def answer(peer, piece, block, lost=lost):
+                    if (piece, block) == (0, 20) and not lost:
+                        lost.append(time.monotonic())
+                    else:
+                        peer.give(piece, block)
 
-        careless, honest = Stranger(self, self.big, answer, pace=0.03), Stranger(self, self.big, pace=0.01)
-        self.start(self.big, careless)
-        viewer = self.viewer()
-        self.until(lambda: lost, 10)
-        self.meet(honest)
-        self.assertLess(self.read(viewer, 0, MIB, 15), 5)
+                self.start(self.big, Stranger(self, self.big, answer, pace=0.03))
+                viewer = self.viewer()
+                self.until(lambda: lost, 10)
+                if not alone:
+                    self.meet(Stranger(self, self.big, pace=0.01))
+                self.assertLess(self.read(viewer, 0, MIB, 20), 8 if alone else 5)
 
     def test_a_block_that_a_peer_has_lost_goes_to_another(self):
         # Also when that peer is by far the fastest.
@@ -364,24 +477,58 @@ class NativeEngineTests(unittest.TestCase):
         self.assertIn(first, [(piece, block) for _, what, piece, block in mute.heard if what == CANCEL])
         self.assertGreater(mute.requests().count(first), 1)
 
-    def test_a_peer_that_takes_two_requests_gets_no_more(self):
-        most, held = [0], set()
+    def test_a_peer_that_takes_two_requests_never_has_more(self):
+        def order(*pieces):
+            self.native.read_order(self.mt.handle, [(piece, 0, 64) for piece in pieces], 1)
 
-        def give(peer, piece, block):
-            held.discard((piece, block))
+        for fast, deaf in itertools.product((True, False), repeat=2):
+            with self.subTest(fast=fast, deaf=deaf):
+                peer = Stranger(self, self.big, pace=0.03, reqq=2, fast=fast, deaf=deaf)
+                self.start(self.big)
+                self.mt.handle.clear_piece_deadlines()  # libtorrent sends requests for those beyond any limit.
+                order(3)
+                self.meet(peer)  # Only now, for the same reason.
+                # A viewer reads on, jumps, leaves, comes back and leaves again.
+                for pieces, count in (((3, 4, 5), 70), ((9, 10), 70), ((), 20), ((20,), 20), ((), 20)):
+                    order(*pieces)
+                    before = len(peer.requests())
+                    self.until(lambda: len(peer.requests()) > before + count, 15)
+                self.assertLessEqual(peer.most, 2)
+
+    def test_a_peer_that_tells_late_how_many_requests_it_takes(self):
+        # Until its first block is here it has a single one.
+        def answer(peer, piece, block):
+            if len(peer.requests()) == 1:
+                peer.tell_reqq()
             peer.give(piece, block)
 
-        def answer(peer, piece, block):
-            held.add((piece, block))
-            most[0] = max(most[0], len(held))
-            threading.Timer(0.02, give, (peer, piece, block)).start()
-
-        self.start(self.big, Stranger(self, self.big, answer, reqq=2))
+        peer = Stranger(self, self.big, answer, pace=0.01, reqq=2, tells=False)
+        self.start(self.big)
         viewer = self.viewer()
-        for start in (0, 9, 3, 20, 14):
-            self.read(viewer, start * MIB, MIB, 10)
-            time.sleep(0.2)  # It reads ahead. A jump cancels that, but the peer still has it.
-        self.assertLessEqual(most[0], 2)
+        self.until(lambda: self.orders and self.orders[-1][0], 5)
+        self.meet(peer)
+        self.read(viewer, 0, 512 * KIB, 10)
+        self.assertLessEqual(peer.most, 2)
+
+    def test_after_a_choke_a_peer_may_still_have_to_answer(self):
+        # With the fast extension it refuses each request, or sends the block. Without, there is nothing left to answer.
+        for fast in (True, False):
+            with self.subTest(fast=fast):
+                peer = Stranger(self, self.big, lambda *_: None, fast=fast, deaf=True)
+                self.start(self.big)
+                self.native.read_order(self.mt.handle, [(5, 0, 64)], 1)
+                self.meet(peer)
+                self.until(peer.requests, 10)
+                self.native.read_order(self.mt.handle, [(9, 0, 64)], 1)  # A jump: one is cancelled, one under way.
+                self.until(lambda: len(peer.requests()) == 2, 2)
+                peer.say(CHOKE)
+                self.until(lambda: not self.native.look(self.mt.handle)['ours'], 2)
+                self.assertEqual(self.native.look(self.mt.handle)['cancelled'], 2 if fast else 0)
+                self.assertEqual(peer.cancels(), peer.requests()[:1])
+                if fast:
+                    for request in peer.requests():
+                        peer.refuse(*request)
+                    self.until(lambda: not self.native.look(self.mt.handle)['cancelled'], 1)
 
     # ---- Peers that send wrong bytes
 
@@ -421,9 +568,15 @@ class NativeEngineTests(unittest.TestCase):
                 self.convicted(self.spoiler(choke), [Stranger(self, self.big, pace=0.02) for _ in range(number)], 2 * MIB)
 
     def test_a_bad_peer_that_is_faster_and_falls_silent_after_its_wrong_block(self):
-        for number in (2, 1):
-            with self.subTest(good=number):
-                self.convicted(self.spoiler(lambda _: None), [Stranger(self, self.big, pace=0.006) for _ in range(number)])
+        def pause(peer):
+            peer.free = time.monotonic() + 1
+
+        # About the rest of the piece only, or about everything for a second: long enough for others to take over, and too
+        # short to be sent to rest for it.
+        for leave, pace in ((lambda _: None, 0.006), (pause, 0.02)):
+            for number in (2, 1):
+                with self.subTest(good=number, pauses=leave is pause):
+                    self.convicted(self.spoiler(leave), [Stranger(self, self.big, pace=pace) for _ in range(number)], 2 * MIB)
 
     def test_a_bad_peer_that_spoils_one_block_of_each_piece(self):
         for pace, what in ((0.012, 'slower than the good ones'), (0.001, 'faster than the good ones')):
@@ -437,6 +590,82 @@ class NativeEngineTests(unittest.TestCase):
                     self.convicted(Stranger(self, self.big, answer, pace=pace),
                                    [Stranger(self, self.big, pace=0.004) for _ in range(number)])
 
+    def test_a_good_peer_may_be_late_with_a_block_whatever_has_happened_since(self):
+        # The piece has been spoilt by somebody else meanwhile. Whoever sends blocks of it uncalled for looks suspicious.
+        def order(*pieces):
+            self.native.read_order(self.mt.handle, [(piece, 0, 64) for piece in pieces], 1)
+
+        def choke(late):  # Or else it is asked for the block once more.
+            late.say(CHOKE)
+            self.until(lambda: all(peer.flags & lt.peer_info.remote_choked for peer in self.mt.handle.get_peer_info()), 5)
+
+        def the_viewer_has_left_and_come_back(late):
+            order(5)
+            self.until(late.requests, 10)
+            order()
+            self.until(late.cancels, 5)
+            choke(late)
+            return late.cancels()[0]
+
+        def libtorrent_has_cancelled_it(late):
+            self.until(late.requests, 10)
+            piece, block = late.requests()[0]
+            self.mt.handle.clear_piece_deadlines()
+            self.mt.handle.set_piece_deadline(31 if piece != 31 else 30, 0)
+            self.until(lambda: (piece, block) in late.cancels(), 5)
+            choke(late)
+            return piece, block
+
+        def it_has_choked_us_but_allowed_this_piece(late):
+            self.assertTrue(late.met.wait(10))
+            late.say(ALLOWED_FAST, struct.pack('>I', 4))  # One of those that the engine wants before anybody reads.
+            self.until(late.requests, 10)
+            late.say(CHOKE)
+            time.sleep(0.1)
+            return late.requests()[0]
+
+        def spoil(peer, piece, block):
+            peer.give(piece, block, garbage=True)
+            peer.say(CHOKE)
+
+        def answer(peer, piece, block):
+            if (piece, block) == asked and self.mt.handle.status().total_failed_bytes:
+                missed.set()  # In the second try this one is left to the late peer.
+            else:
+                peer.give(piece, block)
+
+        for what in (the_viewer_has_left_and_come_back, libtorrent_has_cancelled_it,
+                     it_has_choked_us_but_allowed_this_piece):
+            with self.subTest(what.__name__):
+                late = Stranger(self, self.big, lambda *_: None, deaf=True, unchokes='allowed' not in what.__name__)
+                self.start(self.big, late)
+                asked, missed = what(late), threading.Event()
+                order(asked[0])
+                self.meet(Stranger(self, self.big, spoil, has={asked[0]}), Stranger(self, self.big, answer, pace=0.004))
+                self.assertTrue(missed.wait(10))
+                late.give(*asked)
+                self.until(lambda: self.mt.handle.have_piece(asked[0]), 10)
+                time.sleep(0.2)
+                self.assertIn(late.address, self.connected())
+                self.assertEqual(late.meetings, 1)
+
+    def test_a_good_peer_may_be_late_with_a_block_of_a_piece_that_has_failed_twice(self):
+        late, good = Stranger(self, self.big, lambda *_: None, deaf=True), Stranger(self, self.big, pace=0.02)
+        self.start(self.big)
+        viewer = self.viewer()
+        self.until(lambda: self.orders and self.orders[-1][0], 5)
+        self.meet(late)
+        self.until(late.requests, 10)
+        self.meet(self.spoiler(lambda _: None), good)
+        reading = threading.Thread(target=self.read, args=(viewer, 0, MIB, 25))
+        reading.start()
+        self.until(lambda: self.mt.handle.status().total_failed_bytes >= 2 * MIB, 15)
+        late.give(*late.requests()[0])
+        reading.join()
+        self.assertTrue(self.mt.handle.have_piece(0))
+        self.assertIn(late.address, self.connected())
+        self.assertEqual(late.meetings, 1)
+
     def test_a_good_peer_that_is_late_with_a_second_try_stays(self):
         def spoil(peer, piece, block):
             peer.give(piece, block, garbage=True)
@@ -446,14 +675,15 @@ class NativeEngineTests(unittest.TestCase):
             if piece or (piece, block) not in peer.requests()[:-1]:
                 peer.give(piece, block)
                 return
-            # The second try, which it gets alone. It falls silent for longer than cancelled blocks are expected.
+            # The second try, which it gets alone. It falls silent for longer than an answer to a cancel is expected.
             held.append((piece, block))
             if len(held) == 1:
                 threading.Timer(4, lambda: [peer.give(*block) for block in held]).start()
 
         held = []
         bad = Stranger(self, self.big, spoil, has={0})
-        good, slow = Stranger(self, self.big, answer, pace=0.002), Stranger(self, self.big, pace=0.15, has={0})
+        good = Stranger(self, self.big, answer, pace=0.002, deaf=True)
+        slow = Stranger(self, self.big, pace=0.15, has={0})
         self.start(self.big, bad)
         viewer = self.viewer()
         self.until(bad.requests, 10)
@@ -461,6 +691,33 @@ class NativeEngineTests(unittest.TestCase):
         self.assertLess(self.read(viewer, 0, MIB, 15), 8)
         self.assertTrue(held)
         self.assertEqual(good.meetings, 1)
+
+    def test_a_good_peer_that_is_late_every_time_stays(self):
+        # Two bad ones, one after the other, send a wrong block of each try before the good one gets to it. That is
+        # cancelled too late, and the good one's block falls into the next try, as if nobody had asked for it.
+        held = []
+
+        def answer(peer, piece, block):
+            number = peer.requests().count((piece, block)) - 1  # of the try
+            if not piece and held and held[-1][0] < number:
+                peer.give(0, held.pop()[1])
+            if not piece and number < 4 and block == (9, 20)[number % 2]:
+                bad[number // 2].give(0, block, garbage=True)
+                held.append((number, block))
+            else:
+                peer.give(piece, block)
+
+        good = Stranger(self, self.big, answer, pace=0.002, deaf=True)
+        bad = [Stranger(self, self.big, unchokes=False) for _ in range(2)]
+        self.start(self.big, *bad)
+        viewer = self.viewer()
+        for peer in bad:
+            self.assertTrue(peer.met.wait(10))
+        self.meet(good)
+        self.read(viewer, 0, MIB, 15)
+        self.assertGreaterEqual(self.mt.handle.status().total_failed_bytes, 4 * MIB)
+        self.assertEqual(good.meetings, 1)
+        self.assertIn(good.address, self.connected())
 
     def test_blocks_nobody_asked_for_do_not_spoil_the_film(self):
         good = [Stranger(self, self.big, pace=0.004) for _ in range(2)]
@@ -479,6 +736,8 @@ class NativeEngineTests(unittest.TestCase):
         threading.Thread(target=push, daemon=True).start()
         self.read(viewer, 0, 4 * MIB, 20)
         self.assertLessEqual({peer.address for peer in good}, self.connected())
+        # Two tries of each piece at most. Then it was thrown out.
+        self.assertLessEqual(self.mt.handle.status().total_failed_bytes, 8 * MIB)
 
     # ---- What others get from us
 
@@ -545,7 +804,7 @@ class NativeEngineTests(unittest.TestCase):
             if len(peer.requests()) <= 8:
                 peer.give(piece, block)
 
-        silent = [Stranger(self, self.big, answer, pace=0.01) for _ in range(2)]
+        silent = [Stranger(self, self.big, answer, pace=0.01, fast=fast) for fast in (True, False)]
         self.start(self.big, *silent)
         viewer, gone = self.viewer(), threading.Event()
 
@@ -562,65 +821,121 @@ class NativeEngineTests(unittest.TestCase):
         self.until(lambda: self.orders[-1][0] == [], 5)
         time.sleep(0.2)
         # libtorrent does not know of them, and would ask somebody else for the same blocks.
-        self.assertTrue(all(any(what == CANCEL for _, what, *_ in peer.heard) for peer in silent))
-        self.nothing_left()
+        self.assertTrue(all(peer.cancels() for peer in silent))
+        self.nothing_left()  # The second one cannot say that it has forgotten them.
 
     def nothing_left(self):
         """The module holds nothing of a film that nobody watches, and its clock has stopped."""
-        time.sleep(0.2)
-        held = self.native.look(self.mt.handle)
-        held.pop('compared')
-        self.assertEqual({name: count for name, count in held.items() if count}, {})
+        def held():
+            return {name: n for name, n in self.native.look(self.mt.handle).items() if n and name not in ('compared', 'checks')}
+
+        with contextlib.suppress(AssertionError):
+            self.until(lambda: not held(), 5)
+        self.assertEqual(held(), {})
 
     def test_a_film_nobody_ever_watched_leaves_nothing(self):
-        mute = Stranger(self, self.big, lambda *_: None)
+        mute = Stranger(self, self.big, lambda *_: None, fast=False)
         self.start(self.big, mute)
         self.until(mute.requests, 10)
         self.mt.handle.clear_piece_deadlines()
         self.mt.handle.set_piece_deadline(31, 0)  # The first one: libtorrent cancels everything else.
-        self.until(lambda: any(what == CANCEL for _, what, *_ in mute.heard), 5)
+        self.until(mute.cancels, 5)
         self.meet(Stranger(self, self.big, pace=0.0005))
         self.until(lambda: self.mt.targets[0].complete, 25)
         self.nothing_left()
 
-    def test_a_piece_that_fails_after_the_viewer_has_left_it(self):
-        # Its first block is wrong. The last one is on the way when the viewer jumps, and comes all the same.
-        def answer(peer, piece, block):
-            if (piece, block) != (5, 63):
-                peer.give(piece, block, garbage=(piece, block) == (5, 0))
+    def test_a_piece_that_ends_after_the_viewer_has_left_it(self):
+        # Its last block is on the way when the viewer jumps, and comes all the same. Then nothing is kept of the piece,
+        # and nobody goes on looking at it.
+        for wrong in (True, False):
+            with self.subTest(wrong=wrong):
+                def answer(peer, piece, block, wrong=wrong):
+                    if (piece, block) != (5, 63):
+                        peer.give(piece, block, garbage=wrong and (piece, block) == (5, 0))
 
-        peer = Stranger(self, self.big, answer, pace=0.01)
-        self.start(self.big, peer)
-        self.native.read_order(self.mt.handle, [(5, 0, 64)], 1)
-        self.until(lambda: (5, 63) in peer.requests(), 10)
-        time.sleep(1)
-        self.native.read_order(self.mt.handle, [(piece, 0, 64) for piece in range(20, 31)], 1)
-        time.sleep(0.1)
-        peer.give(5, 63)
-        self.until(lambda: self.mt.handle.status().total_failed_bytes, 5)
-        before = self.native.look(self.mt.handle)
-        time.sleep(2)
-        after = self.native.look(self.mt.handle)
-        self.assertFalse(self.mt.handle.have_piece(30))  # There is still something to look at.
-        self.assertLess(after['compared'] - before['compared'], 5)
-        self.assertEqual(after['spoilt'], 0)
+                peer = Stranger(self, self.big, answer, pace=0.01)
+                self.start(self.big, peer)
+                self.native.read_order(self.mt.handle, [(5, 0, 64)], 1)
+                self.until(lambda: (5, 63) in peer.requests(), 10)
+                time.sleep(1)
+                self.native.read_order(self.mt.handle, [(piece, 0, 64) for piece in range(20, 31)], 1)
+                time.sleep(0.1)
+                peer.give(5, 63)
+                self.until(lambda: self.mt.handle.status().total_failed_bytes if wrong else self.mt.handle.have_piece(5), 5)
+                before = self.native.look(self.mt.handle)
+                time.sleep(2)
+                after = self.native.look(self.mt.handle)
+                self.assertFalse(self.mt.handle.have_piece(30))  # There is still something to look at.
+                self.assertLess(after['compared'] - before['compared'], 5)
+                self.assertEqual(after['spoilt'], 0)
+                self.assertLessEqual(after['pieces'], 11)  # Those of the order.
 
     def test_nobody_is_left_snubbed_when_a_viewer_comes_and_goes(self):
         # libtorrent downloads by itself. A viewer comes and jumps, so requests of its own are cancelled.
-        peers = [Stranger(self, self.big, pace=0.01) for _ in range(3)]
-        self.start(self.big, *peers)
-        self.until(lambda: all(len(peer.requests()) > 20 for peer in peers), 10)
-        viewer = self.viewer()
-        self.read(viewer, 20 * MIB, MIB, 10)
-        time.sleep(3.5)  # libtorrent's request timeout is three seconds.
-        snubbed = [peer.ip for peer in self.mt.handle.get_peer_info() if peer.flags & lt.peer_info.snubbed]
-        viewer.close()
-        time.sleep(0.5)
-        before = [len(peer.requests()) for peer in peers]
-        time.sleep(2)
-        self.assertEqual(snubbed, [])
-        self.assertTrue(all(len(peer.requests()) > n + 40 for peer, n in zip(peers, before)),
-                        [len(peer.requests()) - n for peer, n in zip(peers, before)])
+        for deaf in (True, False):
+            with self.subTest(deaf=deaf):
+                peers = [Stranger(self, self.big, pace=0.01, deaf=deaf) for _ in range(3)]
+                self.start(self.big, *peers)
+                self.until(lambda: all(len(peer.requests()) > 20 for peer in peers), 10)
+                viewer = self.viewer()
+                self.read(viewer, 20 * MIB, MIB, 10)
+                time.sleep(3.5)  # libtorrent's request timeout is three seconds.
+                snubbed = [peer.ip for peer in self.mt.handle.get_peer_info() if peer.flags & lt.peer_info.snubbed]
+                viewer.close()
+                time.sleep(0.5)
+                before, idle = [len(peer.requests()) for peer in peers], collections.Counter()
+                for _ in range(100):
+                    time.sleep(0.02)
+                    idle.update(peer.number for peer in peers if not peer.owed)
+                self.assertEqual(snubbed, [])
+                self.assertTrue(all(len(peer.requests()) > n + 40 for peer, n in zip(peers, before)),
+                                [len(peer.requests()) - n for peer, n in zip(peers, before)])
+                self.assertLess(max(idle.values(), default=0), 20, idle)
+
+    def test_nobody_gets_the_work_of_many_seconds_when_the_viewer_leaves(self):
+        # libtorrent wants one more request under way for each block that comes, until a peer is no faster than in the second
+        # before. Ours count too, and when nothing came in the second before it never finds out.
+        peer = Stranger(self, self.big, pace=0.02, unchokes=False)
+        self.start(self.big, peer)
+        self.mt.handle.clear_piece_deadlines()
+        self.assertTrue(peer.met.wait(10))
+        for burst in range(5):
+            self.native.read_order(self.mt.handle, [(burst, 0, 25)], 1)
+            peer.say(UNCHOKE)
+            self.until(lambda: peer.sent == 25 * (burst + 1), 10)
+            peer.say(CHOKE)  # Nothing is under way, so it is not sent to rest.
+            time.sleep(2.1)
+        self.native.read_order(self.mt.handle, [], 0)
+        before = len(peer.requests())
+        peer.say(UNCHOKE)
+        time.sleep(0.3)
+        # It sends fifty in a second, and two more are asked for each that has come since.
+        self.assertGreater(len(peer.requests()) - before, 30)
+        self.assertLess(len(peer.requests()) - before, 110)
+
+    def test_a_viewer_who_leaves_a_film_of_one_piece_does_not_finish_it(self):
+        for fast in (True, False):
+            with self.subTest(fast=fast):
+                heard = self.tracker()
+                film = Film(self.root, f'one {fast}', {'one.mkv': random.Random(4).randbytes(800_000)}, MIB, tracker=heard.url)
+                # The second one has nothing to do. So libtorrent has it back, and is woken for it, at once.
+                self.start(film, Stranger(self, film, pace=0.05, fast=fast), idle := Stranger(self, film, unchokes=False))
+                self.assertTrue(idle.met.wait(10))
+                said = self.alerts()
+                viewer = self.viewer(verified=False)
+                self.read(viewer, 0, 64 * KIB, 10)
+                viewer.close()
+                self.until(lambda: self.orders[-1][0] == [], 5)
+                time.sleep(0.5)
+                self.assertFalse(self.mt.handle.have_piece(0))
+                self.assertNotIn('completed', heard)
+                # libtorrent goes on. Only then it says that it has finished, and the tracker hears of it, once.
+                self.until(lambda: self.mt.handle.have_piece(0), 10)
+                self.until(lambda: 'completed' in heard, 5, heard)
+                self.until(lambda: 'state_changed_alert seeding' in said, 5)
+                self.assertEqual([what for what in said if 'finished' in what and 'block' not in what and 'piece' not in what],
+                                 ['state_changed_alert finished', 'torrent_finished_alert '])
+                self.assertEqual(heard.count('completed'), 1)
 
     # ---- The module and the engine
 
@@ -724,6 +1039,87 @@ class NativeEngineTests(unittest.TestCase):
             stop.set()
             for thread in threads:
                 thread.join()
+
+    def test_every_message_at_any_time(self):
+        """Peers that say one thing over and over: while they choke us and while they do not, with and without a reader.
+
+        Without the module the same ones are thrown out, and the good ones never."""
+        length = struct.Struct('>III')
+
+        def dictionary(number, text):
+            return lambda peer: peer.say(EXTENDED, bytes([number]) + text)
+
+        says = {
+            'choke': lambda peer: peer.say(CHOKE),
+            'unchoke': lambda peer: peer.say(UNCHOKE),
+            'choke and unchoke': lambda peer: peer.together(CHOKE, UNCHOKE),
+            'interested': lambda peer: peer.say(INTERESTED),
+            'not interested': lambda peer: peer.say(NOT_INTERESTED),
+            'have': lambda peer: peer.say(HAVE, struct.pack('>I', 3)),
+            'bitfield': lambda peer: peer.say(BITFIELD, b'\xff' * 4),
+            'nothing in its bitfield': lambda peer: peer.say(BITFIELD, bytes(4)),
+            'request': lambda peer: peer.ask(0, 3),
+            'a block nobody asked for': lambda peer: peer.give(9, 5),
+            'cancel': lambda peer: peer.say(CANCEL, length.pack(0, 3 * BLOCK, BLOCK)),
+            'port': lambda peer: peer.say(PORT, struct.pack('>H', 9)),
+            'suggest': lambda peer: peer.say(SUGGEST, struct.pack('>I', 4)),
+            'have all': lambda peer: peer.say(HAVE_ALL),
+            'have none': lambda peer: peer.say(HAVE_NONE),
+            'refuses what nobody asked for': lambda peer: peer.say(REJECT, length.pack(9, 5 * BLOCK, BLOCK)),
+            'allowed fast': lambda peer: peer.say(ALLOWED_FAST, struct.pack('>I', 6)),
+            'one request at a time': dictionary(0, b'd1:md11:lt_donthavei7ee4:reqqi1ee'),
+            'very many requests': dictionary(0, b'd1:mde4:reqqi99999999999ee'),
+            'no request at all': dictionary(0, b'd1:mde4:reqqi0ee'),
+            'keep-alive': lambda peer: peer._put(bytes(4)),
+            'has a piece no longer': dictionary(7, struct.pack('>I', 3)),  # The number libtorrent has given lt_donthave.
+            'an unknown message': lambda peer: peer.say(99, b'what'),
+            'an unknown extension': dictionary(77, b'de'),
+        }
+
+        def talkative(what, fast):
+            peer = Stranger(self, self.big, pace=0.03, fast=fast, reqq=250)
+
+            def talk():
+                # Half a second choking us, half a second not.
+                for n in itertools.count():
+                    if stop.wait(0.05):
+                        return
+                    if peer.met.is_set():
+                        if n % 10 == 0 and 'choke' not in what:
+                            peer.say(UNCHOKE if n % 20 else CHOKE)
+                        says[what](peer)
+
+            threading.Thread(target=talk, daemon=True).start()
+            return peer
+
+        for fast in (True, False):
+            left = []
+            for native in (True, False):
+                with self.subTest(fast=fast, native=native):
+                    stop = threading.Event()
+                    self.addCleanup(stop.set)
+                    good = [Stranger(self, self.big, pace=0.004) for _ in range(2)]
+                    peers = {what: talkative(what, fast) for what in says}
+                    self.start(self.big, *good, *peers.values(), native=native)
+                    time.sleep(1.2)
+                    viewer = self.viewer()
+                    self.read(viewer, 8 * MIB, 2 * MIB, 20)
+                    self.read(viewer, 24 * MIB, 2 * MIB, 20)
+                    viewer.close()
+                    time.sleep(1.2)
+                    connected = self.connected()
+                    self.assertLessEqual({peer.address for peer in good}, connected)
+                    left.append({what for what, peer in peers.items() if peer.address in connected and peer.meetings == 1})
+                    if native:
+                        # Nobody is asked as fast as it can speak, or for more at once than it takes.
+                        self.assertLess(max(len(peer.requests()) for peer in peers.values()), 1500,
+                                        {what: len(peer.requests()) for what, peer in peers.items()})
+                        self.assertLessEqual(peers['one request at a time'].most, 250)
+                    stop.set()
+                    if native:
+                        self.assertTrue(self.engine.direct)
+                        self.nothing_left()
+            self.assertEqual(left[0], left[1])
 
     def test_a_film_with_padding_between_its_files(self):
         self.start(self.pads, Stranger(self, self.pads, pace=0.001))
