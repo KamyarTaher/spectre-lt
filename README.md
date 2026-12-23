@@ -8,6 +8,18 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 
 [Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
 
+## 0.5.0
+
+**A picture sooner, at the start and after a jump.** An optional [native scheduler](#native-scheduler-recommended) asks for every block from the peer that delivers it first. With [unverified reads](#4-unverified-reads-opt-in-faster-seeks), a jump on a simulated home line takes about half a second, whatever the size of the pieces. 0.4.1 took 0.8 to 3.8 s. The [measurements](benchmarks/RESULTS.md) also show where another engine is faster, and there are [known limits](#known-limits-of-the-native-scheduler).
+
+- A restart no longer reads and checks every finished film again.
+- A tracker that refuses this client is named in `health` and gets another chance after a day.
+- A file is found by its number where libtorrent has changed its name.
+- The daemon gives back the memory that a burst has used.
+- With `private_only`, the DHT stays off altogether.
+
+`SPECTRE_LT_NATIVE_SCHEDULER=false` goes back to libtorrent's own picker.
+
 ## 0.4.1
 
 A player that paces the session with `set_throttle` can give the limits back to the configuration with `"download_bps": null`.
@@ -295,15 +307,15 @@ Some trackers accept only certain BitTorrent clients. After such a refusal the d
 
 ### With real peers
 
-The Ubuntu desktop image from its public swarm, behind a line of about 40 Mbit/s. Fifty jumps per engine, seconds until the data is here:
+The Ubuntu desktop image from its public swarm, behind a line of 40 Mbit/s, on three machines. 30 starts and 150 jumps per engine, seconds until the data is here, **median / 90th percentile**:
 
-| Engine | First MiB, median / 90th percentile | 4 MiB, median / 90th percentile | Received twice |
-| --- | ---: | ---: | ---: |
-| spectre-lt 0.3.1, unverified | 0.74 / 1.02 | 2.33 / 3.23 | 10 % |
-| spectre-lt 0.3.1 (default) | 0.85 / 1.47 | 2.58 / 4.61 | 12 % |
-| TorrServer MatriX.152 (default) | 1.19 / 1.87 | 2.17 / 3.49 | not measured |
-| spectre-lt 0.2.0 | 1.39 / 1.92 | 2.12 / 2.91 | 4 % |
-| spectre-lt 0.3.0 | 1.58 / 2.19 | 2.71 / 4.10 | 25 % |
+| Engine | Start, first MiB | Start, 4 MiB | Seek, first MiB | Seek, 4 MiB | Received twice |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt 0.5.0, unverified | 1.58 / 2.06 | 2.38 / 3.08 | 0.52 / 0.78 | 1.22 / 1.42 | 5 % |
+| spectre-lt 0.5.0 (default) | 1.54 / 1.98 | 2.45 / 2.84 | 0.61 / 0.81 | 1.27 / 1.48 | 5 % |
+| TorrServer MatriX.152 (default) | 2.00 / 3.81 | 3.13 / 6.94 | 0.83 / 1.48 | 1.64 / 2.23 | not measured |
+| spectre-lt 0.4.1, unverified | 2.75 / 7.13 | 4.09 / 8.15 | 0.63 / 1.04 | 2.23 / 3.08 | 9 % |
+| spectre-lt 0.4.1 (default) | 2.58 / 6.32 | 4.48 / 7.86 | 0.65 / 1.15 | 2.27 / 3.44 | 11 % |
 
 ### On simulated networks
 
@@ -311,18 +323,18 @@ Seconds until FFmpeg has decoded one picture, **median start / median far seek**
 
 | Swarm, pieces | spectre-lt | spectre-lt unverified | TorrServer | TorrServer verified |
 | --- | ---: | ---: | ---: | ---: |
-| home line, changing peers, 256 KiB | 0.84 / 0.84 | 0.79 / 0.75 | 0.51 / 1.08 | 0.57 / 1.25 |
-| home line, 14 seeds, 1 MiB | 0.68 / 1.06 | 0.61 / 0.88 | 0.54 / 1.07 | 0.55 / 1.59 |
-| home line, 14 seeds, 4 MiB | 1.21 / 2.24 | 0.59 / 1.86 | 0.49 / 1.47 | 1.68 / 2.24 |
-| home line, 14 seeds, 16 MiB | 4.49 / 5.56 | 0.57 / 4.07 | 0.49 / 3.04 | 3.93 / 4.44 |
-| 4 seeds, 1 MiB | 0.83 / 1.00 | 0.59 / 0.41 | 0.54 / 0.69 | 0.57 / 0.96 |
-| 4 seeds, 4 MiB | 1.29 / 1.36 | 0.54 / 0.87 | 0.53 / 0.90 | 0.97 / 1.28 |
-| 4 seeds, 16 MiB | 2.84 / 2.59 | 0.48 / 1.76 | 0.53 / 1.78 | 2.52 / 2.58 |
-| 14 seeds, 1 MiB | 0.58 / 0.63 | 0.44 / 0.48 | 0.44 / 0.45 | 0.44 / 0.61 |
-| 14 seeds, 4 MiB | 0.67 / 0.91 | 0.40 / 0.57 | 0.44 / 0.60 | 0.71 / 0.69 |
-| 14 seeds, 16 MiB | 1.40 / 1.18 | 0.37 / 0.88 | 0.44 / 0.86 | 1.14 / 1.05 |
+| home line, changing peers, 256 KiB | 0.40 / 0.60 | 0.34 / 0.50 | 0.50 / 1.01 | 0.69 / 1.21 |
+| home line, 14 seeds, 1 MiB | 0.62 / 0.94 | 0.33 / 0.45 | 0.50 / 1.18 | 0.84 / 1.37 |
+| home line, 14 seeds, 4 MiB | 1.06 / 1.78 | 0.28 / 0.47 | 0.51 / 1.47 | 1.70 / 2.27 |
+| home line, 14 seeds, 16 MiB | 3.70 / 3.78 | 0.28 / 0.43 | 0.48 / 2.89 | 3.74 / 4.33 |
+| 4 seeds, 1 MiB | 0.50 / 0.61 | 0.31 / 0.27 | 0.54 / 0.68 | 0.58 / 1.01 |
+| 4 seeds, 4 MiB | 0.83 / 1.13 | 0.32 / 0.29 | 0.57 / 0.86 | 0.99 / 1.32 |
+| 4 seeds, 16 MiB | 2.45 / 2.40 | 0.32 / 0.30 | 0.57 / 1.80 | 2.52 / 2.64 |
+| 14 seeds, 1 MiB | 0.43 / 0.22 | 0.25 / 0.16 | 0.41 / 0.46 | 0.42 / 0.58 |
+| 14 seeds, 4 MiB | 0.53 / 0.47 | 0.26 / 0.19 | 0.44 / 0.60 | 0.69 / 0.68 |
+| 14 seeds, 16 MiB | 0.82 / 0.79 | 0.25 / 0.17 | 0.40 / 0.87 | 1.20 / 1.01 |
 
-`spectre-lt` checks every piece before it serves it, unless a reader asks for [unverified reads](#4-unverified-reads-opt-in-faster-seeks). TorrServer MatriX.152 serves data before the check by default, so compare the middle two columns with each other, and the outer two. TorrServer is ahead on a home line at the start and with pieces of 4 MiB and more. See the [90th percentiles, raw data, limits and withdrawn results](benchmarks/RESULTS.md).
+`spectre-lt` checks every piece before it serves it, unless a reader asks for [unverified reads](#4-unverified-reads-opt-in-faster-seeks). TorrServer MatriX.152 serves data before the check by default, so compare the middle two columns with each other, and the outer two. With the native scheduler spectre-lt was ahead in 79 of 80 medians and 90th percentiles on these networks, and in 45 of 48 with real peers. See the [90th percentiles, raw data, limits and withdrawn results](benchmarks/RESULTS.md).
 
 ### Loopback benchmark
 
@@ -373,6 +385,17 @@ python3 -m unittest discover -s tests -v
 - **Linux-specific OS hints.** `POSIX_FADV_DONTNEED` page eviction and `/proc/net/route` wireless auto-detection are active on Linux; macOS and other POSIX hosts degrade cleanly to standard reads and explicit `SPECTRE_LT_NETWORK_MODE`.
 - **Localhost HTTP bridge.** `spectre-lt-http` binds strictly to `127.0.0.1` by default, rejects non-loopback `Host` headers to prevent DNS rebinding, limits served MIME types to `video/*` and `audio/*` (`application/octet-stream` fallback), and sets `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. It performs no authentication; place it behind an authenticated reverse proxy if exposing it beyond loopback.
 - **No media metadata or discovery.** `spectre-lt` does not fetch artwork, search indexers, or scrape tracker sites. Optional bitrate and Matroska Cues hints can be supplied by callers via `set_playback_hints` or `seek_hint`.
+
+### Known limits of the native scheduler
+
+They are rare. None of them shows a wrong picture or stops the engine.
+
+- **A film that was already downloading when it is opened.** With pieces of 4 MiB or more, while its first piece is still on the way, reading at another place can begin 0.2 to 0.5 s later than without the native scheduler, and 1.6 s later with a single slow peer. A film that is opened right away is not affected.
+- **A single peer on the same machine or local network without the fast extension** can take three seconds longer to send the first data to such a film. We did not see it with a network delay of 10 ms or more.
+- **After a damaged piece** the first MiB can take up to 1.8 s. A peer that had a part in that piece can have more requests waiting than it accepts, up to 88 instead of 50. libtorrent's picker does that more often and goes further, up to 660 instead of 250. An honest peer that answers more than three seconds late, three times over two failed tries of the same piece, is disconnected. It may connect again.
+- **Jumping away and straight back** while a block is arriving can fetch these 16 KiB twice.
+- **When the process runs out of memory,** the native scheduler switches itself off until the next start. At that moment a peer may get more requests than it accepts.
+- **A program that embeds the engine and calls `force_recheck()`** on a finished film: if a piece turns out damaged, the engine still takes the film for complete. Nothing in spectre-lt calls it.
 
 ## Contributing and security
 
