@@ -337,6 +337,7 @@ class StreamingPaths(unittest.TestCase):
         self.handle.force_dht_announce = lambda: asked.append(look)
         self.eng.session.add_dht_node = lambda server: entered.append((look, server))
         self.eng._spawn_bg = lambda target, name: target()
+        self.eng._dht_family = engine.socket.AF_UNSPEC
         self.handle.status = lambda: SimpleNamespace(total_wanted=100, download_payload_rate=speed,
             upload_payload_rate=0, num_peers=1, num_seeds=0, progress=0, paused=False)
         waiter = object()
@@ -367,6 +368,7 @@ class StreamingPaths(unittest.TestCase):
         # It is entered again for as long as it knows nobody.
         servers = ('192.0.2.1', 6881), ('two.example', 80)
         self.assertEqual(entered, [(n, server) for n in (2, 4) for server in servers])
+        self.lookups.assert_called_with(engine.DHT_SERVERS, engine.socket.AF_UNSPEC)
 
     def test_no_dht_and_no_lookup_for_a_private_film_or_without_dht(self):
         for dht, private in ((False, False), (True, True)):
@@ -395,6 +397,29 @@ class StreamingPaths(unittest.TestCase):
                 time.sleep(0.01)
             engine._dht_addresses('one.example:1', seconds=0.02)
             self.assertEqual(len(asked), 3)
+
+    def test_two_films_at_once_do_not_look_up_the_same_server(self):
+        class Slow(set):
+            def update(self, names):
+                time.sleep(0.05)  # Long enough for the other one to look as well.
+                super().update(names)
+
+        release, asked = threading.Event(), []
+        self.addCleanup(release.set)
+
+        def look_up(host, *_):
+            asked.append(host)
+            release.wait(10)
+            raise OSError
+
+        with patch.object(engine.socket, 'getaddrinfo', look_up), patch.object(engine, '_looking_up', Slow()):
+            both = [threading.Thread(target=engine._dht_addresses, args=('one.example:1', engine.socket.AF_INET, 0.02))
+                    for _ in range(2)]
+            for one in both:
+                one.start()
+            for one in both:
+                one.join()
+        self.assertEqual(asked, ['one.example'])
 
     def test_damaged_resume_rebuilds_selection_from_metainfo(self):
         self.eng.torrents.clear()

@@ -319,6 +319,7 @@ def build_settings(
 
 
 _looking_up = set()  # Servers whose lookup is still running. A resolver that hangs is not asked again meanwhile.
+_looking_up_lock = threading.Lock()
 
 
 def _dht_addresses(servers, family=socket.AF_INET, seconds=DHT_LOOKUP_SECONDS):
@@ -336,10 +337,12 @@ def _dht_addresses(servers, family=socket.AF_INET, seconds=DHT_LOOKUP_SECONDS):
         except OSError:
             found.put(set())
         finally:
-            _looking_up.discard(server)
+            with _looking_up_lock:
+                _looking_up.discard(server)
 
-    names, addresses = [name for name in servers.split(',') if name not in _looking_up], set()
-    _looking_up.update(names)
+    with _looking_up_lock:
+        names, addresses = [name for name in servers.split(',') if name not in _looking_up], set()
+        _looking_up.update(names)
     limit = time.monotonic() + seconds
     for name in names:
         threading.Thread(target=look_up, args=(name,), name='lt-dht-lookup', daemon=True).start()
@@ -1365,9 +1368,9 @@ class LtEngine:
             listen_interfaces=listen_interfaces,
             extra=extra_settings,
         )
+        self._dht_family = socket.AF_UNSPEC if '[' in cfg['listen_interfaces'] else socket.AF_INET
         if cfg['enable_dht']:
-            family = socket.AF_UNSPEC if '[' in cfg['listen_interfaces'] else socket.AF_INET
-            cfg['dht_bootstrap_nodes'] = _dht_addresses(cfg['dht_bootstrap_nodes'], family)
+            cfg['dht_bootstrap_nodes'] = _dht_addresses(cfg['dht_bootstrap_nodes'], self._dht_family)
         self.session = lt.session(cfg)
         if not self.config.native_scheduler:
             log.info('Native scheduler switched off')
@@ -3217,7 +3220,7 @@ class LtEngine:
 
     def _enter_dht(self):
         """Try the DHT's servers again. Without a network when the engine started, it knows nobody and stays so."""
-        for server in _dht_addresses(DHT_SERVERS).split(','):
+        for server in _dht_addresses(DHT_SERVERS, self._dht_family).split(','):
             host, _, port = server.rpartition(':')
             self.session.add_dht_node((host.strip('[]'), int(port)))
 
