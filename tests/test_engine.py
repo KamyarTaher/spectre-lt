@@ -9,6 +9,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 from spectre_lt.config import WIFI_IDLE_DL_LIMIT, Config
 from spectre_lt.engine import (
@@ -18,6 +19,8 @@ from spectre_lt.engine import (
     MAX_CONNS_SEED,
     MAX_CONNS_WIFI,
     NEXT_DEADLINE_MS,
+    OPENING_SECONDS,
+    OPENING_SLOTS,
     TAIL_WARM_DEADLINE_MS,
     FileTarget,
     LtEngine,
@@ -416,6 +419,23 @@ class EngineUnitTests(unittest.TestCase):
         eng._reconcile_download_limits()
         self.assertEqual(h1.max_connections_applied, MAX_CONNS_DOWNLOAD)
         self.assertEqual(h2.download_limit_applied, BACKGROUND_DL_LIMIT)
+
+        # A film that opens tries more addresses at first, with the native scheduler. Nobody else gets less for it.
+        seeds, eng.direct = h4.max_connections_applied, True
+        eng._reconcile_download_limits()
+        self.assertEqual(h1.max_connections_applied, OPENING_SLOTS)
+        self.assertEqual((h2.max_connections_applied, h3.max_connections_applied, h4.max_connections_applied),
+                         (MAX_CONNS_BACKGROUND, MAX_CONNS_BACKGROUND, seeds))
+        mt1.called_at -= OPENING_SECONDS
+        eng._reconcile_download_limits()
+        self.assertEqual(h1.max_connections_applied, MAX_CONNS_DOWNLOAD)
+        # The same when it is opened again and there is something left to fetch.
+        eng.session, eng._failcount = Mock(), 3
+        eng._call_peers(mt1, h1)
+        self.assertEqual(h1.max_connections_applied, OPENING_SLOTS)
+        eng._wireless = True
+        eng._reconcile_download_limits()
+        self.assertEqual(h1.max_connections_applied, MAX_CONNS_WIFI)
 
 
 if __name__ == '__main__':

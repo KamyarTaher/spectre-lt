@@ -94,6 +94,8 @@ MANY_PEERS = {
     'peer_connect_timeout': 4,
     'dht_search_branching': 16,  # Questions under way per search. A few dead nodes keep a search with 5 waiting.
 }
+OPENING_SLOTS = 120             # connections for a film that opens, tries at dead addresses included
+OPENING_SECONDS = 5.0           # a dead one takes up to 4 seconds to be known as such
 UTP_SOCKET = 1 << 17            # libtorrent's peer_info::utp_socket, absent from the Python binding
 SEED = 1 << 10                  # peer_info::seed
 IDLE_PEER = 1 << 3 | 1 << 9 | 1 << 12  # peer_info::remote_choked, on_parole, snubbed: gets no urgent block
@@ -798,6 +800,7 @@ class ManagedTorrent:
         self.advanced_at = self.created_at
         self.alone_at = self.created_at  # last time a reader had at least one peer here
         self.dry_looks = 0  # so many looks in a row at which somebody waited and nothing came
+        self.called_at = self.created_at  # last time a file was wanted after nothing was
         self.active_waiters = 0
         self.dl = {
             'speed': 0,
@@ -1448,6 +1451,7 @@ class LtEngine:
                             live.add(mt)
                         downloads.append((*entry, mt.paused))
 
+            now = time.monotonic()
             normal = self._download_connections
             # Simultaneous streams share the Wi-Fi radio's active peer budget.
             active_slots = max(2, normal // len(live)) if self._wireless and live else normal
@@ -1461,6 +1465,8 @@ class LtEngine:
                     slots = MAX_CONNS_BACKGROUND
                 if not paused:
                     reserved += slots
+                if self.direct and mt in live and not self._wireless and now - mt.called_at < OPENING_SECONDS:
+                    slots = OPENING_SLOTS  # Not at the expense of the seeds. Afterwards the dead ones go first.
                 self._apply_limits(mt, handle, limit, slots)
 
             # With many active seeds, eight slots each can exhaust the session limit
@@ -1518,6 +1524,9 @@ class LtEngine:
         try:
             self._failcount = 7 - self._failcount
             self.session.apply_settings({'max_failcount': self._failcount})
+            if self.direct:
+                mt.called_at = time.monotonic()
+                self._reconcile_download_limits()
             slots = mt.applied_limits[1] or MAX_CONNS_SEED
             handle.set_max_connections(slots + 1)
             handle.set_max_connections(slots)
