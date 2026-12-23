@@ -1,0 +1,314 @@
+"""The native scheduler in the real engine: a viewer reads a film, and the peers do what the test tells them.
+
+Skipped without libtorrent, its headers or a compiler.
+"""
+import contextlib
+import itertools
+from pathlib import Path
+import queue
+import random
+import socket
+import struct
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+try:
+    import libtorrent as lt
+except ImportError:
+    lt = None
+
+from spectre_lt import engine
+from spectre_lt.config import Config
+from spectre_lt.stream import LtPieceFile
+from tests.test_native import headers, native_module
+from tests.test_streaming_paths import LocalRPC
+
+KIB, MIB = 1 << 10, 1 << 20
+BLOCK = 16 * KIB
+CHOKE, UNCHOKE, INTERESTED, HAVE, BITFIELD, REQUEST, PIECE, CANCEL = 0, 1, 2, 4, 5, 6, 7, 8
+HAVE_ALL, REJECT, EXTENDED = 14, 16, 20
+
+
+class Film:
+    """A torrent with all its bytes."""
+
+    def __init__(self, root, name, files, width, *, hybrid=False):
+        alone = len(files) == 1
+        folder = root / name
+        folder.mkdir()
+        storage = lt.file_storage()
+        for path, data in files.items():
+            (folder / path).write_bytes(data)
+            storage.add_file(path if alone else f'{name}/{path}', len(data))
+        v1_only = 1 << 6  # Missing in the Python binding. Without it, padding goes between the files.
+        torrent = lt.create_torrent(storage, width, 0 if hybrid else v1_only)
+        lt.set_piece_hashes(torrent, str(folder if alone else root))
+        self.raw = lt.bencode(torrent.generate())
+        self.info = lt.torrent_info(self.raw)
+        self.width, self.count = width, self.info.num_pieces()
+        self.files = [self.info.files().file_path(i).split('/')[-1] for i in range(self.info.files().num_files())]
+        data = bytearray(self.info.total_size())
+        for i, path in enumerate(self.files):
+            if path in files:
+                offset = self.info.files().file_offset(i)
+                data[offset:offset + len(files[path])] = files[path]
+        self.data = bytes(data)
+
+    def bytes(self, path, start, size):
+        start += self.info.files().file_offset(self.files.index(path))
+        return self.data[start:start + size]
+
+    def block(self, piece, block):
+        start = piece * self.width + block * BLOCK
+        return self.data[start:min(start + BLOCK, (piece + 1) * self.width, len(self.data))]
+
+
+class Stranger:
+    """A peer that speaks the protocol and otherwise does what it is told.
+
+    `answer(self, piece, block)` decides what to do about each request. By default it sends the block, `pace` seconds
+    after the one before. `heard` is what it was told: seconds, message, piece, block.
+    """
+    count = itertools.count(1)
+
+    def __init__(self, test, film, answer=None, *, pace=0.0, has=None, unchokes=True, reqq=None):
+        self.film, self.pace, self.has, self.unchokes, self.reqq = film, pace, has, unchokes, reqq
+        self.answer = answer or Stranger.give
+        self.heard, self.got, self.meetings = [], 0, 0
+        self.open = threading.Event()  # The engine has unchoked it.
+        self.wants = None  # Blocks it asks the engine for, each time one has come.
+        self.met = threading.Event()
+        self.number = next(self.count)
+        self.replies, self.free = queue.Queue(), 0.0
+        self.server = socket.socket()
+        test.addCleanup(self.server.close)
+        self.server.bind((f'127.0.{2 + self.number // 250}.{1 + self.number % 250}', 0))
+        self.server.listen(8)
+        self.address = self.server.getsockname()
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def visit(self, port):
+        """Connects to the engine, instead of waiting for it."""
+        connection = socket.create_connection(('127.0.0.1', port), source_address=(self.address[0], 0))
+        connection.sendall(self._hello())
+        threading.Thread(target=self._serve, args=(connection, True), daemon=True).start()
+
+    def _hello(self):
+        return (b'\x13BitTorrent protocol' + bytes(5) + (b'\x10' if self.reqq else b'\0') + b'\0\x04'
+                + bytes.fromhex(str(self.film.info.info_hash())) + b'-TS0001-%012d' % self.number)
+
+    def say(self, message, payload=b'', at=0.0):
+        self.replies.put((at, struct.pack('>IB', 1 + len(payload), message) + payload))
+
+    def give(self, piece, block, *, garbage=False):
+        data = self.film.block(piece, block)
+        self.free = max(self.free, time.monotonic()) + self.pace
+        self.say(PIECE, struct.pack('>II', piece, block * BLOCK) + (bytes(len(data)) if garbage else data), self.free)
+
+    def refuse(self, piece, block):
+        self.say(REJECT, struct.pack('>III', piece, block * BLOCK, len(self.film.block(piece, block))))
+
+    def ask(self, piece, block):
+        self.say(REQUEST, struct.pack('>III', piece, block * BLOCK, len(self.film.block(piece, block))))
+
+    def requests(self):
+        return [(piece, block) for _, what, piece, block in self.heard if what == REQUEST]
+
+    def _accept(self):
+        with contextlib.suppress(OSError):
+            while True:
+                threading.Thread(target=self._serve, args=(self.server.accept()[0],), daemon=True).start()
+
+    @staticmethod
+    def _read(connection, size):
+        data = b''
+        while len(data) < size:
+            more = connection.recv(size - len(data))
+            if not more:
+                raise ConnectionError
+            data += more
+        return data
+
+    @staticmethod
+    def _send(connection, replies):
+        with contextlib.suppress(OSError):
+            while (reply := replies.get()) is not None:
+                time.sleep(max(0, reply[0] - time.monotonic()))
+                connection.sendall(reply[1])
+
+    def _serve(self, connection, visiting=False):
+        with connection, contextlib.suppress(OSError):
+            if self._read(connection, 20) != b'\x13BitTorrent protocol':
+                return  # An encrypted hello. libtorrent comes back without.
+            self._read(connection, 48)
+            replies = self.replies = queue.Queue()
+            if not visiting:
+                replies.put((0, self._hello()))
+            if self.reqq:
+                self.say(EXTENDED, b'\0d1:mde4:reqqi%dee' % self.reqq)
+            if self.has is None:
+                self.say(HAVE_ALL)
+            else:
+                bits = ''.join('01'[piece in self.has] for piece in range(self.film.count))
+                bits += '0' * (-len(bits) % 8)
+                self.say(BITFIELD, int(bits, 2).to_bytes(len(bits) // 8, 'big'))
+            if self.unchokes:
+                self.say(UNCHOKE)
+            threading.Thread(target=self._send, args=(connection, replies), daemon=True).start()
+            self.meetings += 1
+            self.met.set()
+            try:
+                while True:
+                    size = int.from_bytes(self._read(connection, 4), 'big')
+                    message = self._read(connection, size)
+                    if not size:
+                        continue
+                    what = message[0]
+                    if what in (REQUEST, CANCEL):
+                        piece, start, _ = struct.unpack('>3I', message[1:])
+                        self.heard.append((time.monotonic(), what, piece, start // BLOCK))
+                        if what == REQUEST:
+                            self.answer(self, piece, start // BLOCK)
+                    elif what == PIECE:
+                        self.got += size - 9
+                        if self.wants:
+                            self.ask(*next(self.wants))
+                    elif what in (CHOKE, UNCHOKE):
+                        (self.open.set if what == UNCHOKE else self.open.clear)()
+            finally:
+                replies.put(None)
+
+
+@unittest.skipUnless(headers(), 'needs libtorrent with its headers, Boost.Python and a C++ compiler')
+class NativeEngineTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.root = Path(folder.name)
+        cls.native = native_module()
+        dice = random.Random(2)
+        cls.big = Film(cls.root, 'film', {'film.mkv': dice.randbytes(32 * MIB - 300_000)}, MIB)
+        cls.long = Film(cls.root, 'long', {'long.mkv': dice.randbytes(12 * MIB)}, 64 * KIB)
+        cls.duo = Film(cls.root, 'duo', {'film.mkv': dice.randbytes(3 * MIB), 'film.srt': dice.randbytes(700_000)},
+                       256 * KIB)
+        cls.pack = Film(cls.root, 'pack', {f'e{n}.mkv': dice.randbytes(10 * MIB) for n in (1, 2)}, 64 * KIB)
+        cls.pads = Film(cls.root, 'pads', {f'p{n}.mkv': dice.randbytes(3 * MIB + 12_345) for n in (1, 2)},
+                        256 * KIB, hybrid=True)
+
+    def start(self, film, *peers, file_index=0, limits=False, **settings):
+        """An engine that has claimed the film and knows these peers."""
+        folder = tempfile.TemporaryDirectory(dir=self.root)
+        self.addCleanup(folder.cleanup)
+        config = Config(*(Path(folder.name) / name for name in ('state', 'data', 'tmp', 'sock')),
+                        listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False, enable_lsd=False)
+        self.orders = []
+
+        def read_order(handle, ranges, waited):
+            self.orders.append((list(ranges), waited))
+            self.native.read_order(handle, ranges, waited)
+
+        module = patch.object(engine, '_swarm', SimpleNamespace(
+            attach=self.native.attach, read_order=read_order))
+        module.start()
+        self.addCleanup(module.stop)
+        self.engine = engine.LtEngine(config, apply_loopback_rate_limit=limits, extra_settings={
+            'out_enc_policy': 2, 'allow_multiple_connections_per_ip': True, **settings})
+        self.addCleanup(self.engine.shutdown)
+        self.assertTrue(self.engine.direct)
+        self.film = film
+        self.hash = self.engine.claim(film.raw, file_index=file_index)['hash']
+        self.mt = self.engine._lookup_mt(self.hash)
+        self.meet(*peers)
+
+    def meet(self, *peers):
+        for peer in peers:
+            self.mt.handle.connect_peer(peer.address)
+
+    def viewer(self, *, file_index=0, verified=True):
+        reader = LtPieceFile(self.hash, file_index=file_index, rpc_client=LocalRPC(self.engine), verified=verified)
+        reader.start()
+        self.addCleanup(reader.close)
+        return reader
+
+    def read(self, reader, start, size, seconds):
+        """Read this much of a file, in this time at most. Returns how long it took."""
+        began = time.monotonic()
+        try:
+            data = reader.read(start, size, cancelled=lambda: time.monotonic() > began + seconds)
+        except InterruptedError:
+            self.fail(f'{size} bytes at {start} did not come within {seconds} s')
+        self.assertEqual(bytes(data), self.film.bytes(self.film.files[reader.file_index], start, size))
+        return time.monotonic() - began
+
+    def until(self, done, seconds, message=None):
+        limit = time.monotonic() + seconds
+        while not done():
+            self.assertLess(time.monotonic(), limit, message)
+            time.sleep(0.02)
+
+    def connected(self):
+        return {peer.ip for peer in self.mt.handle.get_peer_info()}
+
+    def test_a_peer_that_comes_to_us(self):
+        self.start(self.big)
+        viewer, peer = self.viewer(), Stranger(self, self.big, pace=0.001)
+        peer.visit(self.engine.session.listen_port())
+        self.read(viewer, 0, 2 * MIB, 10)
+        self.read(viewer, 20 * MIB, 2 * MIB, 10)
+
+    # ---- Peers that send wrong bytes
+
+    def convicted(self, bad, good, size=4 * MIB):
+        """The film is read, the bad peer is gone, and the good ones are still there."""
+        self.start(self.big)
+        viewer = self.viewer()
+        self.until(lambda: self.orders and self.orders[-1][0], 5)
+        self.meet(bad, *good)  # Only now, or libtorrent would have dealt with it before anybody reads.
+        self.read(viewer, 0, size, 25)
+        self.until(lambda: bad.address not in self.connected(), 15, 'the bad peer is still there')
+        self.assertLessEqual({peer.address for peer in good}, self.connected())
+
+    def test_a_bad_peer_that_spoils_one_block_of_each_piece(self):
+        for pace, what in ((0.012, 'slower than the good ones'), (0.001, 'faster than the good ones')):
+            for number in (1, 2):
+                with self.subTest(what, good=number):
+                    chosen = {}
+
+                    def answer(peer, piece, block):
+                        peer.give(piece, block, garbage=chosen.setdefault(piece, block) == block)
+
+                    self.convicted(Stranger(self, self.big, answer, pace=pace),
+                                   [Stranger(self, self.big, pace=0.004) for _ in range(number)])
+
+    # ---- The module and the engine
+
+    def test_a_film_with_padding_between_its_files(self):
+        self.start(self.pads, Stranger(self, self.pads, pace=0.001))
+        self.read(self.viewer(), 0, 3 * MIB + 12_345, 15)
+
+    def test_two_viewers_of_a_pack(self):
+        self.start(self.pack, *(Stranger(self, self.pack, pace=0.002) for _ in range(2)))
+        self.engine.file_prio(self.hash, [1], 4)
+        first, second = self.viewer(), self.viewer(file_index=1)
+        errors = []
+
+        def watch():
+            try:
+                self.read(second, 5 * MIB, MIB, 15)
+            except BaseException as exc:
+                errors.append(exc)
+
+        other = threading.Thread(target=watch)
+        other.start()
+        self.read(first, 3 * MIB, MIB, 15)
+        other.join()
+        self.assertEqual(errors, [])
+
+
+if __name__ == '__main__':
+    unittest.main()
