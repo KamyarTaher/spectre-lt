@@ -52,6 +52,9 @@ class Handle(_FakeHandle):
     def read_piece(self, idx):
         self.calls.append(('read_piece', idx))
 
+    def resume(self):
+        self.calls.append(('resume',))
+
 
 class LocalRPC:
     def __init__(self, eng):
@@ -88,6 +91,8 @@ class StreamingPaths(unittest.TestCase):
         eng._rpc_closing = threading.Event()
         eng.shutdown_ev = threading.Event()
         eng._explicit_rates = {}
+        eng._alerts_lost = False
+        eng._checked_early = set()
         eng._pump_pass = 0
         eng._blocks_lock = threading.Lock()
         eng._queue_lock = threading.Lock()
@@ -435,18 +440,19 @@ class StreamingPaths(unittest.TestCase):
                                disable_dht=8, disable_lsd=16, disable_pex=32),
                                storage_mode_t=SimpleNamespace(storage_mode_sparse=0), torrent_info=lambda _: ti,
                                add_torrent_params=lambda: params, read_resume_data=Mock(side_effect=RuntimeError),
-                               torrent_status=SimpleNamespace(states=SimpleNamespace(checking_resume_data=2)),
+                               torrent_status=SimpleNamespace(states=SimpleNamespace(checking_files=1, checking_resume_data=2)),
                                torrent_handle=SimpleNamespace(query_pieces=1))
         self.eng.session.add_torrent.return_value = self.handle
         self.handle.torrent_file = lambda: ti
-        self.handle.status = lambda _: SimpleNamespace(save_path=str(self.root), pieces=[], state=3, paused=False,
+        self.handle.status = lambda _: SimpleNamespace(save_path=str(self.root), pieces=[], state=1, paused=False,
             is_seeding=False, is_finished=False, num_seeds=0, download_payload_rate=0, progress=0, total_wanted=MIB)
         with patch.object(engine, 'lt', fake), patch.object(engine, '_torrent_state', return_value='downloading'), \
                 self.assertLogs('spectre_lt.engine', 'WARNING'):
             self.eng._load_persistent()
         self.assertEqual(self.eng.torrents[HASH].primary.file_index, 1)
         self.assertEqual(params.file_priorities, [0, 1])
-        self.assertEqual(params.flags, 4 | 8 | 16 | 32)
+        self.assertEqual(params.flags, 1 | 4 | 8 | 16 | 32)  # Paused until its alerts find it.
+        self.assertIn(('resume',), self.handle.calls)
 
     def test_verified_bitrate_sets_one_second_floor_unless_player_supplies_it(self):
         self.install(MIB // 4)
@@ -1510,6 +1516,14 @@ class StreamingPaths(unittest.TestCase):
         self.assertFalse(self.eng.direct)
         self.assertIsNone(self.mt.last_order)
         self.assertIn(20, self.mt.active_deadlines)
+
+    def test_a_module_that_runs_out_of_memory_is_given_up_too(self):
+        orders = self.direct()
+        self.eng._late_thread, self.eng._plain = Mock(), {}
+        orders.side_effect = MemoryError()  # Without a word, and to the module no reason means that nothing is wrong.
+        with self.assertLogs('spectre_lt.engine', 'WARNING'):
+            self.eng.seek_hint(HASH, 'r', 4 * MIB)
+        engine._swarm.give_up.assert_called_once_with('MemoryError')
 
     def test_a_module_that_fails_where_nobody_calls_it_is_given_up(self):
         self.direct()
