@@ -1200,6 +1200,11 @@ def reading_order_locked(mt, prios):
         return [(p, max(0, a - p * width) // size, min(end_of(p), -(-(b - p * width) // size)))
                 for p in range(a // width, (b - 1) // width + 1)]
 
+    def proven(t, ranges, whole=False):
+        """The same, but all of a piece that nobody may read before its hash."""
+        return [(p, 0, end_of(p)) if whole or p in mt.proof_only or p in t.shared_pieces else (p, first, end)
+                for p, first, end in ranges]
+
     waited, index, rest = [], [], []
     if not mt.all_readers:
         return [], 0
@@ -1209,11 +1214,11 @@ def reading_order_locked(mt, prios):
         # The first jump reads the index at the end of the file. It is small: fetch it behind the first picture.
         cues = t.cues_offset if t.cues_offset is not None else t.cues_hint
         if cues is not None and t.readers:
-            whole = t.readers - t.early_readers
-            index += [(p, 0, end_of(p)) if whole or p in mt.proof_only or p in t.shared_pieces else (p, first, end)
-                      for p, first, end in cut(t, cues, min(t.file_size, t.cues_end or cues + INDEX_BYTES))]
+            index += proven(t, cut(t, cues, min(t.file_size, t.cues_end or cues + INDEX_BYTES)),
+                            whole=t.readers - t.early_readers)
         for key, pieces in t.tail_wait_pieces.items():
-            waited += cut(t, *t.tail_blocks[key]) if key in t.tail_blocks else [(p, 0, end_of(p)) for p in pieces]
+            waited += (proven(t, cut(t, *t.tail_blocks[key])) if key in t.tail_blocks
+                       else [(p, 0, end_of(p)) for p in pieces])
         for rid in t.readers:
             p = t.reader_cursors.get(rid, t.frontier_piece)
             if p > t.last_piece or t.available(p):
@@ -3956,7 +3961,9 @@ class LtEngine:
             elif is_tail and missing:
                 reapply |= target.tail_wait_pieces.get(key) != {idx}
                 target.tail_wait_pieces[key] = {idx}
-                if early and not 0 <= pos - target.tail_blocks.get(key, (-ORDER_STEP, 0))[0] < ORDER_STEP:
+                if not early or idx in mt.proof_only:
+                    reapply |= target.tail_blocks.pop(key, None) is not None
+                elif not 0 <= pos - target.tail_blocks.get(key, (-ORDER_STEP, 0))[0] < ORDER_STEP:
                     # An index can be long, and spread over pieces: that of an MP4 often takes several MiB.
                     target.tail_blocks[key] = pos, min(target.file_size, pos + INDEX_BYTES)
                     reapply = True

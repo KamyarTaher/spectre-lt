@@ -1382,6 +1382,31 @@ class StreamingPaths(unittest.TestCase):
         ranges, waited = orders.call_args.args[1:]
         self.assertEqual(ranges[:waited], [(p, 0, 64) for p in range(20, 24)])
 
+    def test_an_index_that_needs_its_hash_is_waited_for_as_a_whole(self):
+        self.direct()
+        size = self.t.file_size
+        end = dict(track_cursor=False, request_id='index', read_offset=size - 10_000, read_size=10_000)
+
+        def waited():
+            ranges, count = self.order()
+            return ranges[:count]
+
+        self.eng.wait_piece(HASH, 'r', 39, 0, verified=False, **end)
+        self.assertIn((39, 63, 64), waited())
+        # Its hash was wrong once, so nobody gets a block of it before the next one is right.
+        self.mt.proof_only.add(39)
+        self.assertIn((39, 0, 64), waited())
+        self.eng.wait_piece(HASH, 'r', 39, 0, verified=False, **end)
+        self.assertFalse(self.t.tail_blocks)
+        self.assertIn((39, 0, 64), waited())
+        self.mt.proof_only.clear()
+        # The same request goes on elsewhere, and now wants verified bytes. The old place is not waited for any more.
+        self.eng.wait_piece(HASH, 'r', 39, 0, verified=False, **end)
+        self.eng.wait_piece(HASH, 'r', 38, 0, verified=True, track_cursor=False, request_id='index',
+                            read_offset=38 * MIB, read_size=1000)
+        self.assertIn((38, 0, 64), waited())
+        self.assertNotIn(39, {piece for piece, _, _ in waited()})
+
     def test_index_comes_right_behind_the_first_picture(self):
         orders = self.direct(width=16 * MIB)
         size = self.t.file_size
