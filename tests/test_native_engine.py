@@ -287,6 +287,15 @@ class NativeEngineTests(unittest.TestCase):
 
     # ---- The module and the engine
 
+    def test_an_order_beyond_the_film_does_no_harm(self):
+        self.start(self.big, Stranger(self, self.big))
+        for wrong in ((-1, 0, 1), (0, -1, 0), (1 << 30, 0, 64), (0, 64, 1 << 30), (0, 5, 2), (31, 63, 64)):
+            self.native.read_order(self.mt.handle, [wrong], 1)
+            time.sleep(0.1)
+        self.native.read_order(self.mt.handle, [(-5, 0, 64), (2, -3, 1 << 20)], 9)
+        self.until(lambda: self.mt.handle.have_piece(2), 10)
+        self.assertTrue(self.engine.direct)  # Nor has it given up.
+
     def test_a_film_with_padding_between_its_files(self):
         self.start(self.pads, Stranger(self, self.pads, pace=0.001))
         self.read(self.viewer(), 0, 3 * MIB + 12_345, 15)

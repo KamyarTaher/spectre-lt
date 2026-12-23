@@ -208,9 +208,7 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 		members.push_back(m.get());
 		native->no_download(leading);
 		m->hurry();  // One that connected to us. The others do it once they are connected.
-		std::lock_guard<std::mutex> lock(mutex);
-		context = &peer_access::context(*native);
-		if (fresh) later(*context, [](swarm& s) { s.update(); });
+		start_clock();
 		return m;
 	}
 
@@ -238,7 +236,7 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 		// most peers, in every piece a bad one has spoilt. So points alone ban nobody while somebody reads.
 		for (auto* const m : members)
 			if (auto* const p = m->peer.peer_info_struct(); p && p->trust_points < -4) p->trust_points = -4;
-		if (!members.empty()) later(peer_access::context(members.front()->peer), [piece](swarm& s)
+		later([piece](swarm& s)
 		{
 			for (auto* const m : s.members)
 			{
@@ -292,9 +290,10 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 	}
 
 	// Not from within a call of libtorrent, and never with an exception: that would end the process.
-	template <typename Action> void later(lt::io_context& where, Action action)
+	template <typename Action> void later(Action action)
 	{
-		boost::asio::post(where, [self = shared_from_this(), action] { self->guarded(action); });
+		if (!members.empty()) boost::asio::post(peer_access::context(members.front()->peer),
+			[self = shared_from_this(), action] { self->guarded(action); });
 	}
 	template <typename Action> void guarded(Action action)
 	{
@@ -304,16 +303,6 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 			order.clear();
 			lead();
 		}
-	}
-
-	// Any thread. The latest order counts, and the peers hear of it as soon as there is one.
-	void submit(std::vector<range> order, int const urgent)
-	{
-		std::lock_guard<std::mutex> lock(mutex);
-		next = std::move(order);
-		next_urgent = urgent;
-		fresh = true;
-		if (context) later(*context, [](swarm& s) { s.update(); });
 	}
 
 	struct slot
@@ -328,8 +317,9 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 		std::vector<slot> blocks;
 	};
 
-	void update();
+	void take_order(std::vector<range> wanted, int first);
 	void compare(bool all);
+	void start_clock();
 	void check();
 	lt::peer_request request_for(int piece, int block) const;
 	slot* find(lt::peer_request const& r);
@@ -355,12 +345,6 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 	std::unique_ptr<boost::asio::steady_timer> timer;
 	bool ticking = false;
 	moment compared{};
-
-	std::mutex mutex;  // for what follows
-	lt::io_context* context = nullptr;
-	std::vector<range> next;
-	int next_urgent = 0;
-	bool fresh = false;
 };
 
 // ---- A peer
@@ -384,20 +368,20 @@ bool member::on_unchoke()
 {
 	open = true;
 	// libtorrent only takes note of the unchoke after this call.
-	if (owner->leading) owner->later(peer_access::context(peer), [](swarm& s) { s.share_out(); });
+	if (owner->leading) owner->later([](swarm& s) { s.share_out(); });
 	return false;
 }
 
 void member::sent_interested()
 {
-	if (owner->leading) owner->later(peer_access::context(peer), [](swarm& s) { s.share_out(); });
+	if (owner->leading) owner->later([](swarm& s) { s.share_out(); });
 }
 
 bool member::on_choke()
 {
 	open = false;
 	owner->release(*this);
-	if (owner->leading) owner->later(peer_access::context(peer), [](swarm& s) { s.share_out(); });
+	if (owner->leading) owner->later([](swarm& s) { s.share_out(); });
 	return false;
 }
 
@@ -405,7 +389,7 @@ void member::on_disconnect(lt::error_code const&)
 {
 	open = false;
 	owner->release(*this);
-	if (owner->leading) owner->later(peer_access::context(peer), [](swarm& s) { s.share_out(); });
+	if (owner->leading) owner->later([](swarm& s) { s.share_out(); });
 }
 
 // Also for a request of libtorrent's own picker.
@@ -443,7 +427,7 @@ bool member::on_reject(lt::peer_request const& r)
 {
 	if (take(dropped, r) || !take(asked, r)) return false;
 	owner->forget(*this, r);
-	if (owner->leading) owner->later(peer_access::context(peer), [](swarm& s) { s.share_out(); });
+	if (owner->leading) owner->later([](swarm& s) { s.share_out(); });
 	return false;
 }
 
@@ -597,24 +581,32 @@ void swarm::compare(bool const all)
 				if (auto* const s = find(q.what)) (s->from[0] ? s->from[1] : s->from[0]) = m;
 }
 
-void swarm::update()
+// The first so many ranges are waited for. What lies outside of the torrent is left out.
+void swarm::take_order(std::vector<range> const wanted, int const first)
 {
-	{
-		std::lock_guard<std::mutex> lock(mutex);
-		if (!std::exchange(fresh, false)) return;
-		order = std::move(next);
-		urgent = std::clamp(next_urgent, 0, int(order.size()));
-	}
+	order.clear();
+	urgent = 0;
 	if (!info) info = handle.torrent_file();
-	if (!info) order.clear();
+	if (info)
+	{
+		block_size = std::min(0x4000, info->piece_length());
+		for (std::size_t i = 0; i < wanted.size(); ++i)
+		{
+			range w = wanted[i];
+			if (w.piece < 0 || w.piece >= info->num_pieces()) continue;
+			w.first = std::max(w.first, 0);
+			w.end = std::min(w.end, (info->piece_size(lt::piece_index_t(w.piece)) + block_size - 1) / block_size);
+			if (w.first < w.end) order.push_back(w);
+			if (int(i) < first) urgent = int(order.size());
+		}
+	}
 	lead();
 	// Handing back takes no more than that: each block still to come makes libtorrent ask its peer for others.
 	if (order.empty()) return;
-	block_size = std::min(0x4000, info->piece_length());
 	// What is not in the order any more is looked up again when it comes back.
-	std::set<int> wanted;
-	for (auto const& w : order) wanted.insert(w.piece);
-	for (auto it = pieces.begin(); it != pieces.end();) it = wanted.count(it->first) ? std::next(it) : pieces.erase(it);
+	std::set<int> here;
+	for (auto const& w : order) here.insert(w.piece);
+	for (auto it = pieces.begin(); it != pieces.end();) it = here.count(it->first) ? std::next(it) : pieces.erase(it);
 	compare(false);
 	if (leading) for (auto* const m : members)
 	{
@@ -625,12 +617,14 @@ void swarm::update()
 		for (auto const& r : gone) cancel(*m, r);
 	}
 	share_out();
-	if (!std::exchange(ticking, true))
-	{
-		std::lock_guard<std::mutex> lock(mutex);
-		if (!timer) timer = std::make_unique<boost::asio::steady_timer>(*context);
-		check();
-	}
+	start_clock();
+}
+
+void swarm::start_clock()
+{
+	if (order.empty() || members.empty() || std::exchange(ticking, true)) return;
+	if (!timer) timer = std::make_unique<boost::asio::steady_timer>(peer_access::context(members.front()->peer));
+	check();
 }
 
 // Finds blocks that are late while no other peer has anything to do.
@@ -641,7 +635,8 @@ void swarm::check()
 	{
 		auto const self = weak.lock();
 		if (e || !self) return;
-		if (self->order.empty())
+		// Without a peer there is nothing to do. The next one starts it again.
+		if (self->order.empty() || self->members.empty())
 		{
 			self->ticking = false;
 			return;
@@ -815,6 +810,13 @@ struct registry
 	std::map<lt::torrent_handle, std::weak_ptr<swarm>> swarms;
 } known;
 
+std::shared_ptr<swarm> find_swarm(lt::torrent_handle const& handle)
+{
+	std::lock_guard<std::mutex> lock(known.mutex);
+	auto const it = known.swarms.find(handle);
+	return it != known.swarms.end() ? it->second.lock() : nullptr;
+}
+
 void attach(lt::session& session)
 {
 	session.add_extension([](lt::torrent_handle const& h, lt::client_data_t) -> std::shared_ptr<lt::torrent_plugin>
@@ -829,7 +831,7 @@ void attach(lt::session& session)
 }
 
 // ranges: (piece, first block, end), in reading order. The first `urgent` of them are waited for.
-void read_order(lt::torrent_handle const& handle, boost::python::list const& ranges, int const urgent)
+void read_order(lt::torrent_handle handle, boost::python::list const& ranges, int const urgent)
 {
 	std::vector<range> order;
 	for (int i = 0; i < boost::python::len(ranges); ++i)
@@ -837,12 +839,17 @@ void read_order(lt::torrent_handle const& handle, boost::python::list const& ran
 		boost::python::object const r = ranges[i];
 		order.push_back({boost::python::extract<int>(r[0]), boost::python::extract<int>(r[1]), boost::python::extract<int>(r[2])});
 	}
-	std::shared_ptr<swarm> s;
+	// All of a plugin belongs to libtorrent's network thread. This is the public way to run something there, and at the
+	// end of a session it is as safe as any other call of a handle. No extension is added: the function returns none.
+	try
 	{
-		std::lock_guard<std::mutex> lock(known.mutex);
-		if (auto const it = known.swarms.find(handle); it != known.swarms.end()) s = it->second.lock();
+		handle.add_extension([order, urgent](lt::torrent_handle const& h, lt::client_data_t) -> std::shared_ptr<lt::torrent_plugin>
+		{
+			if (auto const s = find_swarm(h)) s->guarded([&](swarm& it) { it.take_order(order, urgent); });
+			return {};
+		});
 	}
-	if (s) s->submit(std::move(order), urgent);
+	catch (lt::system_error const&) {}  // The torrent is gone.
 }
 
 } // namespace

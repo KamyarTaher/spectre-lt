@@ -261,6 +261,7 @@ class NativeTests(unittest.TestCase):
     def test_libtorrent_asks_for_nothing_while_there_is_an_order(self):
         self.client(self.seed(4 * MIB), self.seed(4 * MIB))
         self.handle.prioritize_pieces([int(4 <= p < 8) for p in range(PIECES)])
+        self.ready(2)  # It has begun by itself.
         self.order(*self.whole(4, 8), waited=2)
         self.assertTrue(self.until(lambda: self.blocks, 10))
         # Whenever a piece becomes wanted, libtorrent goes through all peers and asks them for blocks.
