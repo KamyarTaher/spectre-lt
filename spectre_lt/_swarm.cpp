@@ -625,6 +625,16 @@ void member::ask(lt::peer_request const& r)
 
 void member::cancel(lt::peer_request const& r)
 {
+	// Not the block that is arriving, it is too late for that. libtorrent takes a cancelled one off the list of a peer that
+	// cannot refuse. It would throw away what still comes of it, and count it as under way for ever.
+	// When it has just come, this is about a second request for it.
+	auto const arriving = peer.downloading_piece_progress();
+	if (arriving.piece_index == r.piece && arriving.block_index == r.start / owner->block_size
+		&& (!fast || arriving.bytes_downloaded < arriving.full_block_bytes))
+	{
+		over(r, fate::cancelled);
+		return;
+	}
 	pass();
 	peer_access::cancel(peer, r);
 }

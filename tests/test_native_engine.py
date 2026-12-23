@@ -480,6 +480,74 @@ class NativeEngineTests(unittest.TestCase):
         self.assertIn(first, [(piece, block) for _, what, piece, block in mute.heard if what == CANCEL])
         self.assertGreater(mute.requests().count(first), 1)
 
+    def test_a_block_that_is_arriving_is_not_cancelled(self):
+        """It is too late for that. And libtorrent takes a cancelled block off the list of a peer that cannot refuse: it threw
+        away what still came of it, and counted it as under way for ever."""
+        for fast in (True, False):
+            with self.subTest(fast=fast):
+                half = threading.Event()
+
+                def answer(peer, piece, block):
+                    if half.is_set():
+                        return peer.give(piece, block)
+                    data = self.big.block(piece, block)
+                    message = struct.pack('>IBII', 9 + len(data), PIECE, piece, block * BLOCK) + data
+                    peer._put(message[:9000], key=(piece, block))
+                    peer._put(message[9000:], time.monotonic() + 0.6)
+                    half.set()
+
+                peer = Stranger(self, self.big, answer, pace=0.002, fast=fast, unchokes=False)
+                self.start(self.big, peer)
+                handle = self.mt.handle
+                self.until(lambda: peer.met.is_set(), 5)
+                self.native.read_order(handle, [(8, 0, 64)], 1)
+                time.sleep(0.2)
+                peer.say(UNCHOKE)
+                self.assertTrue(half.wait(5))
+                time.sleep(0.2)
+                self.native.read_order(handle, [(20, 0, 64)], 1)
+                self.until(lambda: handle.have_piece(20), 10)
+                handle.prioritize_pieces([0] * self.big.count)
+                self.native.read_order(handle, [], 0)
+                self.until(lambda: not peer.owed, 5)
+                time.sleep(0.3)
+                self.assertEqual((handle.status().total_redundant_bytes, [p.queue_bytes for p in handle.get_peer_info()]), (0, [0]))
+                self.assertNotIn(peer.requests()[0], peer.cancels())
+                self.engine.shutdown()
+
+    def test_a_second_request_for_a_block_is_cancelled_when_the_first_is_answered(self):
+        """The viewer has jumped away and come back while the block was arriving."""
+        block, half, again = (8, 0), threading.Event(), threading.Event()
+
+        def answer(peer, *what):
+            if what != block:
+                return peer.give(*what)
+            if half.is_set():
+                peer.free = time.monotonic() + 3
+                again.set()
+                return peer.give(*what)
+            data = self.big.block(*what)
+            message = struct.pack('>IBII', 9 + len(data), PIECE, *block) + data
+            peer._put(message[:9000], key=what)
+            peer._put(message[9000:], time.monotonic() + 1.5)
+            half.set()
+
+        peer = Stranger(self, self.big, answer, pace=0.002)
+        self.start(self.big, peer)
+        handle = self.mt.handle
+        for piece in (2, 8, 20, 8):
+            self.native.read_order(handle, [(piece, 0, 64)], 1)
+            if piece == 2:
+                self.until(lambda: handle.have_piece(2), 10)
+            else:
+                self.assertTrue(half.wait(5))
+                time.sleep(0.1)
+        self.assertTrue(again.wait(5))
+        self.until(lambda: handle.have_piece(8), 10)
+        self.assertEqual((peer.requests().count(block), peer.cancels().count(block)), (2, 1))
+        time.sleep(1)
+        self.assertEqual(handle.status().total_redundant_bytes, 0)
+
     def test_a_peer_that_takes_two_requests_never_has_more(self):
         def order(*pieces):
             self.native.read_order(self.mt.handle, [(piece, 0, 64) for piece in pieces], 1)
