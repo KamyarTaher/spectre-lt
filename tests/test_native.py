@@ -415,13 +415,74 @@ class NativeTests(unittest.TestCase):
                 viewer.join()
         self.assertFalse(errors)
 
+    def test_a_block_is_written_when_the_module_says_so(self):
+        """Jumps about among unfinished pieces, and compares each block that is said to be written with the film.
+
+        libtorrent keeps the blocks of all pieces in one buffer, which the module fills anew at each jump. With the
+        binding's get_download_queue() instead, more than 20 blocks were wrong in each of three runs."""
+        # Every eighth block, others in each piece than in the next: so no piece is ever finished, and it shows when one
+        # is given the blocks of another.
+        ranges = {p: [(p, b, b + 1) for b in range(p % 8, 60, 8)] for p in range(PIECES - 1)}
+        self.client(self.seed(4 * MIB), self.seed(4 * MIB))
+        self.ready(2)
+        over, errors, dice = threading.Event(), [], random.Random(3)
+
+        def jump():
+            try:
+                for n in itertools.count():
+                    if over.is_set():
+                        return
+                    # libtorrent lists the pieces nobody wants after the others, so this gives them other places. And the
+                    # module looks at all pieces that were not in the order before.
+                    self.handle.prioritize_pieces([dice.randrange(2) for _ in range(PIECES)])
+                    self.native.read_order(self.handle, [r for p in range(n % 2, PIECES - 1, 2) for r in ranges[p]], 1)
+            except Exception as exc:
+                errors.append(exc)
+
+        viewer = threading.Thread(target=jump)
+        viewer.start()
+        right, wrong, limit = set(), set(), time.monotonic() + 5
+        try:
+            while time.monotonic() < limit:
+                for piece, states in self.native.partial_pieces(self.handle):
+                    for block, state in enumerate(states):
+                        if state != 3 or (piece, block) in right:
+                            continue
+                        at = piece * MIB + block * 16384
+                        with (self.folder / 'film.mkv').open('rb') as film:
+                            film.seek(at)
+                            same = film.read(16384) == self.data[at:at + 16384]
+                        (right if same else wrong).add((piece, block))
+        finally:
+            over.set()
+            viewer.join()
+        self.assertFalse(errors)
+        self.assertEqual(sorted(wrong), [])
+        self.assertGreater(len(right), 100)
+
+    def test_the_module_and_the_binding_agree(self):
+        self.client(self.seed(4 * MIB))
+        self.order((3, 0, 9), (5, 60, 64), (PIECES - 1, 0, 2))
+        self.assertTrue(self.until(lambda: len(self.blocks) == 15, 10), self.blocks)
+        self.until(lambda: False, 0.2)
+        states = {piece: list(blocks) for piece, blocks in self.native.partial_pieces(self.handle)}
+        self.assertEqual(states, {p['piece_index']: [b['state'] for b in p['blocks']] for p in self.handle.get_download_queue()})
+        self.assertEqual({p: [b for b, state in enumerate(s) if state == 3] for p, s in states.items()},
+                         {3: list(range(9)), 5: list(range(60, 64)), PIECES - 1: [0, 1]})
+        self.session.remove_torrent(self.handle)
+        with self.assertRaises(RuntimeError):
+            for _ in range(500):  # Until it is gone.
+                self.native.partial_pieces(self.handle)
+                time.sleep(0.01)
+
     def test_an_engine_whose_module_does_not_fit_works_without_it(self):
         def refuse(session):
             raise TypeError('Python argument types did not match\nsecond line')
 
         config = Config(*(self.root / 'engine' / name for name in ('state', 'data', 'tmp', 'sock')),
                         listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False)
-        for module, missing in ((Mock(attach=refuse), None), (None, ImportError('built for libtorrent 1.0'))):
+        for module, missing in ((Mock(attach=refuse), None), (None, ImportError('built for libtorrent 1.0')),
+                                (Mock(spec=['attach', 'read_order', 'failure', 'give_up']), None)):  # That of 0.5.0.
             with (patch.object(engine, '_swarm', module), patch.object(engine, '_swarm_missing', missing, create=True),
                   self.assertLogs('spectre_lt.engine', 'WARNING') as logs):
                 eng = engine.LtEngine(config)

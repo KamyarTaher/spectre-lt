@@ -800,6 +800,13 @@ class StreamingPaths(unittest.TestCase):
             self.assertFalse(wait(a)['ready'])
             self.assertIn(2, self.mt.proof_only)
 
+    def test_a_block_waits_for_its_hash_where_holes_cannot_be_seen(self):
+        self.write_blocks(2, [0])
+        with patch.object(engine.os, 'SEEK_HOLE', 4, create=True), patch.object(engine.os, 'lseek', side_effect=OSError(22, 'x')):
+            self.assertFalse(self.eng.wait_piece(
+                HASH, 'r', 2, 0, read_offset=2 * MIB, read_size=9, raw_ram=True, verified=False)['ready'])
+        self.assertIn(2, self.mt.proof_only)
+
     def test_block_alert_wakes_the_unverified_reader_in_any_piece_file(self):
         rpc = LocalRPC(self.eng)
         self.write_blocks(3, [0])
@@ -1193,6 +1200,13 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual(overlaps, [1] * 4)
         source = inspect.getsource(engine)
         self.assertEqual(source.count('.get_download_queue()'), 1, 'Go through _partial_pieces')
+
+    def test_with_the_native_scheduler_the_states_come_from_its_thread(self):
+        self.direct()
+        engine._swarm.partial_pieces.return_value = [(5, b'\0\1\2\3')]
+        self.handle.get_download_queue = Mock(side_effect=AssertionError)
+        self.assertEqual(self.eng._partial_pieces(self.handle),
+                         [{'piece_index': 5, 'blocks': [{'state': state} for state in range(4)]}])
 
     def test_only_a_jump_cancels_what_is_in_flight(self):
         listed = set()

@@ -1381,6 +1381,8 @@ class LtEngine:
             try:
                 if _swarm is None:
                     raise _swarm_missing
+                if not hasattr(_swarm, 'partial_pieces'):
+                    raise RuntimeError('built for an older spectre-lt, run build_native again')
                 _swarm.attach(self.session)
                 settings = self.session.get_settings()
                 self._plain = {name: settings[name] for name in MANY_PEERS}
@@ -2520,9 +2522,13 @@ class LtEngine:
         """The unfinished pieces of a torrent, with the state of their blocks.
 
         libtorrent keeps the blocks in one buffer for the whole session, and its binding copies them
-        without the GIL held throughout. A second call, for any torrent, would overwrite the first.
+        after the call. A second call, for any torrent, would overwrite the first. The native scheduler makes
+        such calls in libtorrent's thread, where no lock of ours holds it up: with it, the copy is made there.
         """
         with self._queue_lock:
+            if self.direct:
+                return [{'piece_index': piece, 'blocks': [{'state': state} for state in states]}
+                        for piece, states in _swarm.partial_pieces(handle)]
             return handle.get_download_queue()
 
     def _watch_blocks(self, mt, seconds):
@@ -2618,7 +2624,7 @@ class LtEngine:
                 try:
                     hole = os.lseek(fd, start, os.SEEK_HOLE) if hasattr(os, 'SEEK_HOLE') else stop
                 except OSError:
-                    hole = stop
+                    hole = start  # Nobody can tell, so this piece waits for its hash.
                 if hole >= stop:
                     data = os.pread(fd, stop - start, start)
             finally:
