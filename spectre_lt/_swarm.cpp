@@ -127,7 +127,7 @@ struct member final : lt::peer_plugin
 	}
 	bool on_extension_handshake(lt::bdecode_node const& h) override
 	{
-		if (int const n = int(h.dict_find_int_value("reqq")); n > 0) accepts = n;
+		if (auto const n = h.dict_find_int_value("reqq"); n > 0) accepts = int(std::min<std::int64_t>(n, most_blocks));
 		return true;
 	}
 	bool on_unchoke() override;
@@ -192,10 +192,11 @@ struct member final : lt::peer_plugin
 	double trip() const { return known() ? nearest : unknown_trip; }
 	double per_block() const { return known() ? pace : unknown_pace; }
 
-	// So many requests may be under way.
+	// So many requests may be under way. Those we have cancelled may still be in its queue.
 	int depth(double const seconds = under_way) const
 	{
-		if (!known()) return 1;
+		int const room = accepts - int(dropped.size());
+		if (!known()) return std::min(1, room);
 		// Two round trips, or a far peer never gets going: TCP sends twice as much after each. And two bursts, when it
 		// sends in bursts: an upload limit in libtorrent lets blocks go twice a second. A slow peer is silent between
 		// any two blocks, that is no burst.
@@ -203,7 +204,7 @@ struct member final : lt::peer_plugin
 			silence > std::max(0.25, 3 * pace) ? 2 * silence : 0.0});
 		int const blocks = std::max(2, int(std::lround(std::min(time / pace, 1e6))));
 		// A few blocks in a burst say little about the next hundred. Begin like TCP.
-		return std::min({blocks, accepts, most_blocks, 1 + growth * received});
+		return std::min({blocks, room, 1 + growth * received});
 	}
 
 	// Seconds until one more block would be here.
@@ -709,15 +710,21 @@ void swarm::compare(bool const all)
 		if (!state.done)
 		{
 			int const size = info->piece_size(index);
-			std::int64_t padding = 0;  // Hybrid torrents fill up the last piece of a file. Nobody sends that.
-			for (auto const& slice : files.map_block(index, 0, size))
-				if (files.pad_file_at(slice.file_index)) padding += slice.size;
-			state.blocks.resize(std::size_t((size + block_size - 1) / block_size - padding / block_size));
+			state.blocks.resize(std::size_t((size + block_size - 1) / block_size));
 		}
 		for (auto const& p : partial)
 			if (p.piece_index == index)
 				for (int i = 0; i < std::min(p.blocks_in_piece, int(state.blocks.size())); ++i)
 					state.blocks[std::size_t(i)].here = p.blocks[i].state >= lt::block_info::writing;
+		// Nobody sends the padding between two files.
+		auto const padding = [&](int const start, int const size)
+		{
+			auto const slices = files.map_block(index, start, size);
+			return std::all_of(slices.begin(), slices.end(), [&](auto const& f) { return files.pad_file_at(f.file_index); });
+		};
+		for (int i = 0; i < int(state.blocks.size()); ++i)
+			if (!state.blocks[std::size_t(i)].here && padding(i * block_size, request_for(piece, i).length))
+				state.blocks[std::size_t(i)].here = true;
 		// Until libtorrent has cleared a failed piece, it has all its blocks and takes none.
 		state.failed = failed && !state.done
 			&& std::all_of(state.blocks.begin(), state.blocks.end(), [](slot const& b) { return b.here; });

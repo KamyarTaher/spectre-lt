@@ -364,6 +364,25 @@ class NativeEngineTests(unittest.TestCase):
         self.assertIn(first, [(piece, block) for _, what, piece, block in mute.heard if what == CANCEL])
         self.assertGreater(mute.requests().count(first), 1)
 
+    def test_a_peer_that_takes_two_requests_gets_no_more(self):
+        most, held = [0], set()
+
+        def give(peer, piece, block):
+            held.discard((piece, block))
+            peer.give(piece, block)
+
+        def answer(peer, piece, block):
+            held.add((piece, block))
+            most[0] = max(most[0], len(held))
+            threading.Timer(0.02, give, (peer, piece, block)).start()
+
+        self.start(self.big, Stranger(self, self.big, answer, reqq=2))
+        viewer = self.viewer()
+        for start in (0, 9, 3, 20, 14):
+            self.read(viewer, start * MIB, MIB, 10)
+            time.sleep(0.2)  # It reads ahead. A jump cancels that, but the peer still has it.
+        self.assertLessEqual(most[0], 2)
+
     # ---- Peers that send wrong bytes
 
     def convicted(self, bad, good, size=4 * MIB):
@@ -604,6 +623,27 @@ class NativeEngineTests(unittest.TestCase):
         self.native.read_order(self.mt.handle, [(-5, 0, 64), (2, -3, 1 << 20)], 9)
         self.until(lambda: self.mt.handle.have_piece(2), 10)
         self.assertTrue(self.engine.direct)  # Nor has it given up.
+
+    def test_orders_while_the_engine_ends(self):
+        for _ in range(4):
+            self.start(self.big, *(Stranger(self, self.big, pace=0.002) for _ in range(3)))
+            handle, stop = self.mt.handle, threading.Event()
+
+            def give_orders():
+                dice = random.Random()
+                while not stop.wait(0.0001):
+                    self.native.read_order(handle, [(dice.randrange(32), 0, 64)], 1)
+
+            threads = [threading.Thread(target=give_orders) for _ in range(3)]
+            for thread in threads:
+                thread.start()
+            time.sleep(0.5)
+            self.engine.shutdown()  # The session goes with it.
+            self.assertFalse(handle.is_valid())
+            time.sleep(0.2)
+            stop.set()
+            for thread in threads:
+                thread.join()
 
     def test_a_film_with_padding_between_its_files(self):
         self.start(self.pads, Stranger(self, self.pads, pace=0.001))
