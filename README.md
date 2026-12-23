@@ -8,6 +8,15 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 
 [Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
 
+## 0.5.1
+
+For [unverified reads](#4-unverified-reads-opt-in-faster-seeks) and the native scheduler:
+
+- A block of 16 KiB that holds nothing but zeros waits for its hash. We saw five such blocks in 6,066 unverified reads of a public swarm, and all five pieces then failed their hash.
+- With the native scheduler, a block could pass for written that was not yet on the disk. On ext4, xfs, btrfs and tmpfs the engine noticed and waited for the hash.
+
+After the update, run `python3 -m spectre_lt.build_native` again. Until then the daemon works without the native scheduler, and says so in its log.
+
 ## 0.5.0
 
 **A picture sooner, at the start and after a jump.** An optional [native scheduler](#native-scheduler-recommended) asks for every block from the peer that delivers it first. With [unverified reads](#4-unverified-reads-opt-in-faster-seeks), a jump on a simulated home line takes about half a second, whatever the size of the pieces. 0.4.1 took 0.8 to 3.8 s. The [measurements](benchmarks/RESULTS.md) also show where another engine is faster, and there are [known limits](#known-limits-of-the-native-scheduler).
