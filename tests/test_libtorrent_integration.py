@@ -175,6 +175,75 @@ class LibtorrentIntegrationTests(unittest.TestCase):
                 srv_thread2.join(timeout=5.0)
 
 
+    def test_a_restart_reads_nothing_again_and_goes_on_with_the_rest(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'seed').mkdir()
+            payload = random.Random(4).randbytes(2 * 1024 * 1024)
+            (root / 'seed' / 'film.mkv').write_bytes(payload)
+            raw = _make_real_torrent(root / 'seed' / 'film.mkv')
+            cfg = Config(root / 'state', root / 'data', root / 'tmp', root / 'ctl.sock', port=0,
+                         listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False)
+            seeds = lt.session({**QUIET, 'upload_rate_limit': 1024 * 1024})
+            everybody = lt.ip_filter()
+            everybody.add_rule('0.0.0.0', '255.255.255.255', 1 << seeds.global_peer_class_id)
+            seeds.set_peer_class_filter(everybody)
+            seed = seeds.add_torrent({'ti': lt.torrent_info(raw), 'save_path': str(root / 'seed'),
+                                      'flags': lt.torrent_flags.seed_mode})
+            read, done, check = [], [], LtEngine._verify_piece_disk
+
+            def look(eng, mt, target, idx):
+                read.append(idx)
+                return check(eng, mt, target, idx)
+
+            def until(true):
+                deadline = time.monotonic() + 30
+                while not true() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(true())
+
+            @contextlib.contextmanager
+            def engine():
+                read.clear()
+                done.clear()
+                eng = LtEngine(config=cfg, on_complete=lambda *args, **_: done.append(args[0]))
+                try:
+                    yield eng
+                finally:
+                    eng.shutdown()
+
+            with patch.object(LtEngine, '_verify_piece_disk', look):
+                with engine() as eng:
+                    h = eng.claim(raw)['hash']
+                    mt = eng._lookup_mt(h)
+                    mt.handle.connect_peer(('127.0.0.1', seeds.listen_port()))
+                    until(lambda: len(mt.primary.disk_verified) >= 8)
+                    self.assertFalse(mt.primary.complete)
+                with engine() as eng:
+                    mt = eng._lookup_mt(h)
+                    until(lambda: mt.primary.verified)
+                    had = set(mt.primary.verified)
+                    self.assertTrue(8 <= len(had) < 32, had)
+                    time.sleep(0.5)
+                    mt.handle.connect_peer(('127.0.0.1', seeds.listen_port()))
+                    until(lambda: done)
+                    self.assertEqual(sorted(read), sorted(set(range(32)) - had))
+                    self.assertEqual(done, [h])
+                with engine() as eng:
+                    mt = eng._lookup_mt(h)
+                    until(lambda: mt.primary.complete)
+                    time.sleep(1)
+                    self.assertFalse(read)
+                    self.assertFalse(done)
+                    # A reader still gets nothing that was not checked.
+                    self.assertTrue(eng.attach(h, 'r'))
+                    reply = eng.wait_piece(h, 'r', 5, timeout=5)
+                    self.assertTrue(reply['ready'])
+                    self.assertEqual(read, [5])
+            self.assertEqual(next((root / 'data').rglob('film.mkv')).read_bytes(), payload)
+            del seed
+
+
 BLOCK = 16 * 1024
 QUIET = {'listen_interfaces': '127.0.0.1:0', 'enable_dht': False, 'enable_lsd': False,
          'enable_upnp': False, 'enable_natpmp': False}

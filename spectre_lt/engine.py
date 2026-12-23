@@ -750,6 +750,7 @@ class ManagedTorrent:
         self.key = list(key)
         self.meta = dict(meta or {})
         self.adopted = bool(adopted)
+        self.resumed = None  # a loaded torrent: which pieces it had already, once libtorrent knows
         self.seeding = bool(seeding)
         self.name = name or (ti.name() if ti is not None else infohash[:12])
 
@@ -2614,11 +2615,28 @@ class LtEngine:
             self._apply_window(mt)
         return data
 
+    def _had_already(self, mt, idx):
+        """libtorrent reports every piece of a loaded torrent like one that has just come. Reading them all again
+        would take hours of disk time after each start, and could publish a finished film once more. A reader has
+        what it needs checked when it asks for it."""
+        if not mt.adopted:
+            return False
+        if mt.resumed is None:
+            st = mt.handle.status(lt.torrent_handle.query_pieces)
+            if st.state == lt.torrent_status.states.checking_resume_data:
+                return True
+            with mt.cond:
+                mt.resumed = bytes(st.pieces)
+                mt.seed_from_have_bits_locked(mt.resumed)
+        return idx < len(mt.resumed) and bool(mt.resumed[idx])
+
     def _on_piece_finished(self, alert):
         mt = self._find_by_alert(alert)
         if not mt:
             return
         idx = int(alert.piece_index)
+        if self._had_already(mt, idx):
+            return
         with mt.cond:
             if mt.removed or mt.stopping:
                 return
