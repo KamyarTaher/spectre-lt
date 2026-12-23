@@ -696,7 +696,7 @@ bool member::on_piece(lt::peer_request const& r, lt::span<char const>)
 		request found{};
 		// Cancelled too late and asked for again: this answers the first of the two. The other one is cancelled below.
 		bool const late = take(cancelled, r, &found), wanted = !late && over(r, fate::came, &found);
-		if (!wanted && s.spoils(*this, r))
+		if (!wanted && !late && s.spoils(*this, r))
 		{
 			handle.disconnect(lt::errors::invalid_piece, lt::operation_t::bittorrent, lt::peer_connection_interface::failure);
 			return;

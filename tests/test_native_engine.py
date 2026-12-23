@@ -783,6 +783,37 @@ class NativeEngineTests(unittest.TestCase):
         self.assertIn(late.address, self.connected())
         self.assertEqual(late.meetings, 1)
 
+    def test_a_late_block_is_not_held_against_a_peer_that_was_late_before(self):
+        """It has had a part in two failed tries without having been asked. Then it is asked, chokes us, and sends the block."""
+        spoils = threading.Event()
+        spoils.set()
+        spoiler = Stranger(self, self.big, lambda peer, piece, block: spoils.is_set() and block != 7 and peer.give(
+            piece, block, garbage=True), pace=0.002, has={0})
+
+        def answer(peer, piece, block):
+            first = not piece and [asked for asked, _ in peer.requests()].count(0) == 1
+            if first:
+                peer.say(CHOKE)
+            peer.give(piece, block)
+            if first:
+                peer.say(UNCHOKE)
+
+        honest = Stranger(self, self.big, answer, pace=0.002, unchokes=False)
+        self.start(self.big, spoiler, honest)
+        viewer, handle = self.viewer(), self.mt.handle
+        reading = threading.Thread(target=self.read, args=(viewer, 0, MIB, 30))
+        reading.start()
+        for tries in (1, 2):
+            self.until(lambda: spoiler.sent >= 63 * tries, 15)
+            honest.give(0, 7)
+            self.until(lambda: handle.status().total_failed_bytes >= tries * MIB, 5)
+        spoils.clear()
+        spoiler.say(CHOKE)
+        honest.say(UNCHOKE)
+        reading.join()
+        self.assertTrue(handle.have_piece(0))
+        self.assertEqual((honest.meetings, honest.address in self.connected()), (1, True))
+
     def test_a_good_peer_that_is_late_with_a_second_try_stays(self):
         def spoil(peer, piece, block):
             peer.give(piece, block, garbage=True)
