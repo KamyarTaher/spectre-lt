@@ -13,7 +13,7 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 For [unverified reads](#4-unverified-reads-opt-in-faster-seeks) and the native scheduler:
 
 - A block of 16 KiB that holds nothing but zeros waits for its hash. With 0.5.0, 31 of 8,304 unverified reads of a public swarm returned wrong bytes. Every wrong block was such a block, and on each machine they all came from one peer that sends zeros instead of the data. Verified reads, the default, wait for the hash anyway.
-- A file that really holds such a block waits there too. The Ubuntu image begins with two of them, and its first 64 KiB came 0.1 s later than with 0.5.0. Everything else we compared was as fast as before: the start from 1 MiB on, and all jumps, with real peers (225 viewings per version) and on a simulated home line (200).
+- A file that really holds such a block waits there too. The Ubuntu image begins with two of them, and its first 64 KiB came 0.1 s later than with 0.5.0. A film that begins with one waits for its whole first piece, as with verified reads. We found none in five films. Everything else we compared was as fast as before: the start from 1 MiB on, and all jumps, with real peers (225 viewings per version) and on a simulated home line (200).
 - With the native scheduler, a block could pass for written that was not yet on the disk. On ext4, xfs, btrfs and tmpfs the engine noticed and waited for the hash.
 
 After the update, run `python3 -m spectre_lt.build_native` again. Until then the daemon works without the native scheduler, and says so in its log.
