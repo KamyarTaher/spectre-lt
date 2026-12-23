@@ -56,6 +56,8 @@ constexpr double unknown_pace = 0.13;   // seconds per block of a peer that has 
 constexpr double unknown_trip = 0.10;   // and its round trip
 constexpr double doubt = 0.3;           // seconds until its first block is late,
 constexpr double patience = 0.5;        // and seconds of silence until those of a peer we know are
+constexpr int longest_rest = 4;         // a peer that refuses or loses requests rests for a second, then 2, 4 ... 16
+constexpr int amends = 64;              // blocks, for one refusal less on its account
 constexpr int lessons = 8;              // blocks until a peer is well known
 constexpr int growth = 2;               // so many more requests for each block of a new peer
 constexpr int most_blocks = 2000;
@@ -131,6 +133,7 @@ struct member final : lt::peer_plugin
 		lt::peer_request what;
 		moment when;
 		int before;  // blocks that had come from this peer by then
+		moment passed{};  // the first time it answered a later request instead
 	};
 
 	bool known() const { return pace > 0; }
@@ -143,7 +146,21 @@ struct member final : lt::peer_plugin
 	}
 
 	bool usable(moment const now) const
-	{ return open && !stalled(now) && handle.is_interesting() && !handle.is_disconnecting(); }
+	{ return open && now >= rests_until && !stalled(now) && handle.is_interesting() && !handle.is_disconnecting(); }
+
+	// It has no room, or no wish. Somebody else gets the block, and this one is left alone for a while, or it would be
+	// asked for the same block again in the same moment.
+	void rest(moment const now)
+	{
+		if (now < rests_until) return;
+		rests_until = now + std::chrono::seconds(1 << std::min(refusals, longest_rest));
+		++refusals;
+	}
+
+	// Peers answer in order, give or take a few that come from the disk at different times. One that has answered later
+	// requests for a while has lost this one, or never meant to answer.
+	bool lost(request const& q, moment const now) const
+	{ return q.passed != moment{} && between(q.passed, now) > std::max(patience, 4 * per_block()); }
 	double trip() const { return known() ? nearest : unknown_trip; }
 	double per_block() const { return known() ? pace : unknown_pace; }
 
@@ -193,6 +210,8 @@ struct member final : lt::peer_plugin
 	double silence = 0;  // the longest in the last two seconds with blocks under way
 	moment silence_at{}, last{}, busy{};  // busy: since when there has always been a request under way
 	double spent = 0;  // seconds on the first blocks
+	int refusals = 0;  // and lost requests
+	moment rests_until{};
 	std::deque<moment> recent;  // blocks of the last second, since then
 };
 
@@ -423,10 +442,12 @@ void member::sent_cancel(lt::peer_request const& r)
 	dropped.push_back(found);
 }
 
+// libtorrent also calls it for our own cancel, when the peer lacks the fast extension.
 bool member::on_reject(lt::peer_request const& r)
 {
 	if (take(dropped, r) || !take(asked, r)) return false;
 	owner->forget(*this, r);
+	rest(steady::now());
 	if (owner->leading) owner->later([](swarm& s) { s.share_out(); });
 	return false;
 }
@@ -439,8 +460,10 @@ bool member::on_piece(lt::peer_request const& r, lt::span<char const>)
 	if (take(dropped, r, &found) || take(asked, r, &found))
 	{
 		measure(found, now);
-		// Peers answer in order. What was cancelled before this one will not come, and not every peer says so.
+		// What was cancelled before this one will not come, and not every peer says so.
 		while (!dropped.empty() && dropped.front().when < found.when) dropped.pop_front();
+		for (auto& q : asked)
+			if (q.when < found.when && q.passed == moment{}) q.passed = now;
 	}
 	owner->arrived(*this, r);
 	if (owner->leading) owner->guarded([this, now](swarm& s)
@@ -464,6 +487,7 @@ void member::measure(request const& r, moment const now)
 	}
 	// So many blocks came since it was asked, itself included. What was cancelled may be among them, or not.
 	int const came = std::max(1, ++received - r.before);
+	if (refusals > 0 && received % amends == 0) --refusals;
 	if (received <= lessons)
 	{
 		// The first blocks spend most of their time on the way. What counts is how long the peer was busy with
@@ -519,8 +543,8 @@ void swarm::cancel(member& m, lt::peer_request const& r)
 	member::request found{};
 	if (!take(m.asked, r, &found)) return;
 	forget(m, r);
-	m.dropped.push_back(found);
 	m.cancel(r);
+	m.dropped.push_back(found);
 }
 
 void swarm::release(member& m)
@@ -649,13 +673,18 @@ void swarm::check()
 			for (auto* const m : s.members)
 			{
 				while (!m->dropped.empty() && between(m->dropped.front().when, now) > 3) m->dropped.pop_front();
-				// It has lost our requests, or never meant to answer. Later it gets another chance, like a new one.
+				std::vector<lt::peer_request> gone;
+				for (auto const& q : m->asked)
+					if (m->lost(q, now)) gone.push_back(q.what);
+				if (!gone.empty()) m->rest(now);
+				// It has said nothing for so long. Later it gets another chance, like a new one.
 				if (!m->asked.empty() && between(std::max(m->last, m->asked.front().when), now) > 10)
 				{
-					s.release(*m);
+					for (auto const& q : m->asked) gone.push_back(q.what);
 					m->pace = m->spent = 0;
 					m->received = 0;
 				}
+				for (auto const& r : gone) s.cancel(*m, r);
 			}
 			// Until libtorrent has cleared a piece that was spoilt, it has all its blocks.
 			if (between(s.compared, now) > compare_every || !s.spoilt.empty())

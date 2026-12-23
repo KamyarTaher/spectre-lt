@@ -261,6 +261,71 @@ class NativeEngineTests(unittest.TestCase):
         self.read(viewer, 0, 2 * MIB, 10)
         self.read(viewer, 20 * MIB, 2 * MIB, 10)
 
+    # ---- Peers that do not do what they are asked
+
+    def test_a_peer_that_refuses_is_not_asked_over_and_over(self):
+        def answer(peer, piece, block):
+            (peer.give if len(peer.requests()) <= 8 else peer.refuse)(piece, block)
+
+        rude, honest = Stranger(self, self.big, answer), Stranger(self, self.big, pace=0.004)
+        self.start(self.big, rude)
+        viewer = self.viewer()
+        self.until(lambda: len(rude.requests()) > 8, 10)
+        self.meet(honest)
+        self.read(viewer, 0, 3 * MIB, 8)
+        # It kept the network thread busy with nothing else: a request, a refusal, the same request.
+        self.assertLess(len(rude.requests()), 60)
+
+    def test_a_swarm_that_refuses_for_a_while_is_asked_again(self):
+        def answer(peer, piece, block):
+            (peer.give if time.monotonic() > began + 1.5 else peer.refuse)(piece, block)
+
+        began = time.monotonic()
+        self.start(self.big, *(Stranger(self, self.big, answer) for _ in range(2)))
+        self.read(self.viewer(), 0, MIB, 10)
+
+    def test_a_request_that_gets_lost_does_not_hold_the_reader(self):
+        # It answers everything after it, so it does not look like a peer that has gone silent.
+        lost = []
+
+        def answer(peer, piece, block):
+            if (piece, block) == (0, 20) and not lost:
+                lost.append(time.monotonic())
+            else:
+                peer.give(piece, block)
+
+        careless, honest = Stranger(self, self.big, answer, pace=0.03), Stranger(self, self.big, pace=0.01)
+        self.start(self.big, careless)
+        viewer = self.viewer()
+        self.until(lambda: lost, 10)
+        self.meet(honest)
+        self.assertLess(self.read(viewer, 0, MIB, 15), 5)
+
+    def test_a_block_that_a_peer_has_lost_goes_to_another(self):
+        # Also when that peer is by far the fastest.
+        def answer(peer, piece, block):
+            if (piece, block) != (0, 20):
+                peer.give(piece, block)
+
+        careless, honest = Stranger(self, self.big, answer, pace=0.004), Stranger(self, self.big, pace=0.03)
+        self.start(self.big, careless)
+        viewer = self.viewer()
+        self.until(lambda: (0, 20) in careless.requests(), 10)
+        self.meet(honest)
+        self.read(viewer, 0, MIB, 10)
+        self.assertEqual(careless.requests().count((0, 20)), 1)
+
+    def test_a_silent_peer_is_told_so_and_gets_another_chance(self):
+        # It is the only one there is.
+        began = time.monotonic()
+        mute = Stranger(self, self.big, lambda peer, piece, block: (
+            peer.give(piece, block) if time.monotonic() > began + 9 else None))
+        self.start(self.big, mute)
+        self.read(self.viewer(), 0, MIB, 25)
+        first = mute.requests()[0]
+        self.assertIn(first, [(piece, block) for _, what, piece, block in mute.heard if what == CANCEL])
+        self.assertGreater(mute.requests().count(first), 1)
+
     # ---- Peers that send wrong bytes
 
     def convicted(self, bad, good, size=4 * MIB):

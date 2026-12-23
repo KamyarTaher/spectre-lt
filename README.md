@@ -49,6 +49,7 @@ libtorrent's picker decides which peer is asked for which block, and Python has 
 - It measures how long each peer takes per block, and asks it for a quarter of a second in advance, less when nobody waits, more when the peer is far away or sends in bursts. In the 50 ms after a reader has what it wanted it asks for nothing: many jump right then.
 - A slow or far peer gets the first block that it delivers before the others would get to it, or none. A new peer first shows what it can do on a block nobody waits for.
 - When everything a reader waits for is under way, a peer with nothing else to do takes over a block that it would have clearly sooner. That is not free: a cancel seldom reaches the other peer in time, and then the block comes twice. A peer that pauses for a moment is not late: that takes half a second of silence.
+- A peer that refuses a request, or answers later ones in its place, gets none for a second, then for 2, 4 and up to 16. The block goes to somebody else.
 - After a jump it cancels what nobody wants any more and asks for the new position in the same moment. These messages leave at once. libtorrent's wait until the peer has confirmed the one before, up to a tenth of a second on a busy line, and for their share of the upload limit.
 - An unverified reader starts in the middle of a piece. The part before it follows once the picture is there.
 
