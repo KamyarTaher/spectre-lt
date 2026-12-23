@@ -102,6 +102,13 @@ class TorrentIdTests(unittest.TestCase):
         self.assertFalse(meta['pure_v2'])
         self.assertEqual(meta['files'], [{'name': 'ElephantsDream/ElephantsDream_1080p.mkv', 'size': 2 * 1024 * 1024}])
 
+        # Nor does this leave anything for the garbage collector.
+        self.addCleanup(gc.enable)
+        gc.disable()
+        gc.collect()
+        torrent_id.inspect(hybrid_raw)
+        self.assertEqual(gc.collect(), 0)
+
         pure_v2_info = dict(hybrid_info)
         del pure_v2_info[b'pieces']
         pure_v2_raw = bencode({b'info': pure_v2_info})
