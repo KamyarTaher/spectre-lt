@@ -11,6 +11,8 @@ Measured on 2026-12-23 with spectre-lt v0.5.0 and the newest release of every ot
   - Against the 13 programs that check first it is ahead in 750 of 768, level in 17 and behind in that one.
 - **Wrong bytes:** in 1 of the 192 unverified reads of spectre-lt with real peers, and in none of the 7,713 other reads of all programs. The likely cause is a peer that sends zeros, see [below](#wrong-bytes).
 
+**0.5.1** came out right after this. In turns with 0.5.0 it was as fast, with real peers (225 viewings per version) and on a simulated home line (200). One figure differs: the Ubuntu image begins with two blocks of zeros, which 0.5.1 holds back until their hash is checked. Its first 64 KiB so came after 1.21 s instead of 1.11 s, unverified.
+
 ## One table per scene
 
 Seconds from adding the torrent, or from the jump, until the first 64 KiB, 1 MiB and 4 MiB have arrived. **Median / slowest tenth.** A read that did not get there within 60 seconds counts as failed and stays in the median and in the slowest tenth.
@@ -180,7 +182,7 @@ Simulated home line, fourteen seeds, 1 MiB pieces, 12 viewings with each:
 
 - spectre-lt unverified, real peers: 1 of 96 reads
 
-With the 96 unverified reads of the table with a pause, that is 1 of 192 with real peers. It is what reading before the check can bring. To find the cause we repeated this viewing 1,384 times on twelve machines and noted the sender of every block. 31 of 8,304 unverified reads were wrong, with the native scheduler and without it. Each wrong block was a whole one of 16 KiB, all zeros, and its piece failed its hash right afterwards. On each machine one single peer had sent all of them. A small client without libtorrent and without our code then asked that peer again: it sent zeros for all 95 wrong blocks and for 93 others of the same pieces, while other peers sent the right data for them. So that peer offers data which its file does not hold. The read in this table itself can no longer be examined, because only "wrong" had been noted for it.
+With the 96 unverified reads of the table with a pause, that is 1 of 192 with real peers. It is what reading before the check can bring. To find the cause we repeated this viewing 1,384 times on twelve machines and noted the sender of every block. 31 of 8,304 unverified reads were wrong, with the native scheduler and without it. Each wrong block was a whole one of 16 KiB, all zeros, and its piece failed its hash right afterwards. On each machine one single peer had sent all of them. A small client without libtorrent and without our code then asked that peer again: it sent zeros for all 95 wrong blocks and for 93 others of the same pieces, while other peers sent the right data for them. So that peer offers data which its file does not hold. The read in this table itself can no longer be examined, because only "wrong" had been noted for it. In a later run of 0.5.0 three more reads were wrong, all at the very same place of the image, so it probably came from the same peer.
 
 Verified reads, the default of spectre-lt, never hand over such a block. Since 0.5.1 a block of zeros waits for its hash in unverified reads too. The other programs with "no" under "checks first" had no wrong read here, but they take the same risk.
 
