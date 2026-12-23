@@ -3,6 +3,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
+import ctypes
 from dataclasses import replace
 import fcntl
 import json
@@ -574,8 +575,21 @@ def _config_from_args(args, env=None):
     )
 
 
+def _give_memory_back():
+    """Keep glibc's limits for memory that is free and stays with the process, 1 MiB at the end of each of its heaps.
+
+    Left alone it raises them with each larger block that is freed, up to 64 MiB. After one large read, what a burst in
+    libtorrent's threads has used never goes back. Other C libraries have no such call.
+    """
+    mallopt = getattr(ctypes.CDLL(None), 'mallopt', None)
+    if mallopt:
+        for limit in (-1, -3):  # M_TRIM_THRESHOLD, M_MMAP_THRESHOLD
+            mallopt(limit, 1024 * 1024)
+
+
 def main(argv=None):
     args = _build_parser().parse_args(argv)
+    _give_memory_back()
     logging.basicConfig(
         level=getattr(logging, args.log_level),
         format='%(asctime)s %(levelname)s %(name)s: %(message)s',

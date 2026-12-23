@@ -7,9 +7,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import socket
 import stat
+import subprocess
+import sys
 import tempfile
+import textwrap
 import threading
 import time
 from types import SimpleNamespace
@@ -744,6 +748,48 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
                 self.assertIn('already running', str(ctx2.exception).lower())
             finally:
                 fcntl.flock(held, fcntl.LOCK_UN)
+
+    @unittest.skipUnless(platform.libc_ver()[0] == 'glibc', 'about the memory of glibc')
+    def test_the_daemon_gives_back_what_a_burst_has_used(self):
+        code = textwrap.dedent('''
+            import ctypes, threading
+            from unittest.mock import patch
+            from spectre_lt import daemon
+
+            libc = ctypes.CDLL(None)
+            libc.malloc.restype, libc.free.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+
+            def held():
+                with open('/proc/self/status') as f:
+                    return next(int(line.split()[1]) for line in f if line.startswith('RssAnon'))
+
+            def use(count, size):
+                blocks = [libc.malloc(size) for _ in range(count)]
+                for b in blocks:
+                    ctypes.memset(b, 1, size)
+                for b in blocks:
+                    libc.free(b)
+
+            def burst():
+                use(1, 16 << 20)  # as for a viewer
+                use(1500, 16384)  # as in libtorrent
+
+            class Daemon:
+                def __init__(self, config): pass
+                def start(self): pass
+                def stop(self): pass
+                def serve_forever(self):
+                    before = held()
+                    thread = threading.Thread(target=burst)
+                    thread.start()
+                    thread.join()
+                    print(held() - before)
+
+            with patch.object(daemon, 'LtDaemon', Daemon):
+                daemon.main([])
+        ''')
+        left = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, check=True, timeout=30).stdout
+        self.assertLess(int(left), 4096)  # KiB of 24 MiB
 
     def test_daemon_rpc_input_caps_and_socket_framing(self):
         d = LtDaemon(config=self.cfg)
