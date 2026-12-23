@@ -64,6 +64,9 @@ def boot_id():
         return _BOOT_FALLBACK
 
 
+CLIENT_REFUSAL_SECONDS = 24 * 3600
+
+
 def is_client_rejection(message):
     """Return True when a tracker error string indicates client-fingerprint rejection."""
     low = str(message or '').lower()
@@ -294,11 +297,16 @@ class Ledger:
         host = (host or '').strip().lower()
         return f'kill_switch:{host}' if host else 'kill_switch'
 
-    def kill_switch(self, host=None):
+    def kill_switches(self):
+        """The refusals in force, the newest first. That of a tracker ends after a day, or when it is cleared."""
+        found = []
         with self.db() as c:
-            row = c.execute('SELECT value, updated_at FROM lt_meta WHERE key=?', (self._kill_key(host),)).fetchone()
-            if not row:
-                return None
+            rows = c.execute("SELECT key, value, updated_at FROM lt_meta WHERE key='kill_switch' OR key LIKE 'kill_switch:%' "
+                             'ORDER BY updated_at DESC').fetchall()
+        for row in rows:
+            host = row['key'].partition(':')[2]
+            if host and row['updated_at'] < time.time() - CLIENT_REFUSAL_SECONDS:
+                continue
             try:
                 data = json.loads(row['value'])
             except (TypeError, ValueError):
@@ -306,7 +314,12 @@ class Ledger:
             if not isinstance(data, dict):
                 data = {'reason': str(data)}
             data.setdefault('at', row['updated_at'])
-            return data
+            found.append({**data, 'host': host})
+        return found
+
+    def kill_switch(self, host=None):
+        host = (host or '').strip().lower()
+        return next((refusal for refusal in self.kill_switches() if refusal['host'] == host), None)
 
     def set_kill_switch(self, reason, *, host=None):
         now = time.time()

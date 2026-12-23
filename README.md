@@ -264,6 +264,10 @@ Every request and response is a single newline-delimited JSON object over `AF_UN
 
 ## Configuration
 
+### When a tracker refuses this client
+
+Some trackers accept only certain BitTorrent clients. After such a refusal the daemon takes no new torrent of that tracker for a day, or until the tracker accepts another one, so that it does not ask again and again. The others go on. `health` shows the refusal under `kill_switch`, with the tracker and its reason, and `{"cmd": "clear_kill_switch", "host": "tracker.example.org"}` ends it at once.
+
 | Environment variable | Default | Description |
 | --- | --- | --- |
 | `SPECTRE_LT_STATE_DIR` | `~/.local/state/spectre-lt` | SQLite ledger (`0600`), daemon lock, and atomic `.fastresume` files (`0700` dir) |

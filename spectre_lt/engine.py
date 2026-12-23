@@ -188,6 +188,13 @@ def _resolve_file_index(ti, file_index=0, file_name=''):
     return resolved
 
 
+def _tracker_url(alert):
+    try:
+        return str(alert.tracker_url())
+    except Exception:
+        return str(getattr(alert, 'url', '') or '')
+
+
 def _discovery_mask():
     """Keep unknown magnet metadata off discovery until confirmed public."""
     return (getattr(lt.torrent_flags, 'disable_dht', 0) | getattr(lt.torrent_flags, 'disable_lsd', 0)
@@ -1415,6 +1422,7 @@ class LtEngine:
         self._last_ledger_retry = 0.0
         self.ledger_retry_interval = 10.0
 
+        self._refused_by = {refusal['host'] for refusal in self.ledger.kill_switches()}  # trackers
         self._pump_thread = threading.Thread(target=self._pump_loop, name='lt-pump', daemon=True)
         self._verify_thread = threading.Thread(target=self._verify_loop, name='lt-verify', daemon=True)
         self._supervise_thread = threading.Thread(target=self._supervise_loop, name='lt-supervise', daemon=True)
@@ -2795,6 +2803,10 @@ class LtEngine:
                     mt.cond.notify_all()
         if first_ok:
             peers = getattr(alert, 'num_peers', 0)
+        host = tracker_host(_tracker_url(alert))
+        if host in self._refused_by:  # It takes this client again.
+            self._refused_by.discard(host)
+            self._spawn_bg(self.ledger.clear_kill_switch, host, name='lt-tracker-ok')
             log.info('Tracker accepted %s (peers=%s)', mt.hash[:8], peers)
 
     def _on_tracker_error(self, alert):
@@ -2825,11 +2837,7 @@ class LtEngine:
         if 'skipping tracker announce (unreachable)' in low_msg or 'network is unreachable' in low_msg:
             log.debug('Ignoring unreachable local endpoint announce for %s: %s', mt.hash[:8], full_msg[:160])
             return
-        url = ''
-        try:
-            url = str(alert.tracker_url())
-        except Exception:
-            url = str(getattr(alert, 'url', '') or 'default')
+        url = _tracker_url(alert) or 'default'
 
         client_rej = bool(failure_reason) and is_client_rejection(failure_reason)
         all_failed = False
@@ -2852,7 +2860,9 @@ class LtEngine:
         if client_rej or all_failed:
             log.warning('Tracker rejected %s (%s): %s', mt.hash[:8], 'client' if client_rej else 'all', full_msg[:200])
             if client_rej:
-                self.ledger.set_kill_switch(failure_reason, host=tracker_host(url))
+                host = tracker_host(url)
+                self.ledger.set_kill_switch(failure_reason, host=host)
+                self._refused_by.add(host)
             if mt.intent == 'prebuffer':
                 self._queue_abandon(mt)
             else:
@@ -3231,9 +3241,11 @@ class LtEngine:
             self.session.apply_settings(settings)
 
     def _check_trackers(self, urls):
-        hosts = {tracker_host(url) for url in urls} - {''}
-        if self.ledger.kill_switch() or any(self.ledger.kill_switch(host=host) for host in sorted(hosts)):
-            raise RuntimeError('Tracker rejection kill switch is active')
+        hosts = sorted({tracker_host(url) for url in urls} - {''})
+        for host in (None, *hosts):
+            if refusal := self.ledger.kill_switch(host=host):
+                where = f' for {host}' if host else ''
+                raise RuntimeError(f"Tracker rejection kill switch is active{where}: {refusal.get('reason')}")
 
     def _apply_metadata_loader(self, mt, target, *, cues=False):
         if self.metadata_loader is None:
@@ -4791,7 +4803,7 @@ class LtEngine:
             'dht_enabled': self.config.enable_dht,
             'boot_id': self.boot_id,
             'native_scheduler': self.direct,
-            'kill_switch': self.ledger.kill_switch(),
+            'kill_switch': next(iter(self.ledger.kill_switches()), None),
             'libtorrent': lt.__version__,
         }
 

@@ -1757,6 +1757,30 @@ class StreamingPaths(unittest.TestCase):
             self.eng.claim(magnet='magnet:?xt=urn:btih:' + HASH)
         self.eng.session.add_torrent.assert_not_called()
 
+    def test_a_tracker_that_refuses_the_client_is_named_and_gets_another_chance(self):
+        ledger, urls = self.eng.ledger, ['https://tracker.example.org/a']
+        self.eng._refused_by = set()
+        alert = SimpleNamespace(tracker_url=lambda: urls[0], num_peers=1, failure_reason=lambda: 'Client not allowed')
+        with patch.object(self.eng, '_find_by_alert', return_value=self.mt):
+            self.eng._on_tracker_error(alert)
+            self.assertEqual(ledger.kill_switches()[0]['host'], 'tracker.example.org')
+            with self.assertRaisesRegex(RuntimeError, 'for tracker.example.org: Client not allowed'):
+                self.eng._check_trackers(urls)
+            self.eng._check_trackers(['https://other.example.org/a'])
+            # It takes another torrent of this client.
+            self.eng._on_tracker_reply(alert)
+        for thread in list(self.eng._bg_threads):
+            thread.join(5)
+        self.eng._check_trackers(urls)
+        self.assertEqual(ledger.kill_switches(), [])
+        # Or a day has passed. What a person has switched off stays off.
+        ledger.set_kill_switch('banned', host='tracker.example.org')
+        ledger.set_kill_switch('by hand')
+        self.assertEqual([refusal['host'] for refusal in ledger.kill_switches()], ['', 'tracker.example.org'])
+        with ledger.db() as conn:
+            conn.execute('UPDATE lt_meta SET updated_at = updated_at - 86401')
+        self.assertEqual([refusal['host'] for refusal in ledger.kill_switches()], [''])
+
     def test_fresh_magnet_clears_paused_and_disables_discovery_until_public(self):
         self.eng.torrents.clear()
         flags = SimpleNamespace(paused=1, auto_managed=2, sequential_download=4,
