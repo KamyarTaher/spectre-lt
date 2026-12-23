@@ -194,7 +194,7 @@ class LtDaemon:
             raw,
             magnet=str(req.get('magnet') or ''),
             metadata_timeout=_clamp_metadata_timeout(req.get('metadata_timeout', 30.0)),
-            file_index=int(req.get('file_index', 0)),
+            file_index=None if req.get('file_index') is None else int(req['file_index']),
             file_name=str(req.get('file_name') or ''),
             intent=req.get('intent', 'play'),
             cap_bytes=int(req.get('cap_bytes', 0)),
@@ -207,7 +207,7 @@ class LtDaemon:
     def _cmd_select_file(self, req):
         meta = self.engine.select_file(
             req.get('hash', ''),
-            file_index=int(req.get('file_index', 0)),
+            file_index=None if req.get('file_index') is None else int(req['file_index']),
             file_name=str(req.get('file_name') or ''),
             intent=req.get('intent', 'play'),
             cap_bytes=int(req.get('cap_bytes', 0)),

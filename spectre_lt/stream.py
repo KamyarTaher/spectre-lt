@@ -1297,7 +1297,7 @@ def _build_parser():
     src = p.add_mutually_exclusive_group()
     src.add_argument('--torrent', type=Path, help='Optional .torrent file to claim immediately on startup')
     src.add_argument('--magnet', help='Optional magnet URI to claim immediately on startup')
-    p.add_argument('--file-index', type=int, default=0, help='Target file index when claiming on startup')
+    p.add_argument('--file-index', type=int, help='Target file index when claiming on startup')
     p.add_argument('--file-name', default='', help='Optional file name match when claiming on startup')
     p.add_argument('--unverified', action='store_true',
                    help='Serve blocks as soon as they are written, before the SHA-1 check of their piece: '
@@ -1337,7 +1337,7 @@ def main(argv=None):
         res = client.call('claim', timeout=45.0, **claim_kwargs)
         if not res.get('ok'):
             raise SystemExit(f"Failed to claim torrent: {res.get('error')}")
-        claimed = (res['hash'], int(res.get('file_index', args.file_index)), res.get('file_name', ''))
+        claimed = (res['hash'], int(res.get('file_index', args.file_index or 0)), res.get('file_name', ''))
 
     bridge = HttpRangeBridge(host=args.host, port=args.port, rpc_client=client, verified=not args.unverified)
     actual_host, actual_port = bridge.server_address[:2]

@@ -462,10 +462,19 @@ class TorrentAndEngineSecurityTests(unittest.TestCase):
         self.assertEqual(_resolve_file_index(ti, 0, 'Season1/Episode02.mkv'), 1)
         # Mistyped/missing file_name MUST raise ValueError (never silently fall back to file 0!).
         with self.assertRaisesRegex(ValueError, 'File not found'):
-            _resolve_file_index(ti, 0, 'Epsiode01.mkv')
+            _resolve_file_index(ti, None, 'Epsiode01.mkv')
         # Ambiguous file_name MUST raise ValueError!
         with self.assertRaisesRegex(ValueError, 'Ambiguous file_name'):
-            _resolve_file_index(ti, 0, 'Episode01.mkv')
+            _resolve_file_index(ti, None, 'Episode01.mkv')
+        with self.assertRaisesRegex(ValueError, 'Ambiguous file_name'):
+            _resolve_file_index(ti, 1, 'Episode01.mkv')
+        # A number settles what the name leaves open: two files of that name, or one that libtorrent has renamed.
+        self.assertEqual(_resolve_file_index(ti, 2, 'Episode01.mkv'), 2)
+        self.assertEqual(_resolve_file_index(ti, 3, 'Unique\u200eSpecial.mkv'), 3)
+        self.assertEqual(_resolve_file_index(ti, 1), 1)
+        self.assertEqual(_resolve_file_index(ti), 0)
+        with self.assertRaisesRegex(ValueError, 'out of range'):
+            _resolve_file_index(ti, 4, 'Epsiode01.mkv')
 
     def test_import_add_manual_claim_and_accept_metadata_security_parity(self):
         raw_pub, h_pub = make_v1_single_torrent(
@@ -970,6 +979,7 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
                 intent='play',
                 primary_file_index=0,
                 requested_file_name='DefinitelyWrongName.mkv',
+                requested_file_index=None,
                 cap_bytes=None,
                 error=None,
                 guard_timer=None,

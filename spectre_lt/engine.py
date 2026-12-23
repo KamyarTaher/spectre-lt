@@ -155,10 +155,13 @@ def _encode_ranges(pieces):
     return out
 
 
-def _resolve_file_index(ti, file_index=0, file_name=''):
+def _resolve_file_index(ti, file_index=None, file_name=''):
+    """The file with this name. Where the name does not settle it, because it occurs twice or libtorrent has
+    changed it, the number does, if there is one."""
     if ti is None:
         raise ValueError('Torrent metadata not yet available')
     fs = ti.files()
+    number = None if file_index is None else int(file_index)
     if file_name:
         norm_want = file_name.replace('\\', '/').strip('/')
         if not norm_want:
@@ -171,18 +174,15 @@ def _resolve_file_index(ti, file_index=0, file_name=''):
                 exact.append((i, fp))
             elif fp.endswith('/' + norm_want):
                 suffix.append((i, fp))
-        if len(exact) == 1:
-            return exact[0][0]
-        if len(exact) > 1:
-            matches = ', '.join(fp for _, fp in exact[:5])
+        found = exact or suffix
+        if len(found) == 1:
+            return found[0][0]
+        if found and number not in {i for i, _ in found}:
+            matches = ', '.join(fp for _, fp in found[:5])
             raise ValueError(f'Ambiguous file_name {file_name!r}; matched: {matches}')
-        if len(suffix) == 1:
-            return suffix[0][0]
-        if len(suffix) > 1:
-            matches = ', '.join(fp for _, fp in suffix[:5])
-            raise ValueError(f'Ambiguous file_name {file_name!r}; matched: {matches}')
-        raise ValueError(f'File not found in torrent: {file_name!r}')
-    resolved = int(file_index)
+        if number is None:
+            raise ValueError(f'File not found in torrent: {file_name!r}')
+    resolved = number or 0
     if not 0 <= resolved < fs.num_files():
         raise ValueError(f'File index out of range: {resolved}')
     return resolved
@@ -757,6 +757,7 @@ class ManagedTorrent:
         self.primary_file_index = int(file_index or 0)
         self.reader_file = {}
         self.requested_file_name = ''
+        self.requested_file_index = None
         self.num_files = 0
         self.num_pieces = 0
         self.piece_length = 0
@@ -880,7 +881,7 @@ class ManagedTorrent:
             return self.targets[self.primary_file_index]
         return next(iter(self.targets.values()), None)
 
-    def resolve_file_index(self, file_index=0, file_name=''):
+    def resolve_file_index(self, file_index=None, file_name=''):
         return _resolve_file_index(self.ti, file_index, file_name)
 
     def file_priorities_list(self, existing_prios=None):
@@ -1421,8 +1422,8 @@ class LtEngine:
         self._dht_nodes = None  # that it knows, at the last look while somebody reads
         self._last_ledger_retry = 0.0
         self.ledger_retry_interval = 10.0
-
         self._refused_by = {refusal['host'] for refusal in self.ledger.kill_switches()}  # trackers
+
         self._pump_thread = threading.Thread(target=self._pump_loop, name='lt-pump', daemon=True)
         self._verify_thread = threading.Thread(target=self._verify_loop, name='lt-verify', daemon=True)
         self._supervise_thread = threading.Thread(target=self._supervise_loop, name='lt-supervise', daemon=True)
@@ -2363,7 +2364,8 @@ class LtEngine:
             if mt.intent != 'manual':
                 # Validate file selection for both single-file and multi-file magnets before
                 # accepting metadata or scheduling persistence.
-                idx = _resolve_file_index(live_ti, mt.primary_file_index, mt.requested_file_name)
+                name = mt.requested_file_name
+                idx = _resolve_file_index(live_ti, mt.requested_file_index if name else mt.primary_file_index, name)
                 if live_ti.files().num_files() > 1:
                     selected = [0] * live_ti.files().num_files()
                     selected[idx] = 1
@@ -2801,12 +2803,12 @@ class LtEngine:
                 if mt.error:
                     mt.error = ''
                     mt.cond.notify_all()
-        if first_ok:
-            peers = getattr(alert, 'num_peers', 0)
         host = tracker_host(_tracker_url(alert))
         if host in self._refused_by:  # It takes this client again.
             self._refused_by.discard(host)
             self._spawn_bg(self.ledger.clear_kill_switch, host, name='lt-tracker-ok')
+        if first_ok:
+            peers = getattr(alert, 'num_peers', 0)
             log.info('Tracker accepted %s (peers=%s)', mt.hash[:8], peers)
 
     def _on_tracker_error(self, alert):
@@ -3270,7 +3272,7 @@ class LtEngine:
         *,
         magnet='',
         metadata_timeout=30.0,
-        file_index=0,
+        file_index=None,
         file_name='',
         intent='play',
         cap_bytes=0,
@@ -3308,7 +3310,7 @@ class LtEngine:
         self,
         raw_torrent,
         *,
-        file_index=0,
+        file_index=None,
         file_name='',
         intent='play',
         cap_bytes=0,
@@ -3432,7 +3434,7 @@ class LtEngine:
         magnet,
         *,
         metadata_timeout=30.0,
-        file_index=0,
+        file_index=None,
         file_name='',
         intent='play',
         cap_bytes=0,
@@ -3468,7 +3470,7 @@ class LtEngine:
                 ids,
                 b'',
                 intent=intent,
-                file_index=file_index,
+                file_index=file_index or 0,
                 cap_bytes=cap_bytes,
                 file_size=0,
                 key=key,
@@ -3502,6 +3504,7 @@ class LtEngine:
                 name=params.name or h[:12],
             )
             mt.requested_file_name = file_name
+            mt.requested_file_index = file_index
             mt.tracker_urls = native_trackers
             lt_hash = str(handle.info_hash()).lower()
             with self.lock:
@@ -3546,7 +3549,7 @@ class LtEngine:
         self,
         infohash,
         *,
-        file_index=0,
+        file_index=None,
         file_name='',
         intent='play',
         cap_bytes=0,

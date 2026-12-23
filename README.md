@@ -184,6 +184,8 @@ ffprobe "$STREAM_URL"
 
 You can also pass `--magnet "magnet:?xt=urn:btih:...&tr=..."` instead of `--torrent`. Include a tracker or a known peer for metadata bootstrap. Magnet claims suppress DHT, LSD and PEX until metadata confirms a public torrent. Claims check global and per-tracker rejection switches before adding a handle.
 
+In a torrent with several files, choose one with `--file-name` or its number, `--file-index`. The name is looked up first. The number decides when two files have that name, or when libtorrent has changed it, as it does with characters that a file system may not take. A name that is not found is an error only without a number.
+
 ### 3. Stream directly from Python with `LtPieceFile`
 
 ```python
@@ -262,11 +264,11 @@ Every request and response is a single newline-delimited JSON object over `AF_UN
 {"cmd": "remove_torrent", "hashes": ["<40-hex>"], "delete_files": false}
 ```
 
-## Configuration
-
 ### When a tracker refuses this client
 
 Some trackers accept only certain BitTorrent clients. After such a refusal the daemon takes no new torrent of that tracker for a day, or until the tracker accepts another one, so that it does not ask again and again. The others go on. `health` shows the refusal under `kill_switch`, with the tracker and its reason, and `{"cmd": "clear_kill_switch", "host": "tracker.example.org"}` ends it at once.
+
+## Configuration
 
 | Environment variable | Default | Description |
 | --- | --- | --- |
@@ -283,6 +285,7 @@ Some trackers accept only certain BitTorrent clients. After such a refusal the d
 | `SPECTRE_LT_IDLE_DL_LIMIT` | `6 MiB/s` (Wi-Fi) / `0` (Ethernet) | Idle download rate cap in bytes/s (`0` = unlimited) |
 | `SPECTRE_LT_PLAY_UPLOAD_LIMIT` | `262144` (256 KiB/s) | Upload cap during Wi-Fi playback openings |
 | `SPECTRE_LT_IDLE_UPLOAD_LIMIT` | `10485760` (10 MiB/s) | Default session upload rate cap in bytes/s |
+| `SPECTRE_LT_NATIVE_SCHEDULER` | `true` | Use the [native scheduler](#native-scheduler-recommended) where it has been built. `false` goes back to libtorrent's own picker at the next start |
 | `SPECTRE_LT_ALLOWED_HOSTS` | *(empty)* | Optional comma-separated extra `Host` header hostnames allowed by loopback-bound `spectre-lt-http` in addition to `127.0.0.1`, `localhost`, and `::1` |
 
 ## Reproducible P2P random-seek benchmark
