@@ -92,6 +92,7 @@ MANY_PEERS = {
     'torrent_connect_boost': 100,
     'connection_speed': 100,
     'peer_connect_timeout': 4,
+    'dht_search_branching': 16,  # Questions under way per search. A few dead nodes keep a search with 5 waiting.
 }
 UTP_SOCKET = 1 << 17            # libtorrent's peer_info::utp_socket, absent from the Python binding
 SEED = 1 << 10                  # peer_info::seed

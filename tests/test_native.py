@@ -409,6 +409,7 @@ class NativeTests(unittest.TestCase):
                 settings = eng.session.get_settings()
                 self.assertEqual(settings['torrent_connect_boost'] >= 2 * engine.MAX_CONNS_DOWNLOAD, direct)
                 self.assertEqual(settings['peer_connect_timeout'] < 5, direct)
+                self.assertEqual(settings['dht_search_branching'] > 8, direct)
             finally:
                 eng.shutdown()
 
