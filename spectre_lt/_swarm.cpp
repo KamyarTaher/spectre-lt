@@ -432,7 +432,7 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 
 	// May we ask for blocks? While there is an order the peers are ours, and libtorrent's own picker rests. A full disk does
 	// not change that. But then libtorrent takes no blocks until the engine tells it to try again.
-	bool asks() const { return reads && !full; }
+	bool asks() const { return reads && !full && !given_up.yes; }
 
 	void lead()
 	{

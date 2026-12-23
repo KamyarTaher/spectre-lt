@@ -1184,6 +1184,31 @@ class NativeEngineTests(unittest.TestCase):
         self.meet(Stranger(self, self.big, pace=0.002))
         reading.join()
 
+    def test_nothing_is_asked_when_the_module_has_given_up_elsewhere(self):
+        """At another torrent. The clock of this one looks every 50 ms, and meanwhile the blocks go on coming."""
+        held = []
+
+        def answer(peer, *block):
+            if len(peer.requests()) <= 8:
+                peer.give(*block)
+            else:
+                held.append(block)
+
+        self.addCleanup(self.native.start_over)
+        peer = Stranger(self, self.big, answer)
+        self.start(self.big, peer)
+        viewer = self.viewer()
+        reading = threading.Thread(target=self.read, args=(viewer, 0, MIB, 20))
+        reading.start()
+        self.until(lambda: len(held) > 8 and self.native.look(self.mt.handle)['ours'] == len(held), 10)
+        before = len(peer.heard)
+        self.native.give_up('broken')
+        peer.give(*held[0])
+        self.until(lambda: len(peer.heard) > before, 5)
+        self.assertEqual(peer.heard[before][1], CANCEL)  # It takes back what was under way, and has asked for no more.
+        self.meet(Stranger(self, self.big, pace=0.002))
+        reading.join()
+
     def test_no_plugin_is_made_once_the_module_has_given_up(self):
         self.addCleanup(self.native.start_over)
         self.start(self.long)
