@@ -262,11 +262,15 @@ class NativeEngineTests(unittest.TestCase):
         cls.pads = Film(cls.root, 'pads', {f'p{n}.mkv': dice.randbytes(3 * MIB + 12_345) for n in (1, 2)},
                         256 * KIB, hybrid=True)
 
-    def start(self, film, *peers, file_index=0, limits=False, native=True, before=lambda: None, **settings):
-        """An engine that has claimed the film and knows these peers. `before` is called when there is no torrent yet."""
-        folder = tempfile.TemporaryDirectory(dir=self.root)
-        self.addCleanup(folder.cleanup)
-        config = Config(*(Path(folder.name) / name for name in ('state', 'data', 'tmp', 'sock')),
+    def start(self, film, *peers, file_index=0, limits=False, native=True, before=lambda: None, home=None,
+              on_complete=None, **settings):
+        """An engine that has claimed the film and knows these peers. `before` is called when there is no torrent yet,
+        except for those of an earlier engine with the same `home`."""
+        if home is None:
+            folder = tempfile.TemporaryDirectory(dir=self.root)
+            self.addCleanup(folder.cleanup)
+            home = folder.name
+        config = Config(*(Path(home) / name for name in ('state', 'data', 'tmp', 'sock')),
                         listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False, enable_lsd=False,
                         native_scheduler=native)
         self.orders, self.readers = [], []
@@ -279,7 +283,7 @@ class NativeEngineTests(unittest.TestCase):
             attach=self.native.attach, read_order=read_order, failure=self.native.failure, give_up=self.native.give_up))
         module.start()
         self.addCleanup(module.stop)
-        self.engine = engine.LtEngine(config, apply_loopback_rate_limit=limits, extra_settings={
+        self.engine = engine.LtEngine(config, apply_loopback_rate_limit=limits, on_complete=on_complete, extra_settings={
             'out_enc_policy': 2, 'allow_multiple_connections_per_ip': True, **settings})
         self.addCleanup(self.engine.shutdown)
         self.assertEqual(self.engine.direct, native)
@@ -910,6 +914,31 @@ class NativeEngineTests(unittest.TestCase):
                 viewer.close()
                 self.until(lambda: self.mt.targets[0].complete, 25)
                 self.assertEqual(self.orders[-1][0], [])
+                self.nothing_left()
+
+    def test_a_viewer_who_is_back_right_after_a_restart(self):
+        # Half of the film is there. What was there is not asked for again, and what comes is told apart from it.
+        there = set(range(8)) | {20, 21, 22}
+        for verified in (True, False):
+            with self.subTest(verified=verified):
+                home, done = tempfile.TemporaryDirectory(dir=self.root), []
+                self.addCleanup(home.cleanup)
+                self.start(self.big, Stranger(self, self.big, pace=0.001, has=there), home=home.name)
+                viewer = self.viewer(verified=verified)
+                self.read(viewer, 0, 6 * MIB, 10)
+                viewer.close()  # The rest comes without one.
+                self.until(lambda: all(self.mt.handle.have_piece(piece) for piece in there), 10)
+                self.engine.shutdown()
+                peers = [Stranger(self, self.big, pace=0.004) for _ in range(2)]
+                self.start(self.big, *peers, home=home.name, on_complete=lambda *args, **_: done.append(args[0]))
+                viewer = self.viewer(verified=verified)
+                self.read(viewer, 0, 2 * MIB, 5)
+                self.read(viewer, 14 * MIB, 2 * MIB, 5)  # Lacks both pieces,
+                self.read(viewer, 19 * MIB, 4 * MIB, 5)  # and here the first one.
+                viewer.close()
+                self.until(lambda: done, 25)
+                self.assertEqual(done, [self.hash])
+                self.assertFalse(there & {piece for peer in peers for piece, _ in peer.requests()})
                 self.nothing_left()
 
     def test_a_viewer_who_leaves_in_the_middle_leaves_nothing(self):
