@@ -97,6 +97,7 @@ constexpr int lessons = 8;              // blocks until a peer is well known
 constexpr int growth = 2;               // so many more requests for each block of a new peer
 constexpr int most_blocks = 2000;
 constexpr auto check_every = std::chrono::milliseconds(50);
+constexpr auto check_disk_every = std::chrono::seconds(1);  // while it is full
 constexpr double compare_every = 2;     // seconds, with what libtorrent has of the pieces in the order
 constexpr int most_uncalled = 2;        // failed tries of a piece a peer may have had a part in without having been asked
 constexpr std::size_t most_records = 1000;  // of peers that had a part in the tries of a piece
@@ -929,7 +930,8 @@ void swarm::start_clock()
 	if (ticking || members.empty() || (!reads && std::none_of(members.begin(), members.end(),
 		[](member const* const m) { return m->peer.no_download(); }))) return;
 	if (!timer) timer = std::make_unique<boost::asio::steady_timer>(peer_access::context(members.front()->peer));
-	timer->expires_after(check_every);
+	if (full) timer->expires_after(check_disk_every);
+	else timer->expires_after(check_every);
 	timer->async_wait([weak = weak_from_this()](boost::system::error_code const& e)
 	{
 		if (auto const self = weak.lock(); self && !e) self->guarded([](swarm& s)

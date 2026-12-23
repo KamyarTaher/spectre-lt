@@ -940,6 +940,18 @@ class NativeEngineTests(unittest.TestCase):
                                  ['state_changed_alert finished', 'torrent_finished_alert '])
                 self.assertEqual(heard.count('completed'), 1)
 
+    def test_a_full_disk_does_not_keep_the_clock_busy(self):
+        self.start(self.big, Stranger(self, self.big, pace=0.01))
+        viewer = self.viewer()
+        self.read(viewer, 0, MIB, 10)
+        self.mt.handle.set_flags(lt.torrent_flags.upload_mode)
+        time.sleep(0.3)
+        before = self.native.look(self.mt.handle)['checks']
+        time.sleep(3)
+        self.assertLess(self.native.look(self.mt.handle)['checks'] - before, 8)
+        self.mt.handle.unset_flags(lt.torrent_flags.upload_mode)
+        self.read(viewer, 20 * MIB, MIB, 10)
+
     # ---- The module and the engine
 
     def test_a_module_that_fails_is_given_up(self):
