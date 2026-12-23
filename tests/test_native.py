@@ -650,9 +650,13 @@ class NativeTests(unittest.TestCase):
 
     def test_a_peer_that_sends_garbage_and_one_that_leaves(self):
         leaving, good = self.seed(2 * MIB), self.seed(6 * MIB)
-        self.client(self.seed(2 * MIB, garbage=True), leaving, good)
+        self.client(self.seed(2 * MIB, garbage=True))
         self.order(*self.whole(0, 6), waited=6)
-        self.until(lambda: self.blocks and self.blocks[-1][0] > 1.2, 8)
+        # However busy the machine is, the first piece begins with garbage.
+        self.assertTrue(self.until(lambda: self.blocks, 15))
+        self.connect(leaving)
+        self.connect(good)
+        self.until(lambda: self.blocks[-1][0] > 1.2, 8)
         leaving.pause()
         self.assertTrue(self.until(lambda: set(range(6)) <= self.finished.keys(), 25),
                         (self.finished, self.failed, len(self.blocks)))
