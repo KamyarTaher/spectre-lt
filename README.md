@@ -13,6 +13,7 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 For [unverified reads](#4-unverified-reads-opt-in-faster-seeks) and the native scheduler:
 
 - A block of 16 KiB that holds nothing but zeros waits for its hash. With 0.5.0, 31 of 8,304 unverified reads of a public swarm returned wrong bytes. Every wrong block was such a block, and on each machine they all came from one peer that sends zeros instead of the data. Verified reads, the default, wait for the hash anyway.
+- A file that really holds such a block waits there too. The Ubuntu image begins with two of them, and its first 64 KiB came 0.1 s later than with 0.5.0. A film that begins with one waits for its whole first piece, as with verified reads. We found none in five films. Everything else we compared was as fast as before: the start from 1 MiB on, and all jumps, with real peers (225 viewings per version) and on a simulated home line (200).
 - With the native scheduler, a block could pass for written that was not yet on the disk. On ext4, xfs, btrfs and tmpfs the engine noticed and waited for the hash.
 
 After the update, run `python3 -m spectre_lt.build_native` again. Until then the daemon works without the native scheduler, and says so in its log.
@@ -345,6 +346,13 @@ Seconds until FFmpeg has decoded one picture, **median start / median far seek**
 | 14 seeds, 16 MiB | 0.82 / 0.79 | 0.25 / 0.17 | 0.40 / 0.87 | 1.20 / 1.01 |
 
 `spectre-lt` checks every piece before it serves it, unless a reader asks for [unverified reads](#4-unverified-reads-opt-in-faster-seeks). TorrServer MatriX.152 serves data before the check by default, so compare the middle two columns with each other, and the outer two. With the native scheduler spectre-lt was ahead in 79 of 80 medians and 90th percentiles on these networks, and in 45 of 48 with real peers. See the [90th percentiles, raw data, limits and withdrawn results](benchmarks/RESULTS.md).
+
+### Beside other programs that stream torrents
+
+Fifteen of them in their newest release, measured on 23 December 2026 with real peers and on simulated home lines, among them TorrServer, Stremio, webtorrent-cli, peerflix and rqbit. [All tables, losses and failures](benchmarks/OTHER-TOOLS.md), with the raw data and the scripts.
+
+- **Unverified**, spectre-lt was ahead in 978 of 1,008 comparisons, level in 30 and behind in none.
+- **With its default settings** it was ahead in 893, level in 46 and behind in 69. Nearly all of those are against TorrServer and Stremio with pieces of 4 MiB and more. Those two hand over data before they check it, and the default waits for the whole piece.
 
 ### Loopback benchmark
 

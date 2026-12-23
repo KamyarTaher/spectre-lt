@@ -23,4 +23,5 @@ sudo -n systemd-run --scope --quiet --collect --unit="$name.scope" --slice="$sli
     env SWARM_SLICE="$slice" TMPDIR="${TMPDIR:-/tmp}" OUT="${OUT:-}" ROUNDS="${ROUNDS:-4}" \
     FRAME_MEDIA="${FRAME_MEDIA:-}" TORRSERVER="${TORRSERVER:-}" STREAM_ONLY="${STREAM_ONLY:-0}" \
     SIZES="${SIZES:-}" ENGINES="${ENGINES:-}" REFS="${REFS:-}" \
+    OTHERS="${OTHERS:-}" PART="${PART:-1}" TOOLS="${TOOLS:-$HOME/tools}" WARM="${WARM:-10}" \
     ionice -c 2 -n 7 bash "$here/run.sh" --scoped "$@"
