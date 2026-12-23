@@ -2610,10 +2610,19 @@ class LtEngine:
                 mt.proof_only.update(range(mt.num_pieces))
 
     def _read_blocks(self, mt, target, idx, start, stop):
-        """Read blocks reported as written, or None if the file does not hold them after all."""
+        """Read blocks reported as written, or None if the file does not hold them after all.
+
+        Only up to a block of nothing but zeros. Films have practically none, but a peer sends one when its own file
+        lacks the block, and then the piece fails its hash. So such a piece waits for it.
+        """
+        size = min(BLOCK, mt.piece_length)
         with mt.cond:
             file_path, save_path = target.file_path, target.save_path
-        data = None
+            begin, end = target.span(idx)
+        # Whole blocks: a few zeros are nothing special.
+        skip = (start - begin) % size
+        first, last = start - skip, min(end, stop + -(stop - begin) % size)
+        data, zeros = None, False
         try:
             resolved = file_path.resolve(strict=True)
             if file_path.is_symlink() or save_path.resolve(strict=True) not in resolved.parents:
@@ -2622,31 +2631,37 @@ class LtEngine:
             try:
                 # A file whose priority was set to 0 meanwhile goes to the part file and leaves a hole here.
                 try:
-                    hole = os.lseek(fd, start, os.SEEK_HOLE) if hasattr(os, 'SEEK_HOLE') else stop
+                    hole = os.lseek(fd, first, os.SEEK_HOLE) if hasattr(os, 'SEEK_HOLE') else last
                 except OSError:
-                    hole = start  # Nobody can tell, so this piece waits for its hash.
-                if hole >= stop:
-                    data = os.pread(fd, stop - start, start)
+                    hole = first  # Nobody can tell, so this piece waits for its hash.
+                if hole >= last:
+                    data = os.pread(fd, last - first, first)
             finally:
                 os.close(fd)
         except OSError as exc:
             log.debug('Blocks of %s piece %d not readable: %s', mt.hash[:8], idx, exc)
+        if data is not None and len(data) != last - first:
+            data = None
+        if data is not None:
+            empty = next((at for at in range(0, len(data), size) if not data[at:at + size].strip(b'\0')), None)
+            zeros = empty is not None
+            data = data[skip:min(stop - first, empty) if zeros else stop - first] or None
         with mt.cond:
-            if data is None or len(data) != stop - start:
+            refused = data is None or idx in mt.proof_only
+            if data is None or zeros:
                 mt.proof_only.add(idx)
-            if idx in mt.proof_only:
-                return None
-            target.early_pieces.add(idx)
-            landed = bool(target.landings)
-            hinted = not start and self.direct and target.cues_offset is None and target.cues_hint is None
+            if not refused:
+                target.early_pieces.add(idx)
+            landed = not refused and bool(target.landings)
+            hinted = not refused and not start and self.direct and target.cues_offset is None and target.cues_hint is None
             if hinted:
                 target.cues_hint = _matroska.cues_offset(data[:_matroska.OPENING_LIMIT], target.file_size)
                 hinted = target.cues_hint is not None
         if landed:
             self._report_landings(mt)
-        if hinted:
-            self._apply_window(mt)
-        return data
+        if hinted or zeros:
+            self._apply_window(mt)  # For its hash the piece is needed whole.
+        return None if refused else data
 
     def _on_piece_finished(self, alert):
         mt = self._find_by_alert(alert)
@@ -4103,7 +4118,7 @@ class LtEngine:
                 buf = self._read_blocks(mt, target, idx, pos, written)
                 if buf is None:
                     return result
-                a, stop = pos, written
+                a, stop = pos, pos + len(buf)
                 result.update(ready=True, unverified=True)
             if not disk and buf is not None:
                 # Serialize only the requested slice. Encoding runs without mt.cond.
