@@ -315,6 +315,44 @@ class NativeEngineTests(unittest.TestCase):
         self.read(viewer, 0, MIB, 10)
         self.assertEqual(careless.requests().count((0, 20)), 1)
 
+    def test_two_silent_peers_do_not_lock_a_block(self):
+        def answer(peer, piece, block):
+            if block < 40:
+                peer.give(piece, block)
+
+        # The first one has all the rest of the piece when it falls silent. The second takes over the first late block.
+        first = Stranger(self, self.big, answer, pace=0.002, has={0})
+        second = Stranger(self, self.big, lambda *_: None, has={0})
+        self.start(self.big, first)
+        viewer = self.viewer()
+        self.until(lambda: (0, 63) in first.requests(), 10)
+        self.meet(second)
+        self.until(lambda: (0, 40) in second.requests(), 10)
+        self.meet(Stranger(self, self.big, pace=0.002))
+        self.assertLess(self.read(viewer, 0, MIB, 15), 5)
+
+    def test_a_late_block_is_rescued_although_another_viewer_waits_in_vain(self):
+        # The piece the second viewer is stopped at has no source at all.
+        def answer(peer, piece, block):
+            if block != 63:
+                peer.give(piece, block)
+
+        silent = Stranger(self, self.big, answer, pace=0.002, has={0})
+        self.start(self.big, silent)
+        first, second = self.viewer(), self.viewer()
+        gone = threading.Event()
+        self.addCleanup(gone.set)
+
+        def wait():
+            with contextlib.suppress(InterruptedError):
+                second.read(MIB, MIB, cancelled=gone.is_set)
+
+        threading.Thread(target=wait, daemon=True).start()
+        self.until(lambda: any(piece == 1 for ranges, count in self.orders for piece, _, _ in ranges[:count]), 5)
+        threading.Thread(target=lambda: self.until(lambda: (0, 63) in silent.requests(), 10) or self.meet(
+            Stranger(self, self.big, pace=0.002, has={0})), daemon=True).start()
+        self.assertLess(self.read(first, 0, MIB, 15), 5)
+
     def test_a_silent_peer_is_told_so_and_gets_another_chance(self):
         # It is the only one there is.
         began = time.monotonic()

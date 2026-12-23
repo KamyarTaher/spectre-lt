@@ -418,7 +418,7 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 	struct slot
 	{
 		bool here = false;
-		member* from[2] = {nullptr, nullptr};
+		std::vector<member*> from;  // who was asked for it, longest ago first
 		double due = 0;  // seconds until it should be here, for a moment
 	};
 	struct piece_state
@@ -524,7 +524,7 @@ void member::sent_request(lt::peer_request const& r)
 		recent.clear();
 	}
 	asked.push_back({r, now, received, asking});
-	if (auto* const s = owner->find(r)) (s->from[0] ? s->from[1] : s->from[0]) = this;
+	if (auto* const s = owner->find(r)) s->from.push_back(this);
 }
 
 bool take(std::deque<member::request>& list, lt::peer_request const& r, member::request* const found = nullptr)
@@ -646,8 +646,7 @@ void swarm::forget(member& m, lt::peer_request const& r)
 {
 	auto* const s = find(r);
 	if (!s) return;
-	if (s->from[0] == &m) s->from[0] = std::exchange(s->from[1], nullptr);
-	else if (s->from[1] == &m) s->from[1] = nullptr;
+	s->from.erase(std::remove(s->from.begin(), s->from.end(), &m), s->from.end());
 }
 
 // A peer that has sent the block already is not to blame.
@@ -676,9 +675,7 @@ void swarm::arrived(member& m, lt::peer_request const& r)
 	if (!s) return;
 	s->here = true;
 	pieces[static_cast<int>(r.piece)].parts.insert(m.address);
-	for (auto* const other : {s->from[0], s->from[1]})
-		if (other) cancel(*other, r);
-	s->from[0] = s->from[1] = nullptr;
+	for (auto* const other : std::exchange(s->from, {})) cancel(*other, r);
 }
 
 // Takes over what libtorrent has of the pieces in the order: of the new ones, or of all. After the first look
@@ -730,7 +727,7 @@ void swarm::compare(bool const all)
 	for (auto* const m : members)
 		for (auto const& q : m->asked)
 			if (std::binary_search(open.begin(), open.end(), static_cast<int>(q.what.piece)))
-				if (auto* const s = find(q.what)) (s->from[0] ? s->from[1] : s->from[0]) = m;
+				if (auto* const s = find(q.what)) s->from.push_back(m);
 }
 
 // The first so many ranges are waited for. What lies outside of the torrent is left out.
@@ -827,9 +824,9 @@ void swarm::check()
 	});
 }
 
-// Asks this peer for one more block: the first in the order that a reader waits for and nobody was asked for.
-// When all are under way, the first one it can deliver clearly sooner than the peer that has it. False when there
-// is nothing for it. Counts what is still missing on the way.
+// Asks this peer for one more block: the first in the order that a reader waits for and nobody was asked for. When there
+// is none that it has, the first one it can deliver clearly sooner than the peer that was asked. False when there is
+// nothing for it. Counts what is still missing on the way.
 bool swarm::give(member& m, moment const now)
 {
 	if (!m.usable(now)) return false;
@@ -842,7 +839,6 @@ bool swarm::give(member& m, moment const now)
 	};
 
 	int piece = -1, block = -1, last_piece = -1, last_block = -1;
-	bool all_asked = true;
 	int const missed = std::exchange(missing, 0);
 	for (int i = 0; i < urgent; ++i)
 	{
@@ -854,9 +850,7 @@ bool swarm::give(member& m, moment const now)
 			auto& s = blocks[std::size_t(b)];
 			missing += !s.here;
 			s.due = 1e9;
-			if (s.here || s.from[0]) continue;
-			all_asked = false;
-			if (!can) continue;
+			if (s.here || !s.from.empty() || !can) continue;
 			if (piece < 0) piece = w.piece, block = b;
 			last_piece = w.piece, last_block = b;
 		}
@@ -886,11 +880,11 @@ bool swarm::give(member& m, moment const now)
 				auto const& s = blocks[std::size_t(b)];
 				if (s.here) continue;
 				++before;
-				if (can && !s.from[0] && mine <= before / rate + 0.05) return ask(w.piece, b);
+				if (can && s.from.empty() && mine <= before / rate + 0.05) return ask(w.piece, b);
 			}
 		}
 	}
-	else if (all_asked && missing)
+	else if (missing)
 	{
 		for (auto const* const other : members)
 			for (std::size_t k = 0; k < other->asked.size(); ++k)
@@ -907,12 +901,18 @@ bool swarm::give(member& m, moment const now)
 			for (int b = w.first; b < std::min(w.end, int(blocks.size())) && piece < 0; ++b)
 			{
 				auto const& s = blocks[std::size_t(b)];
-				if (s.here || s.due <= until) continue;
-				if (can && s.from[0] != &m && !s.from[1]) piece = w.piece, block = b;
+				if (!can || s.here || s.from.empty() || s.due <= until) continue;
+				if (std::count(s.from.begin(), s.from.end(), &m) == 0) piece = w.piece, block = b;
 				until = s.due;
 			}
 		}
-		if (piece >= 0) return ask(piece, block);
+		if (piece >= 0)
+		{
+			// Two at a time. When both are late, the first one has had its chance.
+			auto const& from = pieces[piece].blocks[std::size_t(block)].from;
+			if (from.size() > 1) cancel(*from.front(), request_for(piece, block));
+			return ask(piece, block);
+		}
 	}
 	// A reader that goes on has moved the order within milliseconds. Many jump as soon as they have what they wanted.
 	if (!missing && between(satisfied, now) < pause) return false;
@@ -934,7 +934,7 @@ bool swarm::give(member& m, moment const now)
 			auto const& s = blocks[std::size_t(b)];
 			if (s.here) continue;
 			++before;
-			if (!can || s.from[0]) continue;
+			if (!can || !s.from.empty()) continue;
 			if (!m.known() || mine * rate <= before) return ask(w.piece, b);
 			far_piece = w.piece, far_block = b;
 		}
