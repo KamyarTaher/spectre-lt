@@ -397,6 +397,21 @@ class NativeTests(unittest.TestCase):
             self.assertIn('Native scheduler not in use', logs.output[0])
             self.assertNotIn('second line', ''.join(logs.output))
 
+    def test_an_engine_goes_for_more_peers_only_with_the_module(self):
+        config = Config(*(self.root / 'engine' / name for name in ('state', 'data', 'tmp', 'sock')),
+                        listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False)
+        for module, direct in ((self.native, True), (None, False)):
+            with (patch.object(engine, '_swarm', module),
+                  patch.object(engine, '_swarm_missing', ModuleNotFoundError(), create=True)):
+                eng = engine.LtEngine(config)
+            try:
+                self.assertEqual(eng.direct, direct)
+                settings = eng.session.get_settings()
+                self.assertEqual(settings['torrent_connect_boost'] >= 2 * engine.MAX_CONNS_DOWNLOAD, direct)
+                self.assertEqual(settings['peer_connect_timeout'] < 5, direct)
+            finally:
+                eng.shutdown()
+
     def test_a_piece_that_is_gone_is_fetched_again(self):
         self.client(self.seed())
         self.order(*self.whole(2, 4))

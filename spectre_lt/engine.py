@@ -84,6 +84,15 @@ ALONE_SECONDS = 2.0             # without a single peer before uTP is tried as w
 # Where the DHT is entered. libtorrent itself knows only the last one, which tells whoever asks again three nodes.
 DHT_SERVERS = 'router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881,dht.libtorrent.org:25401'
 DHT_LOOKUP_SECONDS = 0.5
+# As many peers as a film may have, at once. Only with the native scheduler, which chooses among them: libtorrent's
+# picker gives a block to the first peer with room, and with more peers that is more often a slow one.
+MANY_PEERS = {
+    # libtorrent tries 30 addresses when the first ones come in and ten more a second later. Most of those from the
+    # DHT are dead, and each held the place of another peer for 15 seconds.
+    'torrent_connect_boost': 100,
+    'connection_speed': 100,
+    'peer_connect_timeout': 4,
+}
 UTP_SOCKET = 1 << 17            # libtorrent's peer_info::utp_socket, absent from the Python binding
 SEED = 1 << 10                  # peer_info::seed
 IDLE_PEER = 1 << 3 | 1 << 9 | 1 << 12  # peer_info::remote_choked, on_parole, snubbed: gets no urgent block
@@ -1340,6 +1349,7 @@ class LtEngine:
                 if _swarm is None:
                     raise _swarm_missing
                 _swarm.attach(self.session)
+                self.session.apply_settings(MANY_PEERS)
                 self.direct = True
             except Exception as exc:  # Built for another libtorrent than the one Python has loaded.
                 log.warning('Native scheduler not in use: %s', str(exc).partition('\n')[0])
