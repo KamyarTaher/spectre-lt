@@ -446,6 +446,115 @@ class NativeEngineTests(unittest.TestCase):
         self.assertGreater(partner.got, 64 * KIB)
         self.assertLess(most, 1.3 * 64 * KIB)
 
+    # ---- The end of a film, and of an audience
+
+    def test_everybody_is_asked_again_when_the_viewer_leaves(self):
+        for film, last in ((self.long, self.long.count), (self.pack, 150)):
+            with self.subTest(film.files[0]):
+                # The second peer has only what no viewer has asked for yet, so it has nothing to do while one reads.
+                near = Stranger(self, film, pace=0.02)
+                late = Stranger(self, film, pace=0.002, has=set(range(110, last)))
+                self.start(film, near, late)
+                viewer = self.viewer()
+                self.read(viewer, 0, 256 * KIB, 10)
+                self.assertTrue(late.met.wait(10))
+                self.assertFalse(late.requests())
+                viewer.close()
+                self.until(late.requests, 4, 'nobody asks the second peer for anything')
+
+    def test_a_film_is_completed_after_the_viewer_has_left(self):
+        for film in (self.duo, self.pack):
+            with self.subTest(film.files[0]):
+                self.start(film, *(Stranger(self, film, pace=0.002) for _ in range(2)))
+                viewer = self.viewer()
+                self.read(viewer, MIB, 512 * KIB, 10)
+                viewer.close()
+                self.until(lambda: self.mt.targets[0].complete, 25)
+                self.assertEqual(self.orders[-1][0], [])
+                self.nothing_left()
+
+    def test_a_viewer_who_leaves_in_the_middle_leaves_nothing(self):
+        def answer(peer, piece, block):
+            if len(peer.requests()) <= 8:
+                peer.give(piece, block)
+
+        silent = [Stranger(self, self.big, answer, pace=0.01) for _ in range(2)]
+        self.start(self.big, *silent)
+        viewer, gone = self.viewer(), threading.Event()
+
+        def wait():
+            with contextlib.suppress(InterruptedError):
+                viewer.read(0, 4 * MIB, cancelled=gone.is_set)
+
+        waiting = threading.Thread(target=wait)
+        waiting.start()
+        self.until(lambda: self.native.look(self.mt.handle).get('ours', 0) > 3, 10)
+        gone.set()
+        waiting.join()
+        viewer.close()
+        self.until(lambda: self.orders[-1][0] == [], 5)
+        time.sleep(0.2)
+        # libtorrent does not know of them, and would ask somebody else for the same blocks.
+        self.assertTrue(all(any(what == CANCEL for _, what, *_ in peer.heard) for peer in silent))
+        self.nothing_left()
+
+    def nothing_left(self):
+        """The module holds nothing of a film that nobody watches, and its clock has stopped."""
+        time.sleep(0.2)
+        held = self.native.look(self.mt.handle)
+        held.pop('compared')
+        self.assertEqual({name: count for name, count in held.items() if count}, {})
+
+    def test_a_film_nobody_ever_watched_leaves_nothing(self):
+        mute = Stranger(self, self.big, lambda *_: None)
+        self.start(self.big, mute)
+        self.until(mute.requests, 10)
+        self.mt.handle.clear_piece_deadlines()
+        self.mt.handle.set_piece_deadline(31, 0)  # The first one: libtorrent cancels everything else.
+        self.until(lambda: any(what == CANCEL for _, what, *_ in mute.heard), 5)
+        self.meet(Stranger(self, self.big, pace=0.0005))
+        self.until(lambda: self.mt.targets[0].complete, 25)
+        self.nothing_left()
+
+    def test_a_piece_that_fails_after_the_viewer_has_left_it(self):
+        # Its first block is wrong. The last one is on the way when the viewer jumps, and comes all the same.
+        def answer(peer, piece, block):
+            if (piece, block) != (5, 63):
+                peer.give(piece, block, garbage=(piece, block) == (5, 0))
+
+        peer = Stranger(self, self.big, answer, pace=0.01)
+        self.start(self.big, peer)
+        self.native.read_order(self.mt.handle, [(5, 0, 64)], 1)
+        self.until(lambda: (5, 63) in peer.requests(), 10)
+        time.sleep(1)
+        self.native.read_order(self.mt.handle, [(piece, 0, 64) for piece in range(20, 31)], 1)
+        time.sleep(0.1)
+        peer.give(5, 63)
+        self.until(lambda: self.mt.handle.status().total_failed_bytes, 5)
+        before = self.native.look(self.mt.handle)
+        time.sleep(2)
+        after = self.native.look(self.mt.handle)
+        self.assertFalse(self.mt.handle.have_piece(30))  # There is still something to look at.
+        self.assertLess(after['compared'] - before['compared'], 5)
+        self.assertEqual(after['spoilt'], 0)
+
+    def test_nobody_is_left_snubbed_when_a_viewer_comes_and_goes(self):
+        # libtorrent downloads by itself. A viewer comes and jumps, so requests of its own are cancelled.
+        peers = [Stranger(self, self.big, pace=0.01) for _ in range(3)]
+        self.start(self.big, *peers)
+        self.until(lambda: all(len(peer.requests()) > 20 for peer in peers), 10)
+        viewer = self.viewer()
+        self.read(viewer, 20 * MIB, MIB, 10)
+        time.sleep(3.5)  # libtorrent's request timeout is three seconds.
+        snubbed = [peer.ip for peer in self.mt.handle.get_peer_info() if peer.flags & lt.peer_info.snubbed]
+        viewer.close()
+        time.sleep(0.5)
+        before = [len(peer.requests()) for peer in peers]
+        time.sleep(2)
+        self.assertEqual(snubbed, [])
+        self.assertTrue(all(len(peer.requests()) > n + 40 for peer, n in zip(peers, before)),
+                        [len(peer.requests()) - n for peer, n in zip(peers, before)])
+
     # ---- The module and the engine
 
     def test_an_order_beyond_the_film_does_no_harm(self):
@@ -453,6 +562,7 @@ class NativeEngineTests(unittest.TestCase):
         for wrong in ((-1, 0, 1), (0, -1, 0), (1 << 30, 0, 64), (0, 64, 1 << 30), (0, 5, 2), (31, 63, 64)):
             self.native.read_order(self.mt.handle, [wrong], 1)
             time.sleep(0.1)
+            self.assertEqual(self.native.look(self.mt.handle)['order'], 0, wrong)
         self.native.read_order(self.mt.handle, [(-5, 0, 64), (2, -3, 1 << 20)], 9)
         self.until(lambda: self.mt.handle.have_piece(2), 10)
         self.assertTrue(self.engine.direct)  # Nor has it given up.

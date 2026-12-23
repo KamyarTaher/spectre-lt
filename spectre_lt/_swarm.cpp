@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -106,7 +107,9 @@ struct member final : lt::peer_plugin
 	void ask(lt::peer_request const& r)
 	{
 		pass();
+		asking = true;
 		peer_access::ask(peer, r);
+		asking = false;
 	}
 	void cancel(lt::peer_request const& r)
 	{
@@ -141,6 +144,7 @@ struct member final : lt::peer_plugin
 		lt::peer_request what;
 		moment when;
 		int before;  // blocks that had come from this peer by then
+		bool ours;  // or else libtorrent's own
 		moment passed{};  // the first time it answered a later request instead
 		int failures = 0;  // of the piece since then
 	};
@@ -226,6 +230,7 @@ struct member final : lt::peer_plugin
 	std::deque<request> dropped;  // cancelled, may come all the same
 	std::deque<request> overdue;  // cancelled long ago: counts for nothing, but was asked for
 	bool open = false;  // unchoked us
+	bool asking = false;  // the request that is being sent is ours
 	int accepts = 250;  // requests at once, unless it says otherwise
 	std::int64_t ours = 0, block = 0;  // where our last message ends in the line, and the last block for the peer
 	int received = 0;  // blocks
@@ -259,8 +264,12 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 
 	void on_piece_pass(lt::piece_index_t const piece) override
 	{
-		pieces[static_cast<int>(piece)] = piece_state{};
-		pieces[static_cast<int>(piece)].done = true;
+		if (!order.empty())
+		{
+			auto& p = pieces[static_cast<int>(piece)];
+			p = piece_state{};
+			p.done = true;
+		}
 		spoilt.erase(static_cast<int>(piece));
 		// libtorrent gives a peer a point for each good piece it had a part in, up to 8, but keeps them in four bits,
 		// which end at 7. The eighth so makes -8 of its best peers, and the next bad piece they have a part in gets
@@ -339,28 +348,54 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 		return again.from == &m;
 	}
 
-	void cancel_all()
-	{
-		for (auto* const m : members)
-			while (!m->asked.empty()) cancel(*m, m->asked.back().what);
-	}
-
 	// While there is an order, libtorrent asks these peers for nothing by itself. When it cannot write, it asks nobody
 	// for anything until it is told to try again, and so does this plugin.
 	void lead()
 	{
 		bool const reads = !order.empty();
-		if (!reads) spoilt.clear();
-		bool const full = reads && (handle.flags() & lt::torrent_flags::upload_mode);
-		bool const now = reads && !full;
+		bool const now = reads && !(handle.flags() & lt::torrent_flags::upload_mode);
 		if (now == leading) return;
 		leading = now;
 		for (auto* const m : members)
 		{
 			m->peer.no_download(now);
 			m->hurry();
+			if (now) continue;
+			// libtorrent knows nothing of our requests, and would ask others for the same blocks.
+			std::vector<lt::peer_request> gone;
+			for (auto const& q : m->asked)
+				if (q.ours) gone.push_back(q.what);
+			for (auto const& r : gone) cancel(*m, r);
+			m->dropped.clear();
+			m->overdue.clear();
+			// What it was blamed for came of mixing peers. From here on libtorrent does not.
+			if (auto* const p = m->peer.peer_info_struct(); p && p->trust_points < 0) p->trust_points = 0;
 		}
-		if (full) cancel_all();
+		if (!reads) hand_back();
+	}
+
+	// Nothing stays behind, neither here nor in libtorrent.
+	void hand_back()
+	{
+		pieces.clear();
+		spoilt.clear();
+		missing = 0;
+		// libtorrent asks a peer for more when a block of its own comes in, or when the peer has something new. Those with
+		// nothing under way would wait for that forever. A change of what is wanted makes it look at each of them again: of a
+		// piece that is here already, or else of one that is not wanted, it changes nothing in the end.
+		auto const wanted = handle.get_piece_priorities();
+		std::size_t best = 0;
+		for (std::size_t p = 0; p < wanted.size(); ++p)
+		{
+			if (wanted[p] == lt::dont_download) best = p;
+			if (!handle.have_piece(lt::piece_index_t(int(p)))) continue;
+			best = p;
+			break;
+		}
+		if (wanted.empty()) return;
+		lt::piece_index_t const index(static_cast<int>(best));
+		handle.piece_priority(index, wanted[best] == lt::dont_download ? lt::default_priority : lt::dont_download);
+		handle.piece_priority(index, wanted[best]);
 	}
 
 	// Not from within a call of libtorrent, and never with an exception: that would end the process.
@@ -375,7 +410,8 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 		catch (std::exception const&)  // The torrent was removed meanwhile.
 		{
 			order.clear();
-			lead();
+			try { lead(); }
+			catch (std::exception const&) {}
 		}
 	}
 
@@ -426,6 +462,7 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 	std::unique_ptr<boost::asio::steady_timer> timer;
 	bool ticking = false;
 	moment compared{};
+	long compared_so_often = 0;
 };
 
 // ---- A peer
@@ -486,7 +523,7 @@ void member::sent_request(lt::peer_request const& r)
 		busy = now;
 		recent.clear();
 	}
-	asked.push_back({r, now, received});
+	asked.push_back({r, now, received, asking});
 	if (auto* const s = owner->find(r)) (s->from[0] ? s->from[1] : s->from[0]) = this;
 }
 
@@ -505,7 +542,7 @@ void member::sent_cancel(lt::peer_request const& r)
 	request found{};
 	if (!take(asked, r, &found)) return;
 	owner->forget(*this, r);
-	dropped.push_back(found);
+	if (owner->leading) dropped.push_back(found);  // Nobody counts them otherwise, or ever takes them off the list.
 }
 
 // libtorrent also calls it for our own cancel, when the peer lacks the fast extension.
@@ -537,6 +574,9 @@ bool member::on_piece(lt::peer_request const& r, lt::span<char const>)
 		while (!dropped.empty() && dropped.front().when < found.when) overlook();
 		for (auto& q : asked)
 			if (q.when < found.when && q.passed == moment{}) q.passed = now;
+		// libtorrent keeps its own account. Nobody else would clear up here while nobody reads.
+		while (!owner->leading && !asked.empty() && asked.front().passed != moment{} && lost(asked.front(), now))
+			asked.pop_front();
 	}
 	owner->arrived(*this, r);
 	if (owner->leading) owner->guarded([this, now](swarm& s)
@@ -655,6 +695,7 @@ void swarm::compare(bool const all)
 	std::sort(open.begin(), open.end());
 	open.erase(std::unique(open.begin(), open.end()), open.end());
 	if (open.empty()) return;
+	++compared_so_often;
 	auto const partial = handle.get_download_queue();
 	auto const& files = info->files();
 	for (int const piece : open)
@@ -712,7 +753,6 @@ void swarm::take_order(std::vector<range> const wanted, int const first)
 		}
 	}
 	lead();
-	// Handing back takes no more than that: each block still to come makes libtorrent ask its peer for others.
 	if (order.empty()) return;
 	// What is not in the order any more is looked up again when it comes back.
 	std::set<int> here;
@@ -970,6 +1010,36 @@ void read_order(lt::torrent_handle handle, boost::python::list const& ranges, in
 	catch (lt::system_error const&) {}  // The torrent is gone.
 }
 
+// What the plugin holds of a torrent, for tests and for whoever looks for a leak. Waits for the network thread.
+boost::python::dict look(lt::torrent_handle handle)
+{
+	auto const answer = std::make_shared<std::promise<std::map<std::string, long>>>();
+	auto future = answer->get_future();
+	handle.add_extension([answer](lt::torrent_handle const& h, lt::client_data_t) -> std::shared_ptr<lt::torrent_plugin>
+	{
+		std::map<std::string, long> held;
+		if (auto const s = find_swarm(h))
+		{
+			held = {{"order", s->order.size()}, {"pieces", s->pieces.size()}, {"spoilt", s->spoilt.size()},
+				{"ticking", s->ticking}, {"compared", s->compared_so_often}};
+			for (auto const* const m : s->members)
+			{
+				held["cancelled"] += long(m->dropped.size() + m->overdue.size());
+				held["ours"] += long(std::count_if(m->asked.begin(), m->asked.end(), [](auto const& q) { return q.ours; }));
+			}
+		}
+		answer->set_value(held);
+		return {};
+	});
+	std::map<std::string, long> held;
+	Py_BEGIN_ALLOW_THREADS
+	if (future.wait_for(std::chrono::seconds(5)) == std::future_status::ready) held = future.get();
+	Py_END_ALLOW_THREADS
+	boost::python::dict result;
+	for (auto const& [name, count] : held) result[name] = count;
+	return result;
+}
+
 } // namespace
 
 BOOST_PYTHON_MODULE(_swarm)
@@ -982,4 +1052,5 @@ BOOST_PYTHON_MODULE(_swarm)
 	}
 	boost::python::def("attach", attach);
 	boost::python::def("read_order", read_order);
+	boost::python::def("look", look);
 }

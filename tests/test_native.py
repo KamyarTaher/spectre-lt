@@ -618,20 +618,17 @@ class NativeTests(unittest.TestCase):
         self.assertIn(good.listen_port(), [p.ip[1] for p in self.handle.get_peer_info()])
 
     def test_a_bad_piece_gets_no_good_peer_banned(self):
-        # libtorrent's trust in a peer overflows with the eighth good piece it had a part in.
-        good = [self.peer(pace=0.004) for _ in range(2)]
+        # libtorrent's trust in a peer overflows with the eighth good piece it had a part in. Nobody reads here.
+        good = [self.peer(pace=0.002) for _ in range(2)]
         self.client(plain=True)
+        self.handle.prioritize_pieces([int(p < 24) for p in range(PIECES)])
         for peer in good:
             self.handle.connect_peer(peer)
-        self.order(*self.whole(0, 8), waited=8)
-        self.assertTrue(self.until(lambda: len(self.finished) == 8, 15))
-        self.handle.connect_peer(self.peer(pace=0.01, garbage=True))
+        self.assertTrue(self.until(lambda: len(self.finished) == 24, 15))
+        self.handle.connect_peer(self.peer(pace=0.005, garbage=True))
         self.ready(3)
-        self.order(waited=0)  # Nobody reads any more. What follows is libtorrent's own doing.
-        self.handle.prioritize_pieces([int(p < 11) for p in range(PIECES)])
-        self.handle.piece_priority(0, 0)  # A change is what makes libtorrent look for blocks again.
-        self.handle.piece_priority(0, 1)
-        self.assertTrue(self.until(lambda: set(range(11)) <= self.finished.keys(), 20), (self.finished, self.failed))
+        self.handle.prioritize_pieces([int(p < 27) for p in range(PIECES)])
+        self.assertTrue(self.until(lambda: set(range(27)) <= self.finished.keys(), 20), (self.finished, self.failed))
         self.assertTrue(self.failed)
         self.assertLessEqual(set(good), {p.ip for p in self.handle.get_peer_info()})
 
@@ -721,9 +718,6 @@ class NativeTests(unittest.TestCase):
         self.until(lambda: False, 0.3)
         self.assertEqual(self.finished.keys(), {8, 9})
         self.order(waited=0)
-        self.handle.prioritize_pieces([1] * PIECES)
-        self.handle.piece_priority(0, 0)  # A change is what makes libtorrent look for blocks again.
-        self.handle.piece_priority(0, 1)
         self.assertTrue(self.until(lambda: len(self.finished) == PIECES, 15), len(self.finished))
         self.check(range(PIECES))
         # An order for a torrent that is gone is no error.
