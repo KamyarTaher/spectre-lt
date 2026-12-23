@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <deque>
 #include <map>
 #include <memory>
@@ -114,9 +115,12 @@ struct member final : lt::peer_plugin
 	}
 	void pass()
 	{
-		int const waiting = peer.send_buffer_size() + 17;
-		ours = std::min(ours + 17, waiting);
-		if (waiting - ours < 1000) peer_access::quota(peer) = std::max(peer_access::quota(peer), waiting);
+		// Places in all that was ever put in line for this peer. What has left the line is what was sent.
+		std::int64_t const sent = peer.statistics().total_payload_upload() + peer.statistics().total_protocol_upload();
+		std::int64_t const end = sent + peer.send_buffer_size();
+		if (end - ours > 1000) block = end;  // More than a few short messages came behind our last one.
+		if (block <= sent) peer_access::quota(peer) = std::max(peer_access::quota(peer), int(end - sent) + 17);
+		ours = end + 17;
 	}
 	bool on_extension_handshake(lt::bdecode_node const& h) override
 	{
@@ -223,7 +227,7 @@ struct member final : lt::peer_plugin
 	std::deque<request> overdue;  // cancelled long ago: counts for nothing, but was asked for
 	bool open = false;  // unchoked us
 	int accepts = 250;  // requests at once, unless it says otherwise
-	int ours = 0;  // bytes of requests that wait to be sent, at most
+	std::int64_t ours = 0, block = 0;  // where our last message ends in the line, and the last block for the peer
 	int received = 0;  // blocks
 	moment const made = steady::now();
 	double round_trip = 0;  // seconds, 0 when the peer connected to us

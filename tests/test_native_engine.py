@@ -423,6 +423,29 @@ class NativeEngineTests(unittest.TestCase):
         self.read(viewer, 0, 4 * MIB, 20)
         self.assertLessEqual({peer.address for peer in good}, self.connected())
 
+    # ---- What others get from us
+
+    def test_an_upload_limit_holds_while_we_ask_for_much(self):
+        # This peer lacks the first two pieces and takes them from us, again and again. Some 50 KiB wait for it at a
+        # time, and the bytes of three thousand requests are as many.
+        huge = Film(self.root, 'huge', {'huge.mkv': random.Random(3).randbytes(96 * MIB)}, MIB)
+        partner = Stranger(self, huge, pace=0.0005, has=set(range(2, 96)))
+        self.start(huge, Stranger(self, huge, has={0, 1}), partner, limits=True, upload_rate_limit=64 * KIB)
+        viewer = self.viewer()
+        self.read(viewer, 0, 2 * MIB, 10)
+        partner.say(INTERESTED)
+        self.assertTrue(partner.open.wait(20))
+        partner.wants = itertools.cycle((piece, block) for piece in range(2) for block in range(64))
+        began, most = time.monotonic(), 0.0
+        for _ in range(64):
+            partner.ask(*next(partner.wants))
+        for start in range(2 * MIB, 90 * MIB, MIB):
+            self.read(viewer, start, MIB, 10)
+            most = max(most, partner.got / (time.monotonic() - began + 1))
+        self.assertGreater(len(partner.requests()), 5000)
+        self.assertGreater(partner.got, 64 * KIB)
+        self.assertLess(most, 1.3 * 64 * KIB)
+
     # ---- The module and the engine
 
     def test_an_order_beyond_the_film_does_no_harm(self):
