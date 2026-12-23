@@ -12,7 +12,7 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 
 For [unverified reads](#4-unverified-reads-opt-in-faster-seeks) and the native scheduler:
 
-- A block of 16 KiB that holds nothing but zeros waits for its hash. We saw five such blocks in 6,066 unverified reads of a public swarm, and all five pieces then failed their hash.
+- A block of 16 KiB that holds nothing but zeros waits for its hash. With 0.5.0, 31 of 8,304 unverified reads of a public swarm returned wrong bytes. Every wrong block was such a block, and on each machine they all came from one peer that sends zeros instead of the data. Verified reads, the default, wait for the hash anyway.
 - With the native scheduler, a block could pass for written that was not yet on the disk. On ext4, xfs, btrfs and tmpfs the engine noticed and waited for the hash.
 
 After the update, run `python3 -m spectre_lt.build_native` again. Until then the daemon works without the native scheduler, and says so in its log.
@@ -260,7 +260,7 @@ You can also pass `verified=False` for one `read()` or `chunks()` call. If playb
 
 **What still holds.**
 - The file on disk ends up right: libtorrent rejects a piece that fails its hash and downloads it again, and the independent check runs as before.
-- A block of 16 KiB that holds nothing but zeros waits for its hash. A peer sends one when its own file has a hole there, and films have practically none.
+- A block of 16 KiB that holds nothing but zeros waits for its hash. We met a peer that sends them instead of the data, and films have practically none.
 - A piece that failed its hash once is only served verified afterwards. So are pieces left half done by an earlier run, whose blocks may never have reached the disk.
 - Bytes that are not written yet are never returned: the engine reads only blocks whose write libtorrent reported as complete, and refuses a range where the file has a hole.
 - Pieces shared with a neighbouring file always wait for their hash, because part of them may live in libtorrent's part file. `read_verified()` stays verified too.
