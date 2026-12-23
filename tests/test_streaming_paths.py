@@ -324,7 +324,11 @@ class StreamingPaths(unittest.TestCase):
             servers = 'slow.example:1,gone.example:2'
             self.assertEqual(engine._dht_addresses(servers, seconds=0.05), servers)
 
-    def test_a_reader_that_gets_nothing_asks_the_dht_again(self):
+    def dry_reader(self):
+        """A reader waits for thirty seconds, two looks a second. Something comes at 20 and 21, and at 30 it gives up.
+
+        Returns when the DHT was asked for peers, and when it was entered again and where. It knows nobody up to look 7.
+        """
         self.eng._last_ledger_retry = time.monotonic()
         self.eng.ledger_retry_interval = 30
         self.eng.opening_watchdog_seconds = self.eng._disk_queue = 0
@@ -350,14 +354,47 @@ class StreamingPaths(unittest.TestCase):
 
         look = 0
         with patch.object(self.eng.shutdown_ev, 'wait', side_effect=wait), \
-                patch.object(engine, '_dht_addresses', return_value='[192.0.2.1]:6881,two.example:80'), \
+                patch.object(engine, '_dht_addresses', return_value='[192.0.2.1]:6881,two.example:80') as self.lookups, \
                 patch.object(engine, '_torrent_state', return_value='downloading'):
             self.eng._supervise_loop()
-        # Two looks a second: after 1, 2, 4 and 8 seconds, from the start and from the moment nothing comes any more.
+        return asked, entered
+
+    def test_a_reader_that_gets_nothing_asks_the_dht_again(self):
+        self.eng._dht = True
+        asked, entered = self.dry_reader()
+        # After 1, 2, 4 and 8 seconds, from the start and from the moment nothing comes any more.
         self.assertEqual(asked, [2, 4, 8, 16, 23, 25, 29])
         # It is entered again for as long as it knows nobody.
         servers = ('192.0.2.1', 6881), ('two.example', 80)
         self.assertEqual(entered, [(n, server) for n in (2, 4) for server in servers])
+
+    def test_no_dht_and_no_lookup_for_a_private_film_or_without_dht(self):
+        for dht, private in ((False, False), (True, True)):
+            with self.subTest(dht=dht, private=private):
+                self.install()
+                self.eng._dht, self.mt.private = dht, private
+                self.assertEqual(self.dry_reader(), ([], []))
+                self.lookups.assert_not_called()
+
+    def test_a_resolver_that_hangs_gets_no_more_lookups(self):
+        release, asked = threading.Event(), []
+        self.addCleanup(release.set)
+
+        def look_up(host, *_):
+            asked.append(host)
+            release.wait(10)
+            raise OSError
+
+        with patch.object(engine.socket, 'getaddrinfo', look_up):
+            for _ in range(5):
+                self.assertEqual(engine._dht_addresses('one.example:1,two.example:2', seconds=0.02),
+                                 'one.example:1,two.example:2')
+            self.assertEqual(sorted(asked), ['one.example', 'two.example'])
+            release.set()
+            while any(t.name == 'lt-dht-lookup' for t in threading.enumerate()):
+                time.sleep(0.01)
+            engine._dht_addresses('one.example:1', seconds=0.02)
+            self.assertEqual(len(asked), 3)
 
     def test_damaged_resume_rebuilds_selection_from_metainfo(self):
         self.eng.torrents.clear()

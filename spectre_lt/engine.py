@@ -310,6 +310,9 @@ def build_settings(
     return settings
 
 
+_looking_up = set()  # Servers whose lookup is still running. A resolver that hangs is not asked again meanwhile.
+
+
 def _dht_addresses(servers, family=socket.AF_INET, seconds=DHT_LOOKUP_SECONDS):
     """Those of these servers whose addresses are found in time, or all of them by name.
 
@@ -324,8 +327,11 @@ def _dht_addresses(servers, family=socket.AF_INET, seconds=DHT_LOOKUP_SECONDS):
             found.put({f'[{a[0]}]:{port}' for *_, a in socket.getaddrinfo(host, port, family, socket.SOCK_DGRAM)})
         except OSError:
             found.put(set())
+        finally:
+            _looking_up.discard(server)
 
-    names, addresses = servers.split(','), set()
+    names, addresses = [name for name in servers.split(',') if name not in _looking_up], set()
+    _looking_up.update(names)
     limit = time.monotonic() + seconds
     for name in names:
         threading.Thread(target=look_up, args=(name,), name='lt-dht-lookup', daemon=True).start()
@@ -750,6 +756,7 @@ class ManagedTorrent:
         self.total_size = 0
         self.is_pack = False
         self.web_seeded = False
+        self.private = False
         self.tracker_urls = []
 
         if ti is not None:
@@ -820,6 +827,7 @@ class ManagedTorrent:
         self.total_size = int(ti.total_size())
         video_count = sum(1 for i in range(self.num_files) if torrent_id.is_video_name(fs.file_path(i)))
         self.web_seeded = bool(getattr(ti, 'web_seeds', list)())
+        self.private = bool(getattr(ti, 'priv', bool)())
         self.is_pack = video_count > 1
         self.tracker_urls = [t.url for t in ti.trackers() if getattr(t, 'url', '')]
         fidx = int(file_index or 0)
@@ -1395,6 +1403,7 @@ class LtEngine:
         self._bg_threads = set()
         self._last_perf_warning = {}
         self._disk_queue = None
+        self._dht = bool(cfg['enable_dht'])
         self._dht_nodes = None  # that it knows, at the last look while somebody reads
         self._last_ledger_retry = 0.0
         self.ledger_retry_interval = 10.0
@@ -3143,7 +3152,7 @@ class LtEngine:
                         self._request_resume_save(mt)
                     # By itself libtorrent asks the DHT when a torrent begins, four seconds later and then every
                     # quarter of an hour. This is after 1, 2, 4, 8 ... seconds.
-                    if dry > 1 and dry & (dry - 1) == 0:
+                    if self._dht and not mt.private and dry > 1 and dry & (dry - 1) == 0:
                         if self._dht_nodes == 0:
                             self._spawn_bg(self._enter_dht, name='lt-dht-enter')
                         handle.force_dht_announce()

@@ -656,6 +656,22 @@ class NativeEngineTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'broken'):
             self.native.attach(self.engine.session)  # Nor does the next engine of this process use it.
 
+    def test_no_dht_for_those_who_switched_it_off(self):
+        lookups = []
+
+        def look_up(host, *_):
+            lookups.append(host)
+            raise OSError
+
+        with patch.object(engine.socket, 'getaddrinfo', look_up):
+            self.start(self.big)
+            viewer = self.viewer()
+            began = time.monotonic()
+            with self.assertRaises(InterruptedError):
+                viewer.read(0, MIB, cancelled=lambda: time.monotonic() > began + 5)
+        self.assertEqual(lookups, [])
+        self.assertFalse(self.engine.session.is_dht_running())
+
     def test_an_order_beyond_the_film_does_no_harm(self):
         self.start(self.big, Stranger(self, self.big))
         for wrong in ((-1, 0, 1), (0, -1, 0), (1 << 30, 0, 64), (0, 64, 1 << 30), (0, 5, 2), (31, 63, 64)):
