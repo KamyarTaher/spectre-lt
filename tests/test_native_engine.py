@@ -122,11 +122,11 @@ class Stranger:
     def tell_reqq(self):
         self.say(EXTENDED, b'\0d1:mde4:reqqi%dee' % self.reqq)
 
-    def give(self, piece, block, *, garbage=False):
+    def give(self, piece, block, *, garbage=False, only=None):
         data = self.film.block(piece, block)
         self.free = max(self.free, time.monotonic()) + self.pace
         self._put(struct.pack('>IBII', 9 + len(data), PIECE, piece, block * BLOCK)
-                  + (bytes(len(data)) if garbage else data), self.free, (piece, block))
+                  + (bytes(len(data)) if garbage else data)[:only], self.free, (piece, block))
 
     def refuse(self, piece, block):
         self.say(REJECT, struct.pack('>III', piece, block * BLOCK, len(self.film.block(piece, block))))
@@ -879,6 +879,26 @@ class NativeEngineTests(unittest.TestCase):
         self.assertEqual(self.mt.handle.status().total_failed_bytes, 0)
         self.assertLessEqual({peer.address for peer in others}, self.connected())
         self.assertTrue(self.engine.direct)
+
+    def test_a_block_that_its_peer_breaks_off_is_not_read(self):
+        for native in (True, False):
+            with self.subTest(native=native):
+                broken = []
+
+                def lose_the_rest(peer, piece, block, broken=broken):
+                    if (piece, block) != (0, 20) or broken:
+                        peer.give(piece, block)
+                        return
+                    # And on with the next one. The engine takes that for the rest of this one, and then nothing makes sense.
+                    broken.append(peer)
+                    peer.give(piece, block, only=5000)
+                    self.meet(Stranger(self, self.big, pace=0.005))
+
+                self.start(self.big, Stranger(self, self.big, lose_the_rest, pace=0.001), native=native)
+                self.read(self.viewer(verified=False), 0, 2 * MIB, 20)
+                self.assertTrue(broken)
+                self.assertIn(0, self.mt.proof_only)
+                self.engine.shutdown()
 
     def test_a_good_peer_may_be_late_with_a_block_whatever_has_happened_since(self):
         # The piece has been spoilt by somebody else meanwhile. Whoever sends blocks of it uncalled for looks suspicious.

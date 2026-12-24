@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import queue
 import socket
+import struct
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -212,6 +213,27 @@ def _asks_all(params):
 def _every_tracker(at_once):
     """All trackers of a torrent, or one after the other. Up to 2.0.12 libtorrent has the names of the two exchanged."""
     return {'announce_to_all_tiers': at_once, 'announce_to_all_trackers': at_once}
+
+
+def _broken_off(data, size, width, pieces):
+    """Where the first of these blocks begins that its peer has broken off, or None.
+
+    Some peers lose the rest of a block and go on with the next one. Whoever counts the bytes takes that for more of this one, so
+    the header of the next stands in the middle: the length of the message, its number 7, a piece, and where the block begins
+    in it.
+    """
+    header = struct.pack('>IB', 9 + size, 7)
+    at = data.find(header)
+    while at >= 0:
+        block = at // size * size
+        rest = data[at + len(header):block + size]
+        if len(rest) < 8:  # The end of the block cuts it off.
+            return block
+        piece, begin = struct.unpack_from('>II', rest)
+        if piece < pieces and begin < width and not begin % size:
+            return block
+        at = data.find(header, at + 1)
+    return None
 
 
 def _network_settings(wireless):
@@ -2632,7 +2654,7 @@ class LtEngine:
 
         Only up to a block of nothing but zeros. Films have practically none, but a peer sends one when its own file
         lacks the block, and then the piece fails its hash. So another peer has to say the same, or the piece waits
-        for its hash.
+        for its hash. It waits too when a peer has broken off a block of it.
         """
         size = min(BLOCK, mt.piece_length)
         with mt.cond:
@@ -2662,7 +2684,9 @@ class LtEngine:
         if data is not None and len(data) != last - first:
             data = None
         if data is not None:
-            doubtful = False
+            broken = _broken_off(data, size, mt.piece_length, mt.num_pieces)
+            doubtful = whole = broken is not None
+            data = data[:broken]
             for at in range(0, len(data), size):
                 if data[at:at + size].strip(b'\0'):
                     continue

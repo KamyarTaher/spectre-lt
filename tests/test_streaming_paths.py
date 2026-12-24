@@ -863,6 +863,33 @@ class StreamingPaths(unittest.TestCase):
         self.assertFalse(self.eng.wait_piece(HASH, 'r', 5, 0, **read)['ready'])
         self.assertIn(5, self.mt.proof_only)
 
+    def test_a_block_that_its_peer_has_broken_off_waits_for_its_hash(self):
+        size, width, begin = 16384, self.mt.piece_length, self.t.span(2)[0]
+
+        def next_block(piece, start):
+            return struct.pack('>IBII', 9 + size, 7, piece, start)
+
+        def read(at, middle, piece=2):
+            """Three blocks, and this in the second one."""
+            self.mt.proof_only.clear()
+            self.write_blocks(piece, [0, 1, 2])
+            with self.t.file_path.open('r+b') as f:
+                f.seek(self.t.span(piece)[0] + size + at)
+                f.write(middle)
+            res = self.eng.wait_piece(HASH, 'r', piece, 0, read_offset=self.t.span(piece)[0], read_size=3 * size, raw_ram=True, verified=False)
+            return len(res.get('ram_bytes') or b''), piece in self.mt.proof_only
+
+        self.assertGreater(begin, 0)
+        for at, middle in ((5000, next_block(3, 4 * size)), (0, next_block(0, 0)), (size - 13, next_block(1, size)),
+                           (size - 5, next_block(3, 0)[:5]), (100, next_block(0, 5) + next_block(self.mt.num_pieces - 1, width - size))):
+            with self.subTest(at):
+                self.assertEqual(read(at, middle), (size, True))  # What comes before it is good.
+        # No header of a block of this torrent, or no whole one.
+        for at, middle in ((5000, next_block(self.mt.num_pieces, 0)), (5000, next_block(3, 5)), (5000, next_block(3, width)),
+                           (5000, next_block(3, 0)[:4]), (size - 4, next_block(3, 0)[:4])):
+            with self.subTest(at):
+                self.assertEqual(read(at, middle), (3 * size, False))
+
     def test_a_block_waits_for_its_hash_where_holes_cannot_be_seen(self):
         self.write_blocks(2, [0])
         with patch.object(engine.os, 'SEEK_HOLE', 4, create=True), patch.object(engine.os, 'lseek', side_effect=OSError(22, 'x')):
