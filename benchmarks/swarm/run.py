@@ -109,7 +109,7 @@ def report(root, out):
     import libtorrent as lt
 
     results = dict(date=str(datetime.date.today()), kernel=platform.release(),
-                   python=platform.python_version(), libtorrent=lt.version, pieces={})
+                   python=platform.python_version(), libtorrent=lt.__version__, pieces={})
     group = pressure.slice_dir()
     controls = ('cpu.weight', 'cpu.max', 'io.weight', 'memory.max', 'memory.swap.max', 'memory.peak')
     results['slice'] = {k: (group / k).read_text().strip() for k in controls}

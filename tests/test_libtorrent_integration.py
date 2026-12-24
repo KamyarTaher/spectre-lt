@@ -69,7 +69,7 @@ class LibtorrentIntegrationTests(unittest.TestCase):
                 with self.subTest(resume=resume), patch.object(Ledger, 'read_resume', return_value=resume):
                     eng = LtEngine(config=cfg)
                     try:
-                        self.assertFalse(eng.torrents[h].handle.status().paused)
+                        self.assertFalse(eng.torrents[h].handle.status().flags & lt.torrent_flags.paused)
                     finally:
                         eng.shutdown()
 
@@ -178,8 +178,6 @@ class LibtorrentIntegrationTests(unittest.TestCase):
 BLOCK = 16 * 1024
 QUIET = {'listen_interfaces': '127.0.0.1:0', 'enable_dht': False, 'enable_lsd': False,
          'enable_upnp': False, 'enable_natpmp': False}
-# libtorrent 2.1 keeps a piece in memory until it is complete, so none of its blocks is announced earlier.
-writes_blocks = unittest.skipUnless(lt is not None and lt.__version__.startswith('2.0.'), 'needs libtorrent 2.0')
 
 
 @unittest.skipUnless(lt is not None, 'python3-libtorrent is not installed')
@@ -456,7 +454,6 @@ class UnverifiedReadTests(unittest.TestCase):
         self.assertTrue(mt.primary.complete)
         self.assertEqual(mt.primary.file_path.read_bytes(), self.payload)
 
-    @writes_blocks
     def test_blocks_arrive_before_their_piece_and_never_as_a_hole(self):
         seed = self.seed(self.good, self.PIECE // 2)
         with self.daemon() as (eng, client):
@@ -516,7 +513,6 @@ class UnverifiedReadTests(unittest.TestCase):
             else:
                 self.assertTrue(any('asked again' in line for line in logs.output), logs.output)
 
-    @writes_blocks
     def test_corrupt_block_may_be_read_once_and_the_file_ends_up_right(self):
         bad = bytearray(self.payload)
         bad[BLOCK:2 * BLOCK] = b'\xee' * BLOCK
@@ -540,7 +536,6 @@ class UnverifiedReadTests(unittest.TestCase):
             pf.close()
             self.assertComplete(mt)
 
-    @writes_blocks
     def test_half_piece_from_an_earlier_run_waits_for_its_hash(self):
         seed = self.seed(self.good, self.PIECE // 4)
         with self.daemon() as (eng, client):

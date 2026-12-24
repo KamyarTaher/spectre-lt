@@ -190,7 +190,7 @@ class NativeTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         config = Config(*(self.root / name for name in ('state', 'data', 'tmp', 'sock')), network_mode='ethernet')
         category = lt.alert.category_t
-        self.session = lt.session(build_settings(config, listen_interfaces='127.0.0.1:0', extra={
+        self.session = engine.open_session(build_settings(config, listen_interfaces='127.0.0.1:0', extra={
             'enable_dht': False, 'allow_multiple_connections_per_ip': True, 'alert_queue_size': 100_000,
             'out_enc_policy': 2 if plain else 1,  # Encryption takes a second connection to a peer without.
             'alert_mask': category.piece_progress_notification | category.block_progress_notification
@@ -255,6 +255,21 @@ class NativeTests(unittest.TestCase):
                 build_native.build(Path(folder))
             self.assertEqual(raised.exception.cmd[0], sys.executable)  # It was compiled. The trial refused it.
             self.assertEqual(os.listdir(folder), [])
+
+    def test_a_library_that_was_not_built_with_the_flags_of_its_pc_file_is_found_out(self):
+        # Everything works, but one member of a torrent is not where the module looks for it.
+        build_id, flags = build_native.library()
+        flags = flags.replace(' -DCHECK_FLAGS', '') + ' -DCHECK_FLAGS'
+        for lie, fits in (('', True), (' -DTORRENT_DISABLE_STREAMING', False)):
+            with self.subTest(lie=lie), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(build_native, 'library', return_value=(build_id, flags + lie)):
+                if fits:
+                    build_native.build(Path(folder))
+                else:
+                    with self.assertRaises(subprocess.CalledProcessError) as raised:
+                        build_native.build(Path(folder))
+                    self.assertEqual(raised.exception.cmd[0], sys.executable)
+                self.assertEqual(len(os.listdir(folder)), fits)
 
     def test_a_module_built_for_another_library_is_not_used(self):
         with tempfile.TemporaryDirectory() as folder:

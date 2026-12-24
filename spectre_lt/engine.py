@@ -358,6 +358,32 @@ def build_settings(
     return settings
 
 
+def open_session(settings):
+    """A session of libtorrent that writes each block as it comes.
+
+    2.1 by default keeps the blocks of a piece in memory until it has all of them. A reader who does not wait for the hash
+    would get none before. The way of 2.0 is still there.
+    """
+    if not hasattr(getattr(lt, 'session_params', None), 'disk_io_constructor'):
+        return lt.session(settings)
+    params = lt.session_params()
+    params.settings = settings
+    params.disk_io_constructor = 'mmap_disk_io_constructor'
+    return lt.session(params)
+
+
+def _trackers(handle):
+    """What libtorrent knows of each tracker of a torrent. 2.1 only tells how it goes for each address of ours: take the first."""
+    return [{**((t.get('endpoints') or [{}])[0].get('info_hashes') or [{}])[0], **t}
+            for t in handle.trackers() if isinstance(t, dict)]
+
+
+def _seeding_time(st):
+    if hasattr(st, 'finished_duration') and not hasattr(st, 'finished_time'):  # libtorrent 2.1
+        return int(max(st.finished_duration, st.seeding_duration).total_seconds())
+    return max(int(getattr(st, 'finished_time', 0) or 0), int(getattr(st, 'seeding_time', 0) or 0))
+
+
 _looking_up = set()  # Servers whose lookup is still running. A resolver that hangs is not asked again meanwhile.
 _looking_up_lock = threading.Lock()
 
@@ -1411,7 +1437,7 @@ class LtEngine:
         self._dht_family = socket.AF_UNSPEC if '[' in cfg['listen_interfaces'] else socket.AF_INET
         if cfg['enable_dht']:
             cfg['dht_bootstrap_nodes'] = _dht_addresses(cfg['dht_bootstrap_nodes'], self._dht_family)
-        self.session = lt.session(cfg)
+        self.session = open_session(cfg)
         if not self.config.native_scheduler:
             log.info('Native scheduler switched off')
         elif _swarm is None and isinstance(_swarm_missing, ModuleNotFoundError):
@@ -2227,7 +2253,7 @@ class LtEngine:
                 or st.num_pieces != mt.num_pieces
             ):
                 return
-            trackers = handle.trackers()
+            trackers = _trackers(handle)
             if (
                 any(t.get('start_sent') and not t.get('fails') for t in trackers)
                 and not any(t.get('updating') or t.get('complete_sent') for t in trackers)
@@ -4391,7 +4417,7 @@ class LtEngine:
             if downloaded > 0
             else (round(uploaded / total_size, 4) if total_size > 0 else 0.0)
         )
-        seeding_time = max(int(getattr(st, 'finished_time', 0) or 0), int(getattr(st, 'seeding_time', 0) or 0))
+        seeding_time = _seeding_time(st)
         dlspeed = int(st.download_payload_rate)
         eta = int(amount_left / dlspeed) if (amount_left > 0 and dlspeed > 0) else 8640000
         dl_lim = int(handle.download_limit())
@@ -4480,9 +4506,7 @@ class LtEngine:
         if not mt or mt.removed or mt.handle is None:
             return []
         out = []
-        for tr in mt.handle.trackers():
-            if not isinstance(tr, dict):
-                continue
+        for tr in _trackers(mt.handle):
             err_val = int((tr.get('last_error') or {}).get('value') or 0)
             msg = str(tr.get('message') or '')
             if tr.get('verified') and err_val == 0 and int(tr.get('fails') or 0) == 0:

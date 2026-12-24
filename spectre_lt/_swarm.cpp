@@ -8,9 +8,11 @@
 // Everything else stays with libtorrent: it accepts a block it did not ask for like any other, writes it,
 // hashes the piece, blames the senders of a bad one. Without an order the torrent downloads as usual.
 //
-// The plugin uses the public hooks of libtorrent 2.0 and five protected members of its peer connections. Where those are
+// The plugin uses the public hooks of libtorrent and five protected members of its peer connections. Where those are
 // depends on the version and on how the library was built. So the plugin only runs with the very library it was built
 // for and tried with, see build_native.py.
+//
+// libtorrent 2.1 has the same hooks and members, with the same meaning. Only the names of its inner classes moved.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -43,21 +45,26 @@
 #include <libtorrent/error_code.hpp>
 #include <libtorrent/extensions.hpp>
 #include <libtorrent/file_storage.hpp>
-#include <libtorrent/peer_connection.hpp>
 #include <libtorrent/operations.hpp>
 #include <libtorrent/peer_connection_handle.hpp>
 #include <libtorrent/peer_connection_interface.hpp>
 #include <libtorrent/peer_request.hpp>
 #include <libtorrent/session.hpp>
-#include <libtorrent/torrent.hpp>
 #include <libtorrent/torrent_flags.hpp>
 #include <libtorrent/torrent_handle.hpp>
 #include <libtorrent/torrent_info.hpp>
-#include <libtorrent/torrent_peer.hpp>
 #include <libtorrent/version.hpp>
 
-#if LIBTORRENT_VERSION_NUM < 20000 || LIBTORRENT_VERSION_NUM >= 20100
-#error "The native scheduler is written for libtorrent 2.0."
+#if LIBTORRENT_VERSION_NUM < 20000 || LIBTORRENT_VERSION_NUM >= 20200
+#error "The native scheduler is written for libtorrent 2.0 and 2.1."
+#elif LIBTORRENT_VERSION_NUM < 20100
+#include <libtorrent/peer_connection.hpp>
+#include <libtorrent/torrent.hpp>
+#include <libtorrent/torrent_peer.hpp>
+#else  // They are the same there, in another place.
+#include <libtorrent/aux_/peer_connection.hpp>
+#include <libtorrent/aux_/torrent.hpp>
+#include <libtorrent/aux_/torrent_peer.hpp>
 #endif
 #ifndef LIBRARY
 #error "Build it with build_native.py, which tells for which library."
@@ -91,6 +98,13 @@ void operator delete(void* const p, std::size_t) noexcept { std::free(p); }
 namespace {
 
 namespace lt = libtorrent;
+#if LIBTORRENT_VERSION_NUM < 20100
+namespace inner = lt;
+lt::file_storage const& files_of(lt::torrent_info const& info) { return info.files(); }
+#else
+namespace inner = lt::aux;
+lt::file_storage const& files_of(lt::torrent_info const& info) { return info.layout(); }
+#endif
 using steady = std::chrono::steady_clock;
 using moment = steady::time_point;
 
@@ -122,31 +136,31 @@ constexpr int most_uncalled = 2;        // failed tries of a piece a peer may ha
 constexpr std::size_t most_records = 1000;  // of peers that had a part in the tries of a piece
 
 // Never instantiated. A derived class may name the protected members of its base.
-struct peer_access : lt::peer_connection
+struct peer_access : inner::peer_connection
 {
-	static void ask(lt::peer_connection& peer, lt::peer_request const& r)
+	static void ask(inner::peer_connection& peer, lt::peer_request const& r)
 	{
 #ifdef MEMORY_RUNS_OUT
 		perhaps_fail(request_fails);
 #endif
 		(peer.*(&peer_access::write_request))(r);
 	}
-	static void cancel(lt::peer_connection& peer, lt::peer_request const& r) { (peer.*(&peer_access::write_cancel))(r); }
-	static lt::io_context& context(lt::peer_connection& peer) { return (peer.*(&peer_access::get_context))(); }
+	static void cancel(inner::peer_connection& peer, lt::peer_request const& r) { (peer.*(&peer_access::write_cancel))(r); }
+	static lt::io_context& context(inner::peer_connection& peer) { return (peer.*(&peer_access::get_context))(); }
 	// What the upload limit lets it send now.
-	static int& quota(lt::peer_connection& peer) { return (peer.*(&peer_access::m_quota))[upload_channel]; }
+	static int& quota(inner::peer_connection& peer) { return (peer.*(&peer_access::m_quota))[upload_channel]; }
 	// How many requests libtorrent's own picker wants to have under way at it.
-	static std::uint16_t& queue(lt::peer_connection& peer) { return peer.*(&peer_access::m_desired_queue_size); }
+	static std::uint16_t& queue(inner::peer_connection& peer) { return peer.*(&peer_access::m_desired_queue_size); }
 };
 
 // So many addresses libtorrent may still dial at once, instead of on the next of its seconds. The member is private, but an
 // explicit instantiation may name it all the same.
-std::uint8_t& allowance(lt::torrent&);
-template <std::uint8_t lt::torrent::*member> struct allowance_of
+std::uint8_t& allowance(inner::torrent&);
+template <std::uint8_t inner::torrent::*member> struct allowance_of
 {
-	friend std::uint8_t& allowance(lt::torrent& t) { return t.*member; }
+	friend std::uint8_t& allowance(inner::torrent& t) { return t.*member; }
 };
-template struct allowance_of<&lt::torrent::m_connect_boost_counter>;
+template struct allowance_of<&inner::torrent::m_connect_boost_counter>;
 
 // Whether these are surely two peers. One may be here twice: by IPv4 and by IPv6, or from two addresses of its own network.
 bool surely_two(lt::address const& a, lt::address const& b)
@@ -251,7 +265,7 @@ struct swarm;
 // A peer, and what becomes of the requests it gets: ours, and those of libtorrent's own picker.
 struct member final : lt::peer_plugin
 {
-	member(std::shared_ptr<swarm> s, lt::peer_connection_handle const& h, lt::peer_connection& p)
+	member(std::shared_ptr<swarm> s, lt::peer_connection_handle const& h, inner::peer_connection& p)
 		: owner(std::move(s)), handle(h), peer(p), address(p.remote().address()) {}
 	~member() override;
 
@@ -359,7 +373,7 @@ struct member final : lt::peer_plugin
 
 	std::shared_ptr<swarm> owner;
 	lt::peer_connection_handle handle;
-	lt::peer_connection& peer;  // owns this plugin
+	inner::peer_connection& peer;  // owns this plugin
 	lt::address const address;
 	// Not deques. GCC 15 and later leave out a write that only matters when the second allocation of a push_back fails, and
 	// then a deque points into memory it has given back.
@@ -1097,7 +1111,7 @@ void swarm::compare(bool const all)
 	if (open.empty()) return;
 	++comparisons;
 	auto const partial = handle.get_download_queue();
-	auto const& files = info->files();
+	auto const& files = files_of(*info);
 	for (int const piece : open)
 	{
 		lt::piece_index_t const index(piece);
@@ -1677,6 +1691,33 @@ boost::python::dict look(lt::torrent_handle handle)
 	return result;
 }
 
+#ifdef CHECK_FLAGS
+// For a library that no package of Debian vouches for: was it built with the flags that its .pc file names? If not, its members are elsewhere.
+// Those that this file reaches into have to hold what libtorrent itself says of them: what it may still dial at once, and the
+// points of a peer that sent all of so many good pieces.
+bool fits(lt::torrent_handle handle, int const dials, int const pieces)
+{
+	auto const answer = std::make_shared<std::promise<bool>>();
+	auto future = answer->get_future();
+	handle.add_extension([=](lt::torrent_handle const& h, lt::client_data_t) -> std::shared_ptr<lt::torrent_plugin>
+	{
+		auto const s = find_swarm(h);
+		auto const t = h.native_handle();
+		answer->set_value(s && t && s->members.size() == 1 && allowance(*t) == dials
+			&& std::all_of(s->members.begin(), s->members.end(), [&](member const* const m)
+			{
+				lt::peer_info said;
+				m->peer.get_peer_info(said);
+				auto const* const p = m->peer.peer_info_struct();
+				return p && p->connection == &m->peer && p->trust_points == pieces && peer_access::quota(m->peer) == said.send_quota
+					&& peer_access::queue(m->peer) == said.target_dl_queue_length;
+			}));
+		return {};
+	});
+	return future.wait_for(std::chrono::seconds(5)) == std::future_status::ready && future.get();
+}
+#endif
+
 } // namespace
 
 BOOST_PYTHON_MODULE(_swarm)
@@ -1690,6 +1731,9 @@ BOOST_PYTHON_MODULE(_swarm)
 	boost::python::def("partial_pieces", partial_pieces);
 	boost::python::def("look", look);
 	boost::python::def("library", library);
+#ifdef CHECK_FLAGS
+	boost::python::def("fits", fits);
+#endif
 #ifdef MEMORY_RUNS_OUT
 	boost::python::def("fail_after", +[](long const n, long const more) { more_that_fail = more; allocations_left = n; });
 	boost::python::def("left", +[] { return allocations_left.load(); });
