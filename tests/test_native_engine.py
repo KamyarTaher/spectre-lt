@@ -38,7 +38,7 @@ SUGGEST, HAVE_ALL, HAVE_NONE, REJECT, ALLOWED_FAST, EXTENDED = 13, 14, 15, 16, 1
 class Film:
     """A torrent with all its bytes."""
 
-    def __init__(self, root, name, files, width, *, hybrid=False, tracker=None):
+    def __init__(self, root, name, files, width, *, hybrid=False, trackers=(), private=False):
         alone = len(files) == 1
         folder = root / name
         folder.mkdir()
@@ -48,8 +48,9 @@ class Film:
             storage.add_file(path if alone else f'{name}/{path}', len(data))
         v1_only = 1 << 6  # Missing in the Python binding. Without it, padding goes between the files.
         torrent = lt.create_torrent(storage, width, 0 if hybrid else v1_only)
-        if tracker:
-            torrent.add_tracker(tracker)
+        for tier, tracker in enumerate(trackers):
+            torrent.add_tracker(tracker.url, tier)
+        torrent.set_priv(private)
         lt.set_piece_hashes(torrent, str(folder if alone else root))
         self.raw = lt.bencode(torrent.generate())
         self.info = lt.torrent_info(self.raw)
@@ -1207,7 +1208,7 @@ class NativeEngineTests(unittest.TestCase):
         for fast in (True, False):
             with self.subTest(fast=fast):
                 heard = self.tracker()
-                film = Film(self.root, f'one {fast}', {'one.mkv': random.Random(4).randbytes(800_000)}, MIB, tracker=heard.url)
+                film = Film(self.root, f'one {fast}', {'one.mkv': random.Random(4).randbytes(800_000)}, MIB, trackers=[heard])
                 # The second one has nothing to do. So libtorrent has it back, and is woken for it, at once.
                 self.start(film, Stranger(self, film, pace=0.05, fast=fast), idle := Stranger(self, film, unchokes=False))
                 self.assertTrue(idle.met.wait(10))
@@ -1226,6 +1227,31 @@ class NativeEngineTests(unittest.TestCase):
                 self.assertEqual([what for what in said if 'finished' in what and 'block' not in what and 'piece' not in what],
                                  ['state_changed_alert finished', 'torrent_finished_alert '])
                 self.assertEqual(heard.count('completed'), 1)
+
+    def test_only_a_public_film_asks_all_its_trackers_at_once(self):
+        def film(name, **how):
+            trackers = [self.tracker() for _ in range(3)]
+            return Film(self.root, name, {'one.mkv': random.Random(name).randbytes(100_000)}, 64 * KIB, trackers=trackers, **how), trackers
+
+        def all_asked(trackers):
+            self.until(lambda: trackers == [['started']] * 3, 5, trackers)
+
+        (public, first), (private, secret), (late, second), (last, third) = (
+            film('public'), film('private', private=True), film('late'), film('last'))
+        self.start(public)
+        all_asked(first)
+        # libtorrent has one switch for all torrents. It is off as long as the private one is there.
+        kept = self.engine.claim(private.raw, file_index=0)['hash']
+        self.engine.claim(late.raw, file_index=0)
+        self.until(lambda: secret[0] and second[0], 5)
+        time.sleep(1)
+        self.assertEqual((secret, second), ([['started'], [], []],) * 2)
+        self.engine.remove_torrent([kept])
+        self.until(lambda: secret == [['started', 'stopped'], [], []], 5, secret)
+        self.engine.claim(last.raw, file_index=0)
+        all_asked(third)
+        self.engine.shutdown()
+        self.assertEqual((first, third), ([['started', 'stopped']] * 3,) * 2)
 
     def test_a_full_disk_does_not_keep_the_clock_busy(self):
         self.start(self.big, Stranger(self, self.big, pace=0.01))

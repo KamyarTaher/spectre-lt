@@ -93,6 +93,7 @@ class StreamingPaths(unittest.TestCase):
         eng._explicit_rates = {}
         eng._alerts_lost = False
         eng._checked_early = set()
+        eng._turns, eng._in_turn, eng._dht = threading.Lock(), [], True
         eng._pump_pass = 0
         eng._blocks_lock = threading.Lock()
         eng._queue_lock = threading.Lock()
@@ -1902,7 +1903,7 @@ class StreamingPaths(unittest.TestCase):
 
     def test_a_tracker_that_refuses_the_client_is_named_and_gets_another_chance(self):
         ledger, urls = self.eng.ledger, ['https://tracker.example.org/a']
-        self.eng._refused_by = set()
+        self.eng._refused_by, self.mt.private = set(), True
         alert = SimpleNamespace(tracker_url=lambda: urls[0], num_peers=1, failure_reason=lambda: 'Client not allowed')
         with patch.object(self.eng, '_find_by_alert', return_value=self.mt):
             self.eng._on_tracker_error(alert)
@@ -1923,6 +1924,48 @@ class StreamingPaths(unittest.TestCase):
         with ledger.db() as conn:
             conn.execute('UPDATE lt_meta SET updated_at = updated_at - 86401')
         self.assertEqual([refusal['host'] for refusal in ledger.kill_switches()], [''])
+
+    def test_a_public_film_goes_on_without_a_tracker_that_refuses_the_client(self):
+        alert = SimpleNamespace(tracker_url=lambda: 'udp://one.example:80', failure_reason=lambda: 'Client not allowed')
+        self.eng._refused_by = set()
+        with patch.object(self.eng, '_find_by_alert', return_value=self.mt):
+            for dht, trackers in ((True, ['udp://one.example:80']), (False, ['udp://one.example:80', 'udp://two.example:80'])):
+                self.eng._dht, self.mt.tracker_urls = dht, trackers
+                self.eng._on_tracker_error(alert)
+                self.assertFalse(self.mt.error or self.eng._refused_by or self.eng.ledger.kill_switches())
+            # Nobody else would name a peer, or it is not known yet that the torrent is public.
+            for dht, ti in ((False, self.mt.ti), (True, None)):
+                self.eng._dht, self.mt.ti, self.mt.tracker_urls, self.mt.error = dht, ti, ['udp://one.example:80'], ''
+                self.eng._on_tracker_error(alert)
+                self.assertIn('Client not allowed', self.mt.error)
+
+    def test_only_public_torrents_ask_all_their_trackers_at_once(self):
+        said = []
+        self.eng.session.apply_settings.side_effect = lambda settings: said.append(settings['announce_to_all_tiers'] and settings['announce_to_all_trackers'])
+
+        def add(name, *urls, private=None):
+            """None: a magnet link, that does not tell."""
+            ti = None if private is None else SimpleNamespace(priv=lambda: private, trackers=lambda: [SimpleNamespace(url=u) for u in urls])
+            self.eng.session.add_torrent.side_effect = lambda params: said.append(params.name) or params.name
+            return self.eng._add_torrent(SimpleNamespace(name=name, ti=ti, trackers=list(urls) if ti is None else []))
+
+        for one in (dict(private=False), dict(private=True), {}):
+            add('single', 'a', **one)
+        add('public', 'a', 'b', private=False)
+        self.assertEqual(said, ['single'] * 3 + ['public'])  # The switch is on, and stays so.
+        said.clear()
+        add('private', 'a', 'b', private=True)
+        add('magnet', 'a', 'b')
+        self.assertEqual(said, [False, 'private', False, 'magnet'])
+        said.clear()
+        self.assertFalse(self.eng._leave_turn('public') or self.eng._leave_turn('private') or said)
+        self.assertTrue(self.eng._leave_turn('magnet'))
+        self.assertEqual(said, [True])
+        # One that does not get in leaves nothing behind.
+        said.clear()
+        with patch.object(self.eng.session, 'add_torrent', side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            self.eng._add_torrent(SimpleNamespace(name='x', ti=None, trackers=['a', 'b']))
+        self.assertEqual((said, self.eng._in_turn), ([False, True], []))
 
     def test_fresh_magnet_clears_paused_and_disables_discovery_until_public(self):
         self.eng.torrents.clear()

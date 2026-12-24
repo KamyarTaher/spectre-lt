@@ -290,9 +290,13 @@ Every request and response is a single newline-delimited JSON object over `AF_UN
 {"cmd": "remove_torrent", "hashes": ["<40-hex>"], "delete_files": false}
 ```
 
+### Which trackers are asked
+
+Of a public torrent, all the trackers it names are asked at once. Of a private one, the next is asked only when the one before has failed, and so it is with a magnet link until it is known what it leads to. libtorrent has one switch for all torrents: as long as there is a private torrent or such a magnet link with several trackers, the public ones ask theirs one after the other too. No tracker is ever added.
+
 ### When a tracker refuses this client
 
-Some trackers accept only certain BitTorrent clients. After such a refusal the daemon takes no new torrent of that tracker for a day, or until the tracker accepts another one, so that it does not ask again and again. The others go on. `health` shows the refusal under `kill_switch`, with the tracker and its reason, and `{"cmd": "clear_kill_switch", "host": "tracker.example.org"}` ends it at once.
+Some trackers accept only certain BitTorrent clients. After such a refusal the daemon takes no new torrent of that tracker for a day, or until the tracker accepts another one, so that it does not ask again and again. The others go on. So does a public torrent that has other trackers or the DHT to turn to. `health` shows the refusal under `kill_switch`, with the tracker and its reason, and `{"cmd": "clear_kill_switch", "host": "tracker.example.org"}` ends it at once.
 
 ## Configuration
 

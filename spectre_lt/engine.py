@@ -203,6 +203,20 @@ def _discovery_mask():
             | getattr(lt.torrent_flags, 'disable_pex', 0))
 
 
+def _asks_in_turn(params):
+    """Whether a torrent names several trackers and is private, or may be: a magnet link does not tell."""
+    ti = getattr(params, 'ti', None)
+    if ti is not None and not ti.priv():
+        return False
+    named = [t.url for t in ti.trackers()] if ti is not None else []
+    return len({*named, *(getattr(params, 'trackers', None) or ())}) > 1
+
+
+def _every_tracker(at_once):
+    """All trackers of a torrent, or one after the other. Up to 2.0.12 libtorrent has the names of the two exchanged."""
+    return {'announce_to_all_tiers': at_once, 'announce_to_all_trackers': at_once}
+
+
 def _network_settings(wireless):
     return {
         'connections_limit': 180 if wireless else 240,
@@ -271,6 +285,7 @@ def build_settings(
         **_network_settings(wireless),
         'listen_interfaces': listen_interfaces,
         'stop_tracker_timeout': int(STOP_ANNOUNCE_TIMEOUT),
+        **_every_tracker(not cfg_obj.private_only),  # Only for public torrents, see _add_torrent.
         'tracker_completion_timeout': 12,
         'tracker_receive_timeout': 8,
         'piece_timeout': 3,
@@ -1435,6 +1450,8 @@ class LtEngine:
         self._alerts_lost = False
         self._checked_early = set()  # handles whose check was over before anybody could find them by an alert
         self._refused_by = {refusal['host'] for refusal in self.ledger.kill_switches()}  # trackers
+        self._turns = threading.Lock()
+        self._in_turn = []  # handles of torrents whose trackers are asked one after the other
 
         self._pump_thread = threading.Thread(target=self._pump_loop, name='lt-pump', daemon=True)
         self._verify_thread = threading.Thread(target=self._verify_loop, name='lt-verify', daemon=True)
@@ -1645,7 +1662,7 @@ class LtEngine:
                                 & ~lt.torrent_flags.auto_managed)
                 params.download_limit = user_limit or -1
                 params.max_connections = MAX_CONNS_SEED if row['state'] == 'LT_SEEDING' else self._download_connections
-                handle = self.session.add_torrent(params)
+                handle = self._add_torrent(params)
                 live_ti = handle.torrent_file() or params.ti
                 st = handle.status(lt.torrent_handle.query_pieces)
                 actual_save = st.save_path or params.save_path or row['save_path']
@@ -2391,6 +2408,8 @@ class LtEngine:
                     self._check_trackers(raw_trackers)
             if not live_ti.priv() and not self.config.private_only and _discovery_mask():
                 handle.unset_flags(_discovery_mask())
+                if self._leave_turn(handle):
+                    handle.force_reannounce(0, -1, 0)  # The trackers that it has not asked yet.
             if mt.intent != 'manual':
                 # Validate file selection for both single-file and multi-file magnets before
                 # accepting metadata or scheduling persistence.
@@ -2926,6 +2945,9 @@ class LtEngine:
         url = _tracker_url(alert) or 'default'
 
         client_rej = bool(failure_reason) and is_client_rejection(failure_reason)
+        if client_rej and mt.ti is not None and not mt.private and (self._dht or len(set(mt.tracker_urls)) > 1):
+            log.info('Tracker %s refuses this client, %s goes on without it', tracker_host(url), mt.hash[:8])
+            client_rej = False
         all_failed = False
         with mt.cond:
             if mt.stopping:
@@ -3101,6 +3123,40 @@ class LtEngine:
             except Exception:
                 log.exception('Lifecycle transition failed for %s (%s)', mt.hash[:8], reason)
 
+    def _add_torrent(self, params):
+        """Every torrent enters the session here.
+
+        A public one asks all the trackers it names at once. A private one asks the next only when the one before has failed,
+        and so does a magnet link until it is known what it leads to. The session has a single switch for that, so it is off
+        as long as there is one of those with several trackers.
+        """
+        in_turn = _asks_in_turn(params)
+        with self._turns:
+            if in_turn:
+                self.session.apply_settings(_every_tracker(False))
+            try:
+                handle = self.session.add_torrent(params)
+                if in_turn:
+                    self._in_turn.append(handle)
+                return handle
+            finally:
+                self._all_at_once(in_turn)
+
+    def _all_at_once(self, changed=True):
+        """With self._turns held."""
+        if changed and not self._in_turn and not self.config.private_only:
+            self.session.apply_settings(_every_tracker(True))
+            return True
+        return False
+
+    def _leave_turn(self, handle):
+        """This torrent is gone, or it has turned out to be public. Says whether all trackers are asked at once from now on."""
+        with self._turns:
+            if handle not in self._in_turn:
+                return False
+            self._in_turn.remove(handle)
+            return self._all_at_once()
+
     def _register(self, mt):
         """From here on its alerts find it. Those before are lost, the end of its check would be missed."""
         key = str(mt.handle.info_hash()).lower()
@@ -3121,6 +3177,8 @@ class LtEngine:
             for k in list(self.handle_map):
                 if self.handle_map[k] is mt:
                     del self.handle_map[k]
+        if mt.handle is not None:
+            self._leave_turn(mt.handle)
         with mt.cond:
             mt.removed = True
             mt.handle = None
@@ -3508,7 +3566,7 @@ class LtEngine:
         params.piece_priorities = init_prios
 
         try:
-            handle = self.session.add_torrent(params)
+            handle = self._add_torrent(params)
         except Exception:
             self.ledger.delete_owner(h, allowed_states=('CLAIMED', 'LT_ACTIVE'))
             raise
@@ -3582,7 +3640,7 @@ class LtEngine:
             if intent == 'play':
                 self._boost_throttle_if_idle()
             try:
-                handle = self.session.add_torrent(params)
+                handle = self._add_torrent(params)
             except Exception:
                 self.ledger.delete_owner(h, allowed_states=('CLAIMED', 'LT_ACTIVE'))
                 raise
@@ -4656,7 +4714,7 @@ class LtEngine:
                 flags |= _discovery_mask()
             flags = (flags | lt.torrent_flags.paused) if paused else (flags & ~lt.torrent_flags.paused)
             params.flags = flags
-            handle = self.session.add_torrent(params)
+            handle = self._add_torrent(params)
             video_count = sum(1 for i in range(fs.num_files()) if torrent_id.is_video_name(fs.file_path(i)))
             self.ledger.register_permanent(
                 h,
@@ -4691,7 +4749,7 @@ class LtEngine:
             flags = (params.flags | lt.torrent_flags.sequential_download) & ~lt.torrent_flags.auto_managed
             flags = (flags | lt.torrent_flags.paused) if paused else (flags & ~lt.torrent_flags.paused)
             params.flags = flags
-            handle = self.session.add_torrent(params)
+            handle = self._add_torrent(params)
             self.ledger.register_permanent(
                 h,
                 ids,
@@ -4784,7 +4842,7 @@ class LtEngine:
         params.flags = flags | lt.torrent_flags.paused  # Until its alerts find it, like a new one.
         params.download_limit = -1
         params.max_connections = MAX_CONNS_SEED if state == 'LT_SEEDING' else self._download_connections
-        handle = self.session.add_torrent(params)
+        handle = self._add_torrent(params)
         chk_state = lt.torrent_status.states.checking_resume_data
         st = handle.status(lt.torrent_handle.query_pieces)
         chk_deadline = time.monotonic() + 3.0
