@@ -1989,6 +1989,12 @@ class StreamingPaths(unittest.TestCase):
         self.eng.session.add_torrent.side_effect = enter
         for one in (dict(private=False), dict(private=True), {}):
             self.assertEqual(add('single', 'a', **one), ['single'])
+        # libtorrent asks a tracker for each time that a torrent file names it, but takes it only once from a magnet link.
+        self.assertEqual(add('twice', 'a', 'a', private=True), [False, 'twice'])
+        self.assertEqual(leave('twice'), [True])
+        self.assertEqual(add('twice in a link', 'a', 'a'), ['twice in a link'])
+        ti = SimpleNamespace(priv=lambda: True, trackers=lambda: [SimpleNamespace(url='a')])
+        self.assertIsNone(engine._asks_all(SimpleNamespace(ti=ti, trackers=['a'])))  # From resume data.
         self.assertEqual(add('public', 'a', 'b', private=False), ['public'])  # The switch is on, and stays so.
         for _ in range(2):
             self.assertEqual(add('private', 'a', 'b', private=True), [False, 'private'])
@@ -2024,6 +2030,30 @@ class StreamingPaths(unittest.TestCase):
             res = self.eng.claim(magnet='magnet:?xt=urn:btih:' + HASH + '&tr=udp://tracker.example.org:80')
         self.assertEqual(res['hash'], HASH)
         self.assertEqual(params.flags, 4 | 8 | 16 | 32)
+
+    def test_a_magnet_link_asks_all_its_trackers_once_it_is_known_to_be_public(self):
+        masks = SimpleNamespace(paused=1, auto_managed=2, sequential_download=4, disable_dht=8, disable_lsd=16, disable_pex=32)
+        fake = SimpleNamespace(torrent_flags=masks, create_torrent=Mock(), bencode=lambda _: b'torrent')
+        ti = self.mt.ti
+        for private in (True, False):
+            with self.subTest(private=private), patch.object(engine, 'lt', fake):
+                ti.priv = lambda private=private: private
+                said, handle = [], Mock(torrent_file=lambda: ti)
+                self.eng.session.apply_settings.side_effect = lambda settings, said=said: said.append(settings['announce_to_all_tiers'])
+                handle.force_reannounce.side_effect = lambda *how, said=said: said.append(how)
+                self.eng.session.add_torrent.side_effect = lambda _, handle=handle: handle
+                self.mt.ti, self.mt.handle = None, self.eng._add_torrent(SimpleNamespace(ti=None, trackers=['a', 'b']))
+                self.eng._request_resume_save = Mock()
+                self.eng._accept_metadata(self.mt)
+                self.assertIs(self.mt.ti, ti)
+                self.assertEqual(said, [False] if private else [False, True, (0, -1, 0)])
+                # Two threads may bring the metadata at once.
+                self.eng._in_turn.append('another')
+                self.eng._held_back.append(handle)
+                self.eng._leave_turn(handle, public=True)
+                self.assertIn(handle, self.eng._held_back)
+                self.eng._in_turn.clear()
+                self.eng._held_back.clear()
 
     def test_a_position_aimed_at_is_fetched_while_the_reader_goes_on(self):
         """Pointing at the timeline moves the requests, never the reading position."""

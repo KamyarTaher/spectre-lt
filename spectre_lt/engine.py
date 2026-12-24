@@ -204,9 +204,13 @@ def _discovery_mask():
 
 
 def _asks_all(params):
-    """Whether a torrent may ask all its trackers at once: when it is public. A magnet link does not tell. None if it has but one."""
+    """Whether a torrent may ask all its trackers at once: when it is public. A magnet link does not tell. None if it has but one.
+
+    One that a torrent file names twice counts twice: libtorrent would ask it twice. What the resume data say again it leaves out.
+    """
     ti = getattr(params, 'ti', None)
-    named = {*(getattr(params, 'trackers', None) or ()), *([t.url for t in ti.trackers()] if ti is not None else ())}
+    named = [t.url for t in ti.trackers()] if ti is not None else []
+    named += {*(getattr(params, 'trackers', None) or ())}.difference(named)
     return None if len(named) < 2 else ti is not None and not ti.priv()
 
 
@@ -3170,7 +3174,7 @@ class LtEngine:
     def _leave_turn(self, handle, public=False):
         """This torrent is gone, or it has turned out to be public."""
         with self._turns:
-            if handle in self._held_back:
+            if not public and handle in self._held_back:
                 self._held_back.remove(handle)
             if handle in self._in_turn:
                 self._in_turn.remove(handle)

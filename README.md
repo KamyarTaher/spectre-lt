@@ -304,7 +304,7 @@ Every request and response is a single newline-delimited JSON object over `AF_UN
 
 ### Which trackers are asked
 
-Of a public torrent, all the trackers it names are asked at once. Of a private one, the next is asked only when the one before has failed, and so it is with a magnet link until it is known what it leads to. libtorrent has one switch for all torrents: as long as there is a private torrent or such a magnet link with several trackers, public ones that are added ask only one of theirs, and the others once it is gone. A public torrent that is removed in that time tells only one of its trackers, and the others keep it on their lists until its entry expires. No tracker is ever added.
+Of a public torrent, all the trackers it names are asked at once. Of a private one, the next is asked only when the one before has failed, and so it is with a magnet link until it is known what it leads to. libtorrent has one switch for all torrents: as long as there is a private torrent or such a magnet link with several trackers, public ones ask only one of theirs too. Those that came in that time ask the others once it is gone, those that were there before at their next announce. A public torrent that is removed in that time tells only one of its trackers, and the others keep it on their lists until its entry expires. No tracker is ever added.
 
 ### When a tracker refuses this client
 

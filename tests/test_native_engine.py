@@ -1341,6 +1341,17 @@ class NativeEngineTests(unittest.TestCase):
         self.engine.shutdown()
         self.assertEqual((first, second, third), ([['started', 'stopped']] * 3,) * 3)
 
+    def test_a_private_film_that_names_its_tracker_twice_asks_it_once(self):
+        heard = self.tracker()
+        film = Film(self.root, 'twice', {'one.mkv': random.Random(2).randbytes(100_000)}, 64 * KIB, trackers=[heard], private=True)
+        torrent = lt.bdecode(film.raw)
+        torrent[b'announce-list'] = [[heard.url.encode()]] * 2  # libtorrent itself writes no such file.
+        film.raw = lt.bencode(torrent)
+        self.start(film)
+        self.until(lambda: heard, 5)
+        time.sleep(1)
+        self.assertEqual(heard, ['started'])
+
     def test_a_full_disk_does_not_keep_the_clock_busy(self):
         self.start(self.big, Stranger(self, self.big, pace=0.01))
         viewer = self.viewer()
