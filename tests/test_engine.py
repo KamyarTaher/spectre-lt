@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from spectre_lt import build_native
+from spectre_lt import build_native, engine
 from spectre_lt.config import WIFI_IDLE_DL_LIMIT, Config
 from spectre_lt.engine import (
     BACKGROUND_DL_LIMIT,
@@ -472,6 +472,40 @@ class Libtorrent21Tests(unittest.TestCase):
             rows.append(self.engine(SimpleNamespace(trackers=lambda told=told: told)).torrent_trackers('00'))
         self.assertEqual(rows[0], rows[1])
         self.assertEqual([(row['status'], row['num_seeds'], row['msg']) for row in rows[0]], [(2, 7, ''), (4, 0, 'no'), (1, 0, '')])
+
+    def test_the_disk_of_a_session(self):
+        for bits, name in (64, 'mmap'), (32, 'posix'):
+            params = SimpleNamespace(disk_io_constructor='')
+            with patch.object(engine, 'lt', SimpleNamespace(session_params=type('P', (), {'disk_io_constructor': '', '__new__': lambda _: params}),
+                                                            session=lambda told: told)), \
+                    patch.object(engine.sys, 'maxsize', 2 ** (bits - 1) - 1):
+                self.assertIs(engine.open_session({'a': 1}), params)
+            self.assertEqual((params.disk_io_constructor, params.settings), (f'{name}_disk_io_constructor', {'a': 1}))
+
+    def test_the_library_is_found_whatever_the_other_names_are(self):
+        lines = (b'7f0000-7f1000 r-xp 00000000 08:01 11 /usr/lib/libtorrent-rasterbar.so.2.1.3\n'
+                 b'7f1000-7f2000 r--p 00001000 08:01 11 /usr/lib/libtorrent-rasterbar.so.2.1.3\n'
+                 b'7f2000-7f3000 r-xp 00000000 08:01 12 /opt/Cellar/libtorrent-rasterbar/2.1.3/python/libtorrent/__init__.so\n'
+                 b'7f3000-7f4000 r--p 00000000 08:01 13 /home/caf\xe9/film\n'
+                 b'7f4000-7f5000 rw-p 00000000 00:00 0\n')
+        with tempfile.TemporaryDirectory() as folder:
+            maps = Path(folder, 'maps')
+            maps.write_bytes(lines)
+            with patch.object(engine, 'open', lambda _, *how: maps.open(*how), create=True):
+                self.assertEqual(engine._libraries(), {(b'08:01', b'11')})
+            with patch.object(engine, 'open', side_effect=PermissionError, create=True):
+                self.assertIsNone(engine._libraries())
+
+    def test_every_fault_is_told_once_a_minute(self):
+        eng = self.engine(None)
+        with self.assertLogs('spectre_lt.engine', 'WARNING') as said, patch.object(engine.time, 'monotonic', side_effect=lambda: now):
+            for now in 1000, 1000.5, 1059:
+                for number in range(150):
+                    eng._complain('look at film', ValueError(number))
+            self.assertEqual(len(said.output), 100)  # So many kinds at most, and no kind twice.
+            now = 1061
+            eng._complain('look at film', ValueError(149))
+            self.assertEqual(len(said.output), 101)
 
     def test_seeding_time(self):
         second = datetime.timedelta(seconds=1)

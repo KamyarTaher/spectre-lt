@@ -265,6 +265,8 @@ class NativeTests(unittest.TestCase):
             self.addCleanup(os.chdir, os.getcwd())
             os.chdir(here)
             build_native.build(Path(folder))
+            with patch.dict(os.environ, PYTHONPATH=here, PYTHONSAFEPATH='1'):  # Python then does not look in the current folder.
+                build_native.build(Path(folder))
 
     def test_a_module_built_for_another_library_is_not_used(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -612,9 +614,13 @@ class NativeTests(unittest.TestCase):
                         listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False)
         self.assertEqual(len(engine._libraries()), 1)
         stranger = Mock(**{'attach.side_effect': TypeError('Python argument types in')})
-        for module, libraries in ((self.native, {('8:1', '1'), ('8:1', '2')}), (stranger, {('8:1', '1')})):
-            with patch.object(engine, '_swarm', module), patch.object(engine, '_libraries', return_value=libraries), \
-                    self.assertLogs('spectre_lt.engine', 'WARNING') as said:
+        own, both = engine._libraries(), {(b'8:1', b'1'), (b'8:1', b'2')}
+        # The first came with the module, the second was there before (somebody else had loaded it), the third has the library inside,
+        # and of the fourth the system says nothing.
+        for module, before, now in ((self.native, own, both), (self.native, both, both), (self.native, set(), set()),
+                                    (self.native, None, None), (stranger, own, own)):
+            with self.subTest(before=before, now=now), patch.object(engine, '_swarm', module), patch.object(engine, '_of_python', before), \
+                    patch.object(engine, '_libraries', return_value=now), self.assertLogs('spectre_lt.engine', 'WARNING') as said:
                 eng = engine.LtEngine(config)
             try:
                 self.assertFalse(eng.direct)

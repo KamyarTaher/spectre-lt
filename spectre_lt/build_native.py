@@ -18,7 +18,7 @@ PACKAGE = Path(__file__).resolve().parent
 LOADED = """
 import libtorrent
 print(libtorrent.__version__)
-files = {line.split()[-1] for line in open('/proc/self/maps') if '/' in line}
+files = {line.split()[-1] for line in open('/proc/self/maps', errors='replace') if '/' in line}
 for name in 'libtorrent-rasterbar', 'libboost_python':
     print(next((file for file in files if file.rpartition('/')[2].startswith(name)), ''))
 """
@@ -157,8 +157,8 @@ def build(folder=PACKAGE):
         source = folder if (folder / '_swarm.cpp').is_file() else PACKAGE
         subprocess.run(command(trial / name, build_id, flags, source), check=True)
         # A process of its own: a module that does not fit could take this one down with it.
-        # It runs in the folder of the new module, because Python looks there first.
-        path = os.pathsep.join(os.path.abspath(p) for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p)
+        # The folder of the new module comes first, so that Python takes no other one.
+        path = os.pathsep.join([str(trial), *(os.path.abspath(p) for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p)])
         trial_run = [sys.executable, '-W', 'ignore::DeprecationWarning', '-c', TRY]
         subprocess.run(trial_run, check=True, cwd=trial, env={**os.environ, 'PYTHONPATH': path}, timeout=60)
         os.replace(trial / name, folder / name)

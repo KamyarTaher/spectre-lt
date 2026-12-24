@@ -315,6 +315,9 @@ class LocalSeeder:
             'allow_multiple_connections_per_ip': True,
             'ssrf_mitigation': False,
             'upload_rate_limit': self.upload_bps,
+            # libtorrent hands out a limited rate twice a second. A seed that had sent nothing yet kept the first engine waiting that
+            # long for each message, and the next engine then found some rate left over.
+            'tick_interval': 10,
             'rate_limit_ip_overhead': False,
             'mixed_mode_algorithm': 0,
             'enable_incoming_utp': True,

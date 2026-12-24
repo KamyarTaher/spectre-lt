@@ -218,7 +218,7 @@ cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -Dwebtorrent=OFF -Dpython-bin
 cmake --build build && sudo cmake --install build && sudo ldconfig
 ```
 
-Leave `deprecated-functions` on, as it is by default. `spectre-lt` uses some of them.
+Leave `deprecated-functions` and `mmap-disk-io` on, as they are by default. `spectre-lt` uses some of the first, and without the second [unverified reads](#4-unverified-reads-opt-in-faster-seeks) wait for whole pieces.
 
 </details>
 

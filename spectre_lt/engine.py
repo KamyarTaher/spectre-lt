@@ -26,6 +26,7 @@ from pathlib import Path
 import queue
 import socket
 import struct
+import sys
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -39,9 +40,9 @@ except ImportError:  # pragma: no cover - guarded for environments without pytho
 def _libraries():
     """The files of libtorrent's library that this process has loaded, by device and number. None if the system does not say."""
     try:
-        with open('/proc/self/maps') as maps:
+        with open('/proc/self/maps', 'rb') as maps:  # As bytes: a name may be in any encoding.
             # By the name of the file: Homebrew keeps Python's part in a folder called libtorrent-rasterbar.
-            return {tuple(line.split()[3:5]) for line in maps if line.rpartition('/')[2].startswith('libtorrent-rasterbar.so')}
+            return {tuple(line.split()[3:5]) for line in maps if line.rpartition(b'/')[2].startswith(b'libtorrent-rasterbar.so')}
     except OSError:
         return None
 
@@ -381,10 +382,8 @@ def open_session(settings):
         return lt.session(settings)
     params = lt.session_params()
     params.settings = settings
-    try:
-        params.disk_io_constructor = 'mmap_disk_io_constructor'
-    except Exception:  # Not there on 32 bits. This one writes at once as well.
-        params.disk_io_constructor = 'posix_disk_io_constructor'
+    # As 2.0 chooses. Both write at once. A name that it does not know, libtorrent takes for its default without a word.
+    params.disk_io_constructor = f"{'mmap' if sys.maxsize > 2 ** 32 else 'posix'}_disk_io_constructor"
     return lt.session(params)
 
 
@@ -1489,9 +1488,10 @@ class LtEngine:
                     raise _swarm_missing
                 if not hasattr(_swarm, 'agreed'):
                     raise RuntimeError('built for an older spectre-lt, run build_native again')
-                # A module that was built for 2.0 brings that along when Python has 2.1, and only knows its own. Without
-                # a file of its own, Python's libtorrent has the library inside.
-                if _libraries() != _of_python or _of_python == set():
+                # A module that was built for 2.0 brings that along when Python has 2.1, and only knows its own. So there has to
+                # be one library, the same before and after the module came. There were two before when somebody else had
+                # loaded the module, and none when Python's libtorrent has its library inside.
+                if not _of_python or len(_of_python) != 1 or _libraries() != _of_python:
                     raise RuntimeError('built for another libtorrent, run build_native again')
                 try:
                     _swarm.attach(self.session)
@@ -3333,9 +3333,11 @@ class LtEngine:
         """At most once a minute for each kind of fault. This runs twice a second."""
         kind, now = (what.partition(' ')[0], type(exc).__name__, str(exc)[:100]), time.monotonic()
         said = self.__dict__.setdefault('_said', {})
-        if now >= said.get(kind, 0):
-            if len(said) > 100:
-                said.clear()
+        if now < said.get(kind, 0):
+            return
+        for old in [old for old, until in said.items() if until <= now]:
+            del said[old]
+        if len(said) < 100:
             said[kind] = now + 60
             log.warning('LT %s skipped: %s: %s', what, type(exc).__name__, exc)
 
@@ -3463,8 +3465,8 @@ class LtEngine:
                             self.abandon_fn(row)
                         except Exception as exc:
                             log.warning('Retry ABANDONING failed for %s: %s', row['hash'][:8], exc)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._complain('retry of removals', exc)
 
     def _enter_dht(self):
         """Try the DHT's servers again. Without a network when the engine started, it knows nobody and stays so."""
