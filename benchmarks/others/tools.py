@@ -399,8 +399,8 @@ class Webtor(Tool):
 
     def start(self):
         # In our network. It refuses trackers in a local network, which the lab's is.
-        self.run(*self.podman, 'run', '--rm', '--name', 'webtor', '--network', f'ns:/proc/{os.getpid()}/ns/net', '-e', f'DOMAIN={self.site}',
-                 *(('-e', 'ALLOW_LOCAL_NETWORKS=true') if os.environ.get('LAB') else ('--dns', '1.1.1.1')), 'ghcr.io/webtor-io/self-hosted:2.2.3')
+        self.run(*self.podman, 'run', '--rm', '--pull=never', '--name', 'webtor', '--network', f'ns:/proc/{os.getpid()}/ns/net', '-e', f'DOMAIN={self.site}',
+                 *(('-e', 'ALLOW_LOCAL_NETWORKS=true') if os.environ.get('LAB') else ('--dns', '1.1.1.1')), 'localhost/webtor')
         end, web = time.monotonic() + 240, build_opener(ProxyHandler({}), HTTPCookieProcessor())
         while True:  # As its own tests do: until the page is there, and a key made there opens the interface.
             self.alive()

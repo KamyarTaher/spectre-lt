@@ -26,7 +26,8 @@ one() {
       python=$(ls -d /opt/hostedtoolcache/Python/3.1[23].*/x64/bin/python3 | tail -1)  # Its libtorrent has no wheel for Python 3.14.
       "$python" -m venv tribler/venv; sed -i 's/^ipv8-rust-tunnels$/ipv8-rust-tunnels==0.1.51/' tribler/requirements.txt  # The newest when this Tribler came out. Later ones lack a name it imports.
       tribler/venv/bin/pip install -q -r tribler/requirements.txt ;;
-    webtor) sudo podman pull -q ghcr.io/webtor-io/self-hosted:2.2.4; echo "webtor $(sudo podman image inspect -f '{{.Digest}}' ghcr.io/webtor-io/self-hosted:2.2.4)" >> versions.txt ;;
+    webtor) sudo podman pull -q ghcr.io/webtor-io/self-hosted:2.2.4; sudo podman tag ghcr.io/webtor-io/self-hosted:2.2.4 webtor  # The name that tools.py starts.
+      echo "webtor $(sudo podman image inspect -f '{{.Digest}}' ghcr.io/webtor-io/self-hosted:2.2.4)" >> versions.txt ;;
     *) echo "unknown: $1" >&2; return 1 ;;
   esac
 }
