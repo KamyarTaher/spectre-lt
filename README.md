@@ -10,12 +10,13 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 
 ## 0.5.2
 
-**A film with real peers starts sooner**, with the [native scheduler](#native-scheduler-recommended). In turns with 0.5.1 the first MiB of the Ubuntu image came after 1.01 s instead of 1.41 s, and in the slowest tenth of the starts after 1.53 s instead of 1.90 s (144 starts per version, unverified). Jumps are as fast as before. On a simulated home line, where every peer is known from the beginning, nothing changed.
+**A film with real peers starts sooner**, with the [native scheduler](#native-scheduler-recommended). In turns with 0.5.1 the first MiB of the Ubuntu image came after 0.90 s instead of 1.19 s, and in the slowest tenth of the starts after 1.30 s instead of 1.98 s (152 starts per version, with default settings). Jumps take about as long as before. On a simulated home line, where every peer is known from the beginning, nothing changed.
 
 - Every address that a tracker or the DHT names is dialled at once. libtorrent stopped when one of them had refused, and went on up to a second later.
 - The first messages to a new peer leave at once. Before, they waited twice for the next tick of the upload limit.
-- A public torrent asks [all the trackers it names](#which-trackers-are-asked) at once, no longer one after the other. With seven trackers the first MiB came after 0.76 s instead of 1.13 s (96 starts each). Private torrents announce as before.
-- In [unverified reads](#4-unverified-reads-opt-in-faster-seeks), a block of zeros no longer waits for its hash when a second peer sends the same. The Linux Mint image begins with such blocks: its first MiB came after 0.68 s instead of 1.48 s (108 starts each).
+- A public torrent asks [all the trackers it names](#which-trackers-are-asked) at once, no longer one after the other. With seven trackers the first MiB came after 0.67 s instead of 1.16 s (48 starts each). Private torrents announce as before.
+- In [unverified reads](#4-unverified-reads-opt-in-faster-seeks), a block of zeros no longer waits for its hash when a second peer sends the same. The Linux Mint image begins with such blocks: its first MiB came after 0.68 s instead of 1.47 s (48 starts each).
+- Unverified reads no longer return a block that its peer has broken off in the middle. Before, about one read of 4 MiB in 1,700 did so with the Linux Mint image, now none of 8,775.
 
 After the update, run `python3 -m spectre_lt.build_native` again. Until then the daemon works without the native scheduler, and says so in its log.
 
@@ -273,7 +274,7 @@ You can also pass `verified=False` for one `read()` or `chunks()` call. If playb
 **What still holds.**
 - The file on disk ends up right: libtorrent rejects a piece that fails its hash and downloads it again, and the independent check runs as before.
 - A block of 16 KiB that holds nothing but zeros is not returned on the word of a single peer. We met one that sends them instead of the data, and films have practically none. When a reader is stopped at such a block, the native scheduler asks two other peers for it at once, and the block is returned when one of them sends the same. It waits for its hash when that one sends something else, when nobody can be asked or answers within 1.5 seconds, and when its piece holds more than four such blocks or begins with one after a piece like that. (A read beside the picture, of subtitles for example, asks anew every half second until the hash is there.) Without the native scheduler it always does. A peer at the same address does not count, nor one by IPv6 when the first came by IPv4: that may be the same one.
-- A block that its peer has broken off is not returned either. Some lose the rest of a block and go on with the next one, whose header then stands in the middle of it. With the Linux Mint image, one unverified read of 4 MiB in 1,700 held such a block. Its piece waits for the hash.
+- A block that its peer has broken off is not returned either. Some lose the rest of a block and go on with the next one, whose header then stands in the middle of it. Its piece waits for the hash.
 - A piece that failed its hash once is only served verified afterwards. So are pieces left half done by an earlier run, whose blocks may never have reached the disk.
 - Bytes that are not written yet are never returned: the engine reads only blocks whose write libtorrent reported as complete, and refuses a range where the file has a hole.
 - Pieces shared with a neighbouring file always wait for their hash, because part of them may live in libtorrent's part file. `read_verified()` stays verified too.
