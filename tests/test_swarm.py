@@ -191,10 +191,50 @@ class ComparisonPlanTests(unittest.TestCase):
         self.assertEqual({(r['part'], r['rounds'], r['tools'], r['install']) for r in rows}, {(n, 3, 'spectre-lt TorrServer_streaming', 'torrserver') for n in (1, 2)})
 
     def test_tribler_never_meets_real_peers_and_distribyted_gets_its_pause(self):
-        rows = json.loads(self.plan('all', '1', '1').stdout)['include']
+        rows = json.loads(self.plan('all', '1', '4').stdout)['include']
         self.assertEqual({r['profile'] for r in rows if 'Tribler' in r['tools']}, {'real', 'home'})
         self.assertEqual([r['part'] for r in rows if 'pause' in r['tools']], [81, 81, 81])
 
     def test_unknown_programs_and_sizes_are_refused(self):
-        for args in (('TorrServer;id', '1', '1'), ('all', '0', '1'), ('all', '1', '99')):
+        for args in (('TorrServer;id', '2', '2'), ('all', '0', '4'), ('all', '1', '99'), ('Stremio', '1', '3'), ('all', '4', '12')):
             self.assertNotEqual(self.plan(*args).returncode, 0, args)
+
+
+class ComparisonDataTests(unittest.TestCase):
+    """What tables.py and compare.py leave out before they count."""
+    def load(self, **files):
+        sys.path.insert(0, str(Path(__file__).parents[1] / 'benchmarks/others'))
+        self.addCleanup(sys.path.pop, 0)
+        import raw
+        with tempfile.TemporaryDirectory() as folder:
+            paths = []
+            for name, rows in files.items():
+                path = Path(folder, 'others-' + name.replace('_', '-'), 'others.json')
+                path.parent.mkdir()
+                path.write_text(rows if isinstance(rows, str) else json.dumps(rows))
+                paths.append(path)
+            return raw.load(paths)
+
+    @staticmethod
+    def row(tool, number=1, right=True, **more):
+        return dict(tool=tool, round=number, reads=[dict(times=[.1, .2, .3], right=right)] * 6, **more)
+
+    def test_a_round_counts_only_when_every_program_had_its_turn(self):
+        whole, half = [self.row('spectre-lt'), self.row('TorrServer')], [self.row('spectre-lt'), self.row('TorrServer'), self.row('TorrServer', 2)]
+        data, left_out = self.load(public_1=whole, public_2=half, public_3='[{"tool"')
+        self.assertEqual({name: len(rows) for name, rows in data['public', ''].items()}, {'spectre-lt': 2, 'TorrServer': 2})
+        self.assertEqual(len(left_out), 2, left_out)
+
+    def test_a_failed_measurement_is_nobodys_win_and_wrong_bytes_are_a_failure(self):
+        failed = [self.row('spectre-lt'), dict(tool='TorrServer', round=1, reads=[], error='the measuring itself failed: IndexError')]
+        data, left_out = self.load(public_1=failed, public_2=[self.row('spectre-lt', right=False), self.row('TorrServer')])
+        self.assertEqual({name: len(rows) for name, rows in data['public', ''].items()}, {'spectre-lt': 1, 'TorrServer': 1})
+        self.assertEqual(data['public', '']['spectre-lt'][0]['reads'][0]['times'], [None] * 3)
+        self.assertIn('TorrServer', left_out[0])
+
+    def test_webtor_counts_in_the_large_series_unless_it_has_one_of_its_own(self):
+        rows = [self.row('spectre-lt'), self.row('spectre-lt unverified'), self.row('webtor')]
+        self.assertIn('webtor', self.load(home_1_1=rows)[0]['home-1', ''])
+        data, _ = self.load(home_1_1=rows, home_1_71=rows)
+        self.assertNotIn('webtor', data['home-1', ''])
+        self.assertIn('webtor', data['home-1', 'webtor'])

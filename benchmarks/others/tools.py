@@ -71,7 +71,11 @@ class Tool:
 
     def __enter__(self):
         self.log = open('log.txt', 'wb')
-        self.start()
+        try:
+            self.start()
+        except BaseException:  # Python does not call __exit__ then, and what has started would run on beside the next program.
+            self.__exit__()
+            raise
         return self
 
     def __exit__(self, *_):

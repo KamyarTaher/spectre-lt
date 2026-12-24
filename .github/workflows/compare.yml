@@ -52,7 +52,7 @@ jobs:
     name: ${{ matrix.profile }}, ${{ matrix.pieces }} MiB pieces, machine ${{ matrix.part }}
     needs: plan
     runs-on: ubuntu-26.04
-    timeout-minutes: 300
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -94,9 +94,13 @@ jobs:
             t=$t/ubuntu-26.04.1-desktop-amd64.iso
             curl -fsSL --retry 3 "$t.torrent" -o ../image.torrent && break
           done
+          test -s ../image.torrent
           export OFFSETS='3241204736 1620602368 4861807104 648240947 5834168524'
           mkdir ../reference
-          for at in 0 $OFFSETS; do curl -fsSL --retry 3 -r $at-$((at + 4194303)) "$t" -o ../reference/$at; done
+          for at in 0 $OFFSETS; do
+            curl -fsSL --retry 3 -r $at-$((at + 4194303)) "$t" -o ../reference/$at
+            [[ $(stat -c %s ../reference/$at) == 4194304 ]]
+          done
           mkdir -p "out/others-public-$PART"
           bash benchmarks/others/line.sh env IFACE=eth0 WARM=30 OFFSETS="$OFFSETS" python3 benchmarks/others/rounds.py public \
             ../image.torrent ../reference "out/others-public-$PART/others.json" "$ROUNDS" "$PART" $OTHERS 2>&1 | tee run.log
@@ -105,7 +109,7 @@ jobs:
         run: for d in out/others-*; do cp ~/tools/versions.txt "$d/"; done
       - name: Keep the raw data
         if: always()
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: others-${{ matrix.profile }}-${{ matrix.pieces }}-${{ matrix.part }}
           path: |
@@ -127,22 +131,28 @@ jobs:
           pattern: others-*
           path: raw
       - name: Count
+        env:
+          MATRIX: ${{ needs.plan.outputs.matrix }}
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-numpy
           mapfile -t files < <(find raw -name others.json | sort)
+          [[ ${#files[@]} -gt 0 ]] || { echo 'No machine has brought anything'; exit 1; }
+          jq -r '.include[] | "others-" + .profile + (if .profile == "public" then "" else "-\(.pieces)" end) + "-\(.part)"' <<< "$MATRIX" |
+            while read -r name; do [[ -n $(find raw -path "*/$name/others.json") ]] || echo "- $name"; done > missing.txt
           export SPECTRE_LT="$(python3 -c 'import spectre_lt; print(spectre_lt.__version__)') $(git show -s --format=%cs)"
           {
             echo "# spectre-lt beside other programs, ${#files[@]} machines"
             echo
             echo "Seconds, median / slowest tenth. How it is measured, and what the figures do not show: benchmarks/OTHER-TOOLS.md. With few viewings much is level that is not."
+            if [[ -s missing.txt ]]; then echo; echo "**These machines brought nothing, so the figures are of fewer viewings than planned:**"; echo; cat missing.txt; fi
             python3 benchmarks/others/tables.py "${files[@]}"
             echo
             echo "## Ahead, level or behind"
             echo
             python3 benchmarks/others/compare.py "${files[@]}"
           } | tee tables.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tables
           path: tables.md

@@ -20,6 +20,10 @@ def plan(programs, machines, rounds):
     names = [name for name in known if name in names or name == 'spectre-lt']
     if not 1 <= machines <= 20 or not 1 <= rounds <= 12:
         raise SystemExit('1 to 20 machines for each scene, and 1 to 12 rounds')
+    if machines * rounds < 4:
+        raise SystemExit('At least 4 viewings of each program (machines times rounds). With fewer the noise decides')
+    if len(names) * rounds > 150:  # With real peers a viewing takes about 100 seconds, and GitHub stops a job after six hours.
+        raise SystemExit(f'{len(names)} programs and {rounds} rounds are too much for one machine. Take fewer rounds and more machines')
 
     def row(profile, pieces, part, rounds, tools):
         needs = dict.fromkeys(INSTALL.get(t, t.lower()) for t in (t.removesuffix(PAUSE) for t in tools))

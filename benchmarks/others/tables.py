@@ -2,12 +2,12 @@
 
 A file is .../others-<profile>-<pieces>-<part>/others.json or .../others-public-<part>/others.json."""
 import collections
-import json
 import math
 import os
-from pathlib import Path
 import statistics as st
 import sys
+
+from raw import SCENE, load
 
 OURS = os.environ.get('SPECTRE_LT', '0.5.2 2026-12-24').split()  # version and date
 # version, date, licence, checks a piece before it hands it over, what one has to know
@@ -39,31 +39,12 @@ CELLS = {
     'home-4': 'Simulated home line, fourteen seeds, 4 MiB pieces',
     'home-16': 'Simulated home line, fourteen seeds, 16 MiB pieces',
 }
-PAUSE = ', 1 s pause'  # Rows of a comparison of their own: a second of silence before each jump makes it easier.
-APART = {'spectre-lt', 'spectre-lt unverified', 'webtor'}  # So is webtor. If there is such a series, webtor counts only from it: in our large run its image did not start, because of a mistake of ours.
-SCENE = {'public': 'real peers', 'real-0.25': 'peers that come and go', 'home-1': 'home line, 1 MiB pieces', 'home-4': 'home line, 4 MiB pieces', 'home-16': 'home line, 16 MiB pieces'}
 slowest = lambda v: sorted(v)[math.ceil(.9 * len(v)) - 1]
 say = lambda x: 'failed' if x == math.inf else f'{x:.2f}' if x < 9.995 else f'{x:.1f}'
 
-cells, paused, apart = (collections.defaultdict(lambda: collections.defaultdict(list)) for _ in range(3))
-parts = collections.defaultdict(set)
-files = {f: json.loads(Path(f).read_text()) for f in sys.argv[1:]}
-alone = any({r['tool'] for r in rows} == APART for rows in files.values())
-for f, rows in files.items():
-    cell, part = Path(f).parent.name.removeprefix('others-').rsplit('-', 1)
-    if any(r['tool'] == 'spectre-lt' + PAUSE for r in rows):
-        for row in rows:
-            paused[cell][row['tool'].removesuffix(PAUSE)].append(row)
-        continue
-    if {r['tool'] for r in rows} == APART:
-        for row in rows:
-            apart[cell][row['tool']].append(row)
-        continue
-    parts[cell].add(part)
-    for row in rows:
-        if not row['tool'].endswith(PAUSE) and not (alone and row['tool'] == 'webtor'):
-            cells[cell][row['tool']].append(row)
-assert (cells or apart) and set(cells) <= set(CELLS), sorted(cells)
+data, left_out = load(sys.argv[1:])
+cells, apart, paused = ({scene: tools for (scene, kind), tools in data.items() if kind == series} for series in ('', 'webtor', 'pause'))
+assert data and {scene for scene, _ in data} <= set(CELLS), sorted(data)
 wrong = []
 
 
@@ -94,8 +75,9 @@ def table(cell, tools):
 
 for cell in CELLS:
     if cell in cells:
-        n = {len(v) for v in cells[cell].values()}
-        print(f'\n### {CELLS[cell]}\n\n{len(parts[cell])} machine{"s" * (len(parts[cell]) > 1)}, {"/".join(map(str, sorted(n)))} viewings with each program, five jumps in each.\n')
+        viewings = next(iter(cells[cell].values()))
+        n = len({r['machine'] for r in viewings})
+        print(f'\n### {CELLS[cell]}\n\n{n} machine{"s" * (n > 1)}, {len(viewings)} viewings with each program, five jumps in each.\n')
         table(cell, cells[cell])
 if apart:
     print('\n### webtor, on machines of its own')
@@ -125,10 +107,12 @@ for cell in CELLS:
             for r in series.get(cell, {}).get(name, []):
                 for i, x in enumerate(r['reads']):
                     if x['times'][2] is None:
-                        why['start' if not i else 'jump', 'no data at all' if x['times'][0] is None else 'the first MiB but not all four' if x['times'][1] is not None else '64 KiB but not the first MiB'] += 1
+                        why['start' if not i else 'jump', 'wrong bytes' if x.get('right') is False else 'no data at all' if x['times'][0] is None else 'the first MiB but not all four' if x['times'][1] is not None else '64 KiB but not the first MiB'] += 1
                 if r.get('error') and not r['reads']:
                     why['start', 'an error: ' + r['error'][:160].strip()] += 1
                 elif r.get('error') and r['reads'][0]['times'][0] is not None:
                     why['viewing', 'an error: ' + r['error'][:160].strip()] += 1
             if why:
                 print(f'- {name}{note * (name != "webtor")}, {SCENE[cell]}: ' + ', '.join(f'{n} {a}{"s" * (n > 1)} with {b}' for (a, b), n in why.items()))
+if left_out:
+    print('\n### Not counted\n\n' + '\n'.join('- ' + x for x in left_out))

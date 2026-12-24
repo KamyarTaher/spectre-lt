@@ -30,6 +30,7 @@ def rounds_of(folder, torrent, reference, offsets, rounds, part, names, out, bef
         order, warm = names[:], warms[n % len(warms)]
         random.Random(100 * int(part) + n).shuffle(order)
         for name in order:
+            stuck = False
             with tempfile.TemporaryDirectory(dir=folder, ignore_cleanup_errors=True) as tmp:
                 env = dict(os.environ, HOME=tmp, TMPDIR=tmp, TOOLS=tools, WARM=warm, **before())
                 try:
@@ -38,7 +39,7 @@ def rounds_of(folder, torrent, reference, offsets, rounds, part, names, out, bef
                     if r.returncode:
                         row['error'] = r.stderr.strip()[-300:]
                 except (subprocess.TimeoutExpired, IndexError, ValueError) as exc:
-                    row = dict(tool=name, reads=[], error=f'the measuring itself failed: {type(exc).__name__}')
+                    row, stuck = dict(tool=name, reads=[], error=f'the measuring itself failed: {type(exc).__name__}'), True
                 log = Path(tmp, 'log.txt')
                 said, size = '', log.stat().st_size if log.exists() else 0
                 if size:  # Its end only: distribyted has written gigabytes in one viewing.
@@ -59,7 +60,12 @@ def rounds_of(folder, torrent, reference, offsets, rounds, part, names, out, bef
                     print('        at', r['offset'], r['asked'], 'times asked:', r['said'], flush=True)
             if os.environ.get('LOGS'):  # For trying things out.
                 print('        log:', said[-int(os.environ['LOGS']):].replace('\n', '\n             '), flush=True)
-            Path(out).write_text(json.dumps(rows))
+            part_file = Path(f'{out}.part')
+            part_file.write_text(json.dumps(rows))
+            part_file.replace(out)
+            if stuck:  # The program may still be running, so nothing after it would be equal. raw.py leaves this round out.
+                print('stopped here', flush=True)
+                return
 
 
 def lab(root, size, rounds, part, *names):
