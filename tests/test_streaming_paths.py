@@ -362,7 +362,7 @@ class StreamingPaths(unittest.TestCase):
         """A film after two seconds without a single peer, and a magnet link that leads nowhere for as long."""
         self.eng._refresh_network = self.eng._expire_boost = self.eng._reconcile_download_limits = Mock()
         self.eng._last_ledger_retry, self.eng.ledger_retry_interval, self.eng.opening_watchdog_seconds = time.monotonic(), 1e9, 0
-        self.eng._disk_queue = self.eng._dht_nodes = 0
+        self.eng._disk_queue, self.eng._dht_nodes = 0, 100
         peers, clock, film = 0, 1000.0, self.mt.ti
         self.handle.status = lambda: SimpleNamespace(total_wanted=100, download_payload_rate=0, upload_payload_rate=0, num_peers=peers,
                                                      num_seeds=0, progress=0, paused=False)
