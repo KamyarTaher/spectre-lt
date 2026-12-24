@@ -370,10 +370,10 @@ Seconds until FFmpeg has decoded one picture, **median start / median far seek**
 
 ### Beside other programs that stream torrents
 
-Fifteen of them in their newest release, measured on 23 December 2026 with real peers and on simulated home lines, among them TorrServer, Stremio, webtorrent-cli, peerflix and rqbit. [All tables, losses and failures](benchmarks/OTHER-TOOLS.md), with the raw data and the scripts.
+Fifteen of them in their newest release, measured on 24 December 2026 with real peers and on simulated home lines, among them TorrServer, Stremio, webtorrent-cli, peerflix and rqbit. [All tables, losses and failures](benchmarks/OTHER-TOOLS.md), with the raw data and the scripts.
 
-- **Unverified**, spectre-lt was ahead in 978 of 1,008 comparisons, level in 30 and behind in none.
-- **With its default settings** it was ahead in 893, level in 46 and behind in 69. Nearly all of those are against TorrServer and Stremio with pieces of 4 MiB and more. Those two hand over data before they check it, and the default waits for the whole piece.
+- **Unverified**, spectre-lt was ahead in 995 of 1,008 comparisons, level in 13 and behind in none.
+- **With its default settings** it was ahead in 893, level in 45 and behind in 70. All 70 are against TorrServer and Stremio, nearly all with pieces of 4 MiB and more. Those two hand over data before they check it, and the default waits for the whole piece.
 
 ### Loopback benchmark
 

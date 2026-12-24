@@ -10,8 +10,8 @@ import sys
 
 # version, date, licence, checks a piece before it hands it over, what one has to know
 ABOUT = {
-    'spectre-lt': ('0.5.0', '2026-12-23', 'MIT', 'yes', 'default settings'),
-    'spectre-lt unverified': ('0.5.0', '2026-12-23', 'MIT', 'no', '`--unverified`'),
+    'spectre-lt': ('0.5.2', '2026-12-24', 'MIT', 'yes', 'default settings'),
+    'spectre-lt unverified': ('0.5.2', '2026-12-24', 'MIT', 'no', '`--unverified`'),
     'TorrServer': ('MatriX.152', '2026-11-27', 'GPL-3.0', 'no', ''),
     'TorrServer streaming': ('MatriX.152', '2026-11-27', 'GPL-3.0', 'no', 'the preset "streaming" of its makers'),
     'Stremio': ('server 4.24.0', '2026-12-17', 'closed', 'no', 'the server of the desktop app and of the Docker image, with the Node.js of that image'),
@@ -26,9 +26,9 @@ ABOUT = {
     'distribyted': ('0.15.0', '2026-01-17', 'GPL-3.0', 'yes', 'takes magnet links only while it runs, so it first asks the peers for the metadata'),
     'BitPlay': ('1.1.0', '2026-08-14', 'MIT', 'yes', 'takes magnet links only, as above'),
     'Torrest': ('0.0.8', '2025-05-07', 'MIT', 'yes', 'read at once. Its Kodi add-on waits for 20 MiB first'),
-    'Elementum': ('0.1.120', '2026-12-13', 'MIT', 'yes', 'gives out the address only after it has buffered'),
+    'Elementum': ('0.1.121', '2026-12-23', 'MIT', 'yes', 'gives out the address only after it has buffered'),
     'Tribler': ('8.4.3', '2026-06-18', 'GPL-3.0', 'yes', 'without its anonymous network, which it uses by default'),
-    'webtor': ('self-hosted 2.2.3', '2026-11-26', 'MIT', 'yes', 'the address that its add-on for Stremio gives to the player'),
+    'webtor': ('self-hosted 2.2.4', '2026-12-23', 'MIT', 'yes', 'the address that its add-on for Stremio gives to the player'),
 }
 CELLS = {
     'public': 'Real peers: the Ubuntu 26.04 desktop image, 256 KiB pieces, a line of 40 Mbit/s',
@@ -38,11 +38,13 @@ CELLS = {
     'home-16': 'Simulated home line, fourteen seeds, 16 MiB pieces',
 }
 PAUSE = ', 1 s pause'  # Rows of a comparison of their own: a second of silence before each jump makes it easier.
+APART = {'spectre-lt', 'spectre-lt unverified', 'webtor'}  # So is webtor: in the large run its image did not start, because of a mistake of ours. Those rows do not count.
 SCENE = {'public': 'real peers', 'real-0.25': 'peers that come and go', 'home-1': 'home line, 1 MiB pieces', 'home-4': 'home line, 4 MiB pieces', 'home-16': 'home line, 16 MiB pieces'}
 slowest = lambda v: sorted(v)[math.ceil(.9 * len(v)) - 1]
 say = lambda x: 'failed' if x == math.inf else f'{x:.2f}' if x < 9.995 else f'{x:.1f}'
 
-cells, parts, paused = collections.defaultdict(lambda: collections.defaultdict(list)), collections.defaultdict(set), collections.defaultdict(lambda: collections.defaultdict(list))
+cells, paused, apart = (collections.defaultdict(lambda: collections.defaultdict(list)) for _ in range(3))
+parts = collections.defaultdict(set)
 for f in sys.argv[1:]:
     cell, part = Path(f).parent.name.removeprefix('others-').rsplit('-', 1)
     rows = json.loads(Path(f).read_text())
@@ -50,9 +52,13 @@ for f in sys.argv[1:]:
         for row in rows:
             paused[cell][row['tool'].removesuffix(PAUSE)].append(row)
         continue
+    if {r['tool'] for r in rows} == APART:
+        for row in rows:
+            apart[cell][row['tool']].append(row)
+        continue
     parts[cell].add(part)
     for row in rows:
-        if not row['tool'].endswith(PAUSE):
+        if not row['tool'].endswith(PAUSE) and row['tool'] != 'webtor':
             cells[cell][row['tool']].append(row)
 assert cells and set(cells) <= set(CELLS), sorted(cells)
 wrong = []
@@ -88,6 +94,12 @@ for cell in CELLS:
         n = {len(v) for v in cells[cell].values()}
         print(f'\n### {CELLS[cell]}\n\n{len(parts[cell])} machine{"s" * (len(parts[cell]) > 1)}, {"/".join(map(str, sorted(n)))} viewings with each program, five jumps in each.\n')
         table(cell, cells[cell])
+if apart:
+    print('\n### webtor, on machines of its own')
+    for cell in CELLS:
+        if cell in apart:
+            print(f'\n{CELLS[cell]}, {len(next(iter(apart[cell].values())))} viewings with each:\n')
+            table(cell, apart[cell])
 if paused:
     print('\n### With a second between hanging up and jumping\n\nFor distribyted, which often gives nothing when the next request comes at once. The second is not counted. It makes the jump easier for every program, so spectre-lt gets it here too.')
     for cell in CELLS:
@@ -97,21 +109,23 @@ if paused:
 print('\n### Wrong bytes\n\n' + ('\n'.join('- ' + x for x in wrong) or 'None in any read.'))
 
 print('\n### The programs\n\n| Program | Version | Released | Licence | Checks a piece before it hands it over | Note |\n| --- | --- | --- | --- | --- | --- |')
-seen = {name for tools in cells.values() for name in tools}
+seen = {name for scenes in (cells, apart) for tools in scenes.values() for name in tools}
 for name, (version, date, licence, checks, note) in ABOUT.items():
     if name in seen:
         print(f'| {name} | {version} | {date} | {licence} | {checks} | {note} |')
 
 print('\n### Failures\n')
 for cell in CELLS:
-    for name in ABOUT:
-        rows = cells.get(cell, {}).get(name, [])
-        why = collections.Counter()
-        for r in rows:
-            for i, x in enumerate(r['reads']):
-                if x['times'][2] is None:
-                    why['start' if not i else 'jump', 'no data at all' if x['times'][0] is None else 'the first MiB but not all four' if x['times'][1] is not None else '64 KiB but not the first MiB'] += 1
-            if r.get('error') and not (r['reads'] and r['reads'][0]['times'][0] is None):
-                why['error', r['error'][:160]] += 1
-        if why:
-            print(f'- {name}, {SCENE[cell]}: ' + ', '.join(f'{n} {a}{"s" * (n > 1 and a != "error")} with {b}' for (a, b), n in why.items()))
+    for series, note in (cells, ''), (apart, ' (beside webtor)'), (paused, ' (with a pause)'):
+        for name in ABOUT:
+            why = collections.Counter()
+            for r in series.get(cell, {}).get(name, []):
+                for i, x in enumerate(r['reads']):
+                    if x['times'][2] is None:
+                        why['start' if not i else 'jump', 'no data at all' if x['times'][0] is None else 'the first MiB but not all four' if x['times'][1] is not None else '64 KiB but not the first MiB'] += 1
+                if r.get('error') and not r['reads']:
+                    why['start', 'an error: ' + r['error'][:160].strip()] += 1
+                elif r.get('error') and r['reads'][0]['times'][0] is not None:
+                    why['viewing', 'an error: ' + r['error'][:160].strip()] += 1
+            if why:
+                print(f'- {name}{note * (name != "webtor")}, {SCENE[cell]}: ' + ', '.join(f'{n} {a}{"s" * (n > 1)} with {b}' for (a, b), n in why.items()))
