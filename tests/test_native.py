@@ -551,7 +551,7 @@ class NativeTests(unittest.TestCase):
         config = Config(*(self.root / 'engine' / name for name in ('state', 'data', 'tmp', 'sock')),
                         listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False)
         for module, missing in ((Mock(attach=refuse), None), (None, ImportError('built for libtorrent 1.0')),
-                                (Mock(spec=['attach', 'read_order', 'failure', 'give_up']), None)):  # That of 0.5.0.
+                                (Mock(spec=['attach', 'read_order', 'failure', 'give_up', 'partial_pieces']), None)):  # Of 0.5.1.
             with (patch.object(engine, '_swarm', module), patch.object(engine, '_swarm_missing', missing, create=True),
                   self.assertLogs('spectre_lt.engine', 'WARNING') as logs):
                 eng = engine.LtEngine(config)

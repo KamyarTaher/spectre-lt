@@ -827,6 +827,41 @@ class StreamingPaths(unittest.TestCase):
         self.assertFalse(res['ready'])
         self.assertIn(5, self.mt.proof_only)
 
+    def test_a_block_of_zeros_that_another_peer_confirms_does_not_wait(self):
+        self.direct()
+        a, _ = self.t.span(2)
+        self.write_blocks(2, [0, 2, 4])
+        self.write_blocks(2, [1, 3], b'\0')
+        said, asked = {}, []
+
+        def agreed(handle, piece, block, seconds):
+            asked.append((piece, block, seconds > 0))
+            return said.get(block)
+
+        def wait(pos):
+            asked.clear()
+            res = self.eng.wait_piece(HASH, 'r', 2, 0, read_offset=pos, read_size=300000, raw_ram=True, verified=False)
+            return res.get('ram_bytes')
+
+        engine._swarm.agreed = agreed
+        size = 16384
+        self.assertEqual(wait(a), b'b' * size)  # What comes before it does not wait for the answer.
+        self.assertEqual((asked, 2 in self.mt.proof_only), ([(2, 1, False)], False))
+        said[1] = True
+        self.assertEqual(wait(a + size), bytes(size) + b'b' * size)
+        self.assertEqual((asked, 2 in self.mt.proof_only), ([(2, 1, True), (2, 3, False)], False))
+        said[3] = False
+        self.assertIsNone(wait(a + 3 * size))
+        self.assertIn(2, self.mt.proof_only)
+        # No answer in time.
+        self.write_blocks(5, [0], b'\0')
+        read = dict(read_offset=self.t.span(5)[0], read_size=9, raw_ram=True, verified=False)
+        self.assertFalse(self.eng.wait_piece(HASH, 'r', 5, 0, **read)['ready'])
+        self.assertNotIn(5, self.mt.proof_only)
+        self.mt.doubt = 5, 0, time.monotonic() - engine.OPINION_PATIENCE
+        self.assertFalse(self.eng.wait_piece(HASH, 'r', 5, 0, **read)['ready'])
+        self.assertIn(5, self.mt.proof_only)
+
     def test_a_block_waits_for_its_hash_where_holes_cannot_be_seen(self):
         self.write_blocks(2, [0])
         with patch.object(engine.os, 'SEEK_HOLE', 4, create=True), patch.object(engine.os, 'lseek', side_effect=OSError(22, 'x')):
@@ -1315,8 +1350,9 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual((ranges[:waited], waited), ([(0, 0, 64), (1, 0, 64)], 2))
         self.assertEqual(ranges[waited:], [(p, 0, 64) for p in range(2, 6)])
         self.eng.seek_hint(HASH, 'r', 20 * MIB + 900_000)
-        handle, ranges, waited = orders.call_args.args
+        handle, ranges, waited, early = orders.call_args.args
         self.assertIs(handle, self.handle)
+        self.assertFalse(early)
         self.assertEqual(ranges[:waited], [(20, 0, 64), (21, 0, 64), (22, 0, 64)])
         # The first piece has no hash yet and stays wanted, behind everything else.
         self.assertEqual([p for p, *_ in ranges[waited:]][-1], 0)
@@ -1378,7 +1414,7 @@ class StreamingPaths(unittest.TestCase):
         self.assertTrue(self.mt.active_deadlines)
         calls = self.handle.calls
         calls.clear()
-        orders.side_effect = lambda handle, ranges, waited: calls.append(('order', len(ranges), waited))
+        orders.side_effect = lambda handle, ranges, waited, early=False: calls.append(('order', len(ranges), waited))
         self.t.intent = 'play'
         self.eng.attach(HASH, 'r')
         self.eng.seek_hint(HASH, 'r', 0)
@@ -1397,7 +1433,8 @@ class StreamingPaths(unittest.TestCase):
         at = 16 * MIB * 10 + 9 * MIB + 5
         wait = dict(read_offset=at, read_size=MIB, raw_ram=True, cursor_epoch=1)
         self.eng.wait_piece(HASH, 'r', 10, 0, seek_offset=at, verified=False, **wait)
-        ranges, waited = orders.call_args.args[1:]
+        ranges, waited, early = orders.call_args.args[1:]
+        self.assertTrue(early)  # The module has a block of zeros confirmed for such a reader.
         self.assertEqual(ranges[:waited], [(10, 576, 673)])  # 1.5 MiB from its first block on,
         # Then the rest of the piece. What is waited for is no read-ahead: a peer too slow for it would find it again.
         self.assertEqual(ranges[waited:waited + 3], [(10, 673, 1024), (10, 0, 576), (11, 0, 1024)])
@@ -1424,7 +1461,7 @@ class StreamingPaths(unittest.TestCase):
         read = dict(track_cursor=False, request_id='index', read_offset=size - 14_820, read_size=14_820)
         self.eng.seek_hint(HASH, 'r', 0)
         self.eng.wait_piece(HASH, 'r', 39, 0, verified=False, **read)
-        ranges, waited = orders.call_args.args[1:]
+        ranges, waited = orders.call_args.args[1:3]
         self.assertEqual(ranges[:waited], [(39, 1023, 1024)])  # One block, not 16 MiB.
         # The position can wait. What is under way there must not be cancelled: players do this at every jump.
         self.assertEqual(ranges[waited], (0, 0, 1024))
@@ -1434,16 +1471,16 @@ class StreamingPaths(unittest.TestCase):
         for at, calls in ((size - 5 * MIB, 1), (size - 5 * MIB + 100_000, 1), (size - 4 * MIB, 2)):
             self.eng.wait_piece(HASH, 'r', 39, 0, verified=False, **{**long, 'read_offset': at})
             self.assertEqual(orders.call_count, calls)
-        ranges, waited = orders.call_args.args[1:]
+        ranges, waited = orders.call_args.args[1:3]
         self.assertEqual(ranges[:waited], [(39, 768, 832)])
         self.eng.wait_piece(HASH, 'r', 39, 0, verified=False, **read)
         self.eng.attach(HASH, 'second')
         self.eng.seek_hint(HASH, 'second', 16 * MIB * 20)
-        ranges, waited = orders.call_args.args[1:]
+        ranges, waited = orders.call_args.args[1:3]
         self.assertEqual(ranges[:waited], [(39, 1023, 1024), (20, 0, 1024)])
         self.eng.release_tail(HASH, 'r', request_id='index')
         self.assertFalse(self.t.tail_blocks)
-        ranges, waited = orders.call_args.args[1:]
+        ranges, waited = orders.call_args.args[1:3]
         self.assertEqual(set(ranges[:waited]), {(0, 0, 1024), (20, 0, 1024)})
         self.eng.detach(HASH, 'second')
         self.eng.detach(HASH, 'r')
@@ -1456,7 +1493,7 @@ class StreamingPaths(unittest.TestCase):
         # Subtitles: right behind the picture, from the block they need on. The position stays where it is.
         at = 30 * MIB + 5 * 16384
         self.eng.wait_piece(HASH, 'r', 30, 0, track_cursor=False, verified=False, read_offset=at, read_size=1000)
-        first, last = orders.call_args_list[0].args[1:], orders.call_args.args[1:]
+        first, last = orders.call_args_list[0].args[1:3], orders.call_args.args[1:3]
         ranges, waited = first
         self.assertEqual(ranges[:waited], [(10, 0, 64), (11, 0, 64)])
         self.assertEqual(ranges[waited:waited + 2], [(30, 5, 64), (30, 0, 5)])
@@ -1466,7 +1503,7 @@ class StreamingPaths(unittest.TestCase):
         self.eng.attach(HASH, 'more', first_cuts_seconds=4)
         self.eng.detach(HASH, 'r')
         self.eng.seek_hint(HASH, 'more', 20 * MIB)
-        ranges, waited = orders.call_args.args[1:]
+        ranges, waited = orders.call_args.args[1:3]
         self.assertEqual(ranges[:waited], [(p, 0, 64) for p in range(20, 24)])
 
     def test_an_index_that_needs_its_hash_is_waited_for_as_a_whole(self):
@@ -1502,7 +1539,7 @@ class StreamingPaths(unittest.TestCase):
         self.mt.blocks = {0: {0, 1}}
         read = dict(read_offset=0, read_size=MIB, raw_ram=True)
         self.assertTrue(self.eng.wait_piece(HASH, 'r', 0, 0, verified=False, **read)['unverified'])
-        ranges, waited = orders.call_args.args[1:]
+        ranges, waited = orders.call_args.args[1:3]
         self.assertEqual(ranges[:waited + 1], [(0, 0, 96), (39, 1023, 1024)])
         self.assertEqual(self.mt.last_prios[39], 1)
         # Bytes without a hash decide what is fetched first, never what a reader is told.

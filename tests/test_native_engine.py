@@ -82,7 +82,7 @@ class Stranger:
     count = itertools.count(1)
 
     def __init__(self, test, film, answer=None, *, pace=0.0, has=None, unchokes=True, reqq=None, tells=True, fast=True,
-                 deaf=False, client=b'TS0001'):
+                 deaf=False, client=b'TS0001', at=None):
         self.film, self.pace, self.has, self.unchokes, self.reqq = film, pace, has, unchokes, reqq
         self.tells, self.fast, self.deaf, self.client = tells, fast, deaf, client
         self.answer = answer or Stranger.give
@@ -93,11 +93,11 @@ class Stranger:
         self.met = threading.Event()
         self.number = next(self.count)
         self.turn, self.line, self.free = threading.Condition(), collections.deque(), 0.0
-        self.server = socket.socket()
+        self.server = socket.socket(socket.AF_INET6 if at and ':' in at else socket.AF_INET)
         test.addCleanup(self.server.close)
-        self.server.bind((f'127.0.{2 + self.number // 250}.{1 + self.number % 250}', 0))
+        self.server.bind((at or f'127.0.{2 + self.number // 250}.{1 + self.number % 250}', 0))
         self.server.listen(8)
-        self.address = self.server.getsockname()
+        self.address = self.server.getsockname()[:2]
         threading.Thread(target=self._accept, daemon=True).start()
 
     def visit(self, port):
@@ -260,6 +260,11 @@ class NativeEngineTests(unittest.TestCase):
         cls.pack = Film(cls.root, 'pack', {f'e{n}.mkv': dice.randbytes(10 * MIB) for n in (1, 2)}, 64 * KIB)
         cls.pads = Film(cls.root, 'pads', {f'p{n}.mkv': dice.randbytes(3 * MIB + 12_345) for n in (1, 2)},
                         256 * KIB, hybrid=True)
+        # Like an image of a disk. A film has no such blocks.
+        blank = bytearray(dice.randbytes(4 * MIB))
+        for block in (1, 3, 70):
+            blank[block * BLOCK:(block + 1) * BLOCK] = bytes(BLOCK)
+        cls.blank = Film(cls.root, 'blank', {'blank.mkv': bytes(blank)}, MIB)
 
     def start(self, film, *peers, file_index=0, limits=False, native=True, before=lambda: None, home=None,
               on_complete=None, **settings):
@@ -274,13 +279,13 @@ class NativeEngineTests(unittest.TestCase):
                         native_scheduler=native)
         self.orders, self.readers = [], []
 
-        def read_order(handle, ranges, waited):
+        def read_order(handle, ranges, waited, early=False):
             self.orders.append((list(ranges), waited))
-            self.native.read_order(handle, ranges, waited)
+            self.native.read_order(handle, ranges, waited, early)
 
         module = patch.object(engine, '_swarm', SimpleNamespace(
             attach=self.native.attach, read_order=read_order, failure=self.native.failure, give_up=self.native.give_up,
-            partial_pieces=self.native.partial_pieces))
+            partial_pieces=self.native.partial_pieces, agreed=self.native.agreed))
         module.start()
         self.addCleanup(module.stop)
         self.engine = engine.LtEngine(config, apply_loopback_rate_limit=limits, on_complete=on_complete, extra_settings={
@@ -687,6 +692,125 @@ class NativeEngineTests(unittest.TestCase):
         self.read(viewer, 0, 8 * MIB, 40)
         self.assertTrue(holes)
         self.assertTrue(viewer.early)
+
+    # ---- Blocks of nothing but zeros
+
+    def unhashed(self, *more, **how):
+        """Peers that all keep back the end of the first piece. So its hash has to wait, and blocks of zeros need two that agree."""
+        def answer(peer, piece, block):
+            if (piece, block) != (0, 63):
+                peer.give(piece, block)
+
+        return [Stranger(self, self.blank, answer, pace=0.001, **how), *more]
+
+    def waits_for_the_hash(self, first, *others):
+        self.start(self.blank, first, *others)
+        viewer = self.viewer(verified=False)
+        self.read(viewer, 0, BLOCK, 5)
+        limit = time.monotonic() + engine.OPINION_PATIENCE + 1
+        with self.assertRaises(InterruptedError):
+            viewer.read(BLOCK, BLOCK, cancelled=lambda: time.monotonic() > limit)
+        self.assertIn(0, self.mt.proof_only)  # From here on the piece is fetched whole.
+        first.give(0, 63)
+        self.read(viewer, BLOCK, 4 * BLOCK, 5)
+
+    def test_a_block_of_zeros_is_read_when_two_peers_send_it(self):
+        peers = self.unhashed() + self.unhashed() + self.unhashed()
+        self.start(self.blank, *peers)
+        self.read(self.viewer(verified=False), 0, 512 * KIB, 5)
+        self.assertFalse(self.mt.proof_only)
+        for block in (1, 3):
+            self.assertIn(sum(peer.requests().count((0, block)) for peer in peers), (2, 3))
+
+    def test_who_waits_for_the_hash_anyway_needs_no_opinion(self):
+        peers = [Stranger(self, self.blank, pace=0.001) for _ in range(3)]
+        self.start(self.blank, *peers)
+        self.read(self.viewer(), 0, 4 * MIB, 10)
+        self.assertLess(sum(len(peer.requests()) for peer in peers), 256 * 1.1)
+
+    def test_a_block_of_zeros_from_the_only_peer_waits_for_its_hash(self):
+        self.waits_for_the_hash(*self.unhashed())
+
+    def test_what_may_be_the_same_peer_has_no_second_opinion(self):
+        first, = self.unhashed()
+        for at in (first.address[0], '::1'):  # Another client in the same home, or the same one by IPv6.
+            with self.subTest(at):
+                second, = self.unhashed(at=at)
+                self.waits_for_the_hash(first, second)
+                self.assertTrue(second.requests())
+                self.engine.shutdown()
+
+    def test_an_opinion_that_does_not_come_is_asked_of_another(self):
+        def refuse(peer, piece, block):
+            if (piece, block) in ((0, 1), (0, 3)):
+                peer.refuse(piece, block)
+            elif (piece, block) != (0, 63):
+                peer.give(piece, block)
+
+        def ignore(peer, piece, block):
+            if (piece, block) not in ((0, 1), (0, 3), (0, 63)):
+                peer.give(piece, block)
+
+        for reluctant in (refuse, ignore):
+            with self.subTest(reluctant=reluctant.__name__):
+                first = self.unhashed()
+                others = [Stranger(self, self.blank, reluctant, pace=0.001) for _ in range(2)]
+                self.start(self.blank, *first, *others)
+                viewer = self.viewer(verified=False)
+                self.read(viewer, 0, BLOCK, 5)
+                self.meet(*self.unhashed())
+                self.read(viewer, 0, 512 * KIB, 8)
+
+    def test_zeros_of_an_attempt_that_failed_are_not_read_when_the_next_one_passes(self):
+        asked, silent = threading.Event(), []  # Another peer has been, but at first it keeps its opinion to itself.
+
+        def lie_once(peer, piece, block):
+            if (piece, block) == (0, 63) and not asked.is_set():
+                return  # Its hash has to wait until the reader does.
+            lie = (piece, block) == (0, 5) and not asked.is_set()
+            peer.give(piece, block, garbage=lie)
+            if lie:
+                self.meet(*others)
+
+        def keep_silent(peer, piece, block):
+            if (piece, block) != (0, 5) or peer in silent:
+                peer.give(piece, block)
+                return
+            silent.append(peer)
+            if not asked.is_set():
+                asked.set()
+                first.give(0, 63)
+
+        first = Stranger(self, self.blank, lie_once, pace=0.001)
+        others = [Stranger(self, self.blank, keep_silent, has={0}) for _ in range(2)]
+        self.start(self.blank, first)
+        # The engine hears of the failure too, but that may take longer than the next attempt. Here it never does.
+        with (patch.object(engine, 'OPINION_SECONDS', 4), patch.object(engine, 'OPINION_PATIENCE', 4),
+              patch.object(self.engine, '_on_hash_failed')):
+            self.assertLess(self.read(self.viewer(verified=False), 5 * BLOCK, 4 * BLOCK, 8), 4)
+        self.assertTrue(asked.is_set())
+        self.assertEqual(self.mt.handle.status().total_failed_bytes, MIB)
+
+    def test_an_opinion_may_come_after_the_piece_has_passed(self):
+        late = []
+
+        def answer(peer, piece, block):
+            if piece == 0 and block in (1, 3):
+                late.append((peer, block))
+            else:
+                peer.give(piece, block)
+
+        others = [Stranger(self, self.blank, answer, pace=0.02, deaf=True) for _ in range(2)]
+        self.start(self.blank, Stranger(self, self.blank, pace=0.001), *others)
+        viewer = self.viewer(verified=False)
+        self.assertLess(self.read(viewer, 0, MIB, 5), 2)
+        for peer, block in late:
+            peer.give(0, block)
+        self.read(viewer, MIB, 3 * MIB, 10)
+        self.until(lambda: self.mt.handle.status().total_redundant_bytes >= len(late) * BLOCK, 5)
+        self.assertEqual(self.mt.handle.status().total_failed_bytes, 0)
+        self.assertLessEqual({peer.address for peer in others}, self.connected())
+        self.assertTrue(self.engine.direct)
 
     def test_a_good_peer_may_be_late_with_a_block_whatever_has_happened_since(self):
         # The piece has been spoilt by somebody else meanwhile. Whoever sends blocks of it uncalled for looks suspicious.
@@ -1260,6 +1384,23 @@ class NativeEngineTests(unittest.TestCase):
                 self.assertFalse(self.engine.session.is_paused())
                 self.engine.shutdown()
         self.assertGreater(failed, 4 + len(self.moments) / 2)
+
+    def test_memory_that_runs_out_over_a_block_of_zeros(self):
+        """Then such a block waits for its hash, as without the module."""
+        self.with_faults()
+        failed = 0
+        for moment in (0, 3, 10, 25, 50, 100, 200, 300, 400, 600):
+            with self.subTest(moment):
+                self.native.start_over()
+                self.start(self.blank)
+                viewer = self.viewer(verified=False)
+                self.native.fail_after(moment, 0)
+                self.meet(*(Stranger(self, self.blank, pace=0.002) for _ in range(3)))
+                self.read(viewer, 0, 2 * MIB, 20)
+                failed += self.native.left() < 0
+                self.native.fail_after(-1, 0)
+                self.engine.shutdown()
+        self.assertGreater(failed, 5)
 
     def test_a_module_that_fails_while_the_engine_ends(self):
         self.addCleanup(self.native.start_over)

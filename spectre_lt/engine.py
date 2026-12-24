@@ -103,6 +103,8 @@ TAIL_WARM_DEADLINE_MS = 350
 TAIL_GUARD_SECONDS = 0.050
 SHORT_SLICE = 256 * 1024
 BLOCK = 16 * 1024               # what libtorrent asks a peer for, and writes, at once
+OPINION_SECONDS = 0.5           # how long one request for a block of zeros waits for a second peer to say the same
+OPINION_PATIENCE = 1.5          # and all of them together, before its piece is fetched for the hash
 BLOCK_LINGER = 2.0              # block alerts stay on this long after the last unverified wait
 BLOCK_ALERT_QUEUE = 20_000      # libtorrent drops alerts, piece_finished included, beyond its default 2,000
 LATE_POLL_SECONDS = 0.05        # how often a wait is checked for blocks held up by slow peers
@@ -797,6 +799,7 @@ class ManagedTorrent:
         self.waits = {}  # waiter -> (piece, block) a reader is stopped at, block None when it needs them all
         self.quiet_waits = {}  # Wake these readers too, but never cancel peer requests on their behalf.
         self.proof_only = set()  # failed a hash or left half done by an earlier run: never served unverified
+        self.doubt = None, None, 0.0  # the last block of zeros a reader was stopped at, and since when
         self.guard_timer = None
         self.last_prios = None
         self.last_order = None
@@ -1381,7 +1384,7 @@ class LtEngine:
             try:
                 if _swarm is None:
                     raise _swarm_missing
-                if not hasattr(_swarm, 'partial_pieces'):
+                if not hasattr(_swarm, 'agreed'):
                     raise RuntimeError('built for an older spectre-lt, run build_native again')
                 _swarm.attach(self.session)
                 settings = self.session.get_settings()
@@ -1932,7 +1935,8 @@ class LtEngine:
             if not mt.all_readers and not mt.last_order:
                 return False  # Nobody reads, and there is nothing to hand back.
             prios, _ = compute_window_locked(mt, file_prios)
-            order = reading_order_locked(mt, prios)
+            early = any(t.readers & t.early_readers for t in mt.targets.values())
+            order = *reading_order_locked(mt, prios), early
             if not order[0]:
                 return False
             if mt.web_seeded:
@@ -2613,7 +2617,8 @@ class LtEngine:
         """Read blocks reported as written, or None if the file does not hold them after all.
 
         Only up to a block of nothing but zeros. Films have practically none, but a peer sends one when its own file
-        lacks the block, and then the piece fails its hash. So such a piece waits for it.
+        lacks the block, and then the piece fails its hash. So another peer has to say the same, or the piece waits
+        for its hash.
         """
         size = min(BLOCK, mt.piece_length)
         with mt.cond:
@@ -2622,7 +2627,7 @@ class LtEngine:
         # Whole blocks: a few zeros are nothing special.
         skip = (start - begin) % size
         first, last = start - skip, min(end, stop + -(stop - begin) % size)
-        data, zeros = None, False
+        data, doubtful, whole = None, True, False  # as long as nothing else is known
         try:
             resolved = file_path.resolve(strict=True)
             if file_path.is_symlink() or save_path.resolve(strict=True) not in resolved.parents:
@@ -2643,12 +2648,20 @@ class LtEngine:
         if data is not None and len(data) != last - first:
             data = None
         if data is not None:
-            empty = next((at for at in range(0, len(data), size) if not data[at:at + size].strip(b'\0')), None)
-            zeros = empty is not None
-            data = data[skip:min(stop - first, empty) if zeros else stop - first] or None
+            doubtful = False
+            for at in range(0, len(data), size):
+                if data[at:at + size].strip(b'\0'):
+                    continue
+                # What comes before it does not wait for the answer.
+                agreed = self._agreed(mt, idx, (first - begin + at) // size, 0 if at else OPINION_SECONDS)
+                if not agreed:
+                    doubtful = whole = agreed is False
+                    data = data[:at]
+                    break
+            data = data[skip:stop - first] or None
         with mt.cond:
             refused = data is None or idx in mt.proof_only
-            if data is None or zeros:
+            if doubtful:
                 mt.proof_only.add(idx)
             if not refused:
                 target.early_pieces.add(idx)
@@ -2659,9 +2672,26 @@ class LtEngine:
                 hinted = target.cues_hint is not None
         if landed:
             self._report_landings(mt)
-        if hinted or zeros:
+        if hinted or whole:
             self._apply_window(mt)  # For its hash the piece is needed whole.
         return None if refused else data
+
+    def _agreed(self, mt, idx, block, seconds):
+        """Whether another peer has sent the same zeros. None as long as there may still be an answer.
+
+        Only the native scheduler asks one. When the piece passes its hash meanwhile, that decides: what was read before may
+        be of an attempt that failed.
+        """
+        handle = mt.handle
+        if not self.direct or handle is None:
+            return False
+        now = time.monotonic()
+        with mt.cond:
+            if seconds and mt.doubt[:2] != (idx, block):
+                mt.doubt = idx, block, now
+            since = mt.doubt[2]
+        agreed = _swarm.agreed(handle, idx, block, seconds)
+        return False if agreed is None and seconds and now - since >= OPINION_PATIENCE else agreed
 
     def _on_piece_finished(self, alert):
         mt = self._find_by_alert(alert)
