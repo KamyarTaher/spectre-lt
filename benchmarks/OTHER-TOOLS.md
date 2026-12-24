@@ -18,6 +18,8 @@ Measured on 2026-12-24 with spectre-lt v0.5.2 and the newest release of every ot
 
 The day before we had measured the same with 0.5.0: [that page](https://github.com/KamyarTaher/spectre-lt/blob/v0.5.2/benchmarks/OTHER-TOOLS.md), with its raw data. More starts of 0.5.2 beside seedpipe and TorrServer are [further down](#052-and-051-with-more-starts).
 
+A [video](video/README.md) shows one jump in spectre-lt, Stremio and TorrServer side by side, with its own measurements until the picture appears.
+
 ## One table per scene
 
 Seconds from adding the torrent, or from the jump, until the first 64 KiB, 1 MiB and 4 MiB have arrived. **Median / slowest tenth.** A read that did not get there within 60 seconds counts as failed and stays in the median and in the slowest tenth.
