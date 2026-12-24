@@ -15,14 +15,15 @@ LIMIT, DRAWS = 60., 20000
 SCENE = {'public': 'real peers', 'real-0.25': 'peers that come and go', 'home-1': 'home line, 1 MiB pieces', 'home-4': 'home line, 4 MiB pieces', 'home-16': 'home line, 16 MiB pieces'}
 UNCHECKED = {'spectre-lt unverified', 'TorrServer', 'TorrServer streaming', 'Stremio', 'Stremio ultra fast'}  # hand data over before its piece has been checked
 PAUSE = ', 1 s pause'  # A comparison of its own, only from the files in which spectre-lt has the pause as well.
-APART = {'spectre-lt', 'spectre-lt unverified', 'webtor'}  # webtor as well, with the spectre-lt of the same machines.
+APART = {'spectre-lt', 'spectre-lt unverified', 'webtor'}  # webtor as well, with the spectre-lt of the same machines, if there is such a series.
 cells = collections.defaultdict(lambda: collections.defaultdict(list))  # (scene, is it webtor's own series)
-for f in sys.argv[1:]:
-    rows = json.loads(Path(f).read_text())
+files = {f: json.loads(Path(f).read_text()) for f in sys.argv[1:]}
+series = any({r['tool'] for r in rows} == APART for rows in files.values())
+for f, rows in files.items():
     together = any(r['tool'] == 'spectre-lt' + PAUSE for r in rows)
     alone = {r['tool'] for r in rows} == APART
     for r in rows:
-        if r['tool'].endswith(PAUSE) != together or (r['tool'] == 'webtor' and not alone):
+        if r['tool'].endswith(PAUSE) != together or (r['tool'] == 'webtor' and series and not alone):
             continue
         t = [[LIMIT if x is None else x for x in read['times']] for read in r['reads']]
         t += [[LIMIT] * 3] * (6 - len(t))  # After a start without data no jump was tried. Those count too.

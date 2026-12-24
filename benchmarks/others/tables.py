@@ -4,14 +4,16 @@ A file is .../others-<profile>-<pieces>-<part>/others.json or .../others-public-
 import collections
 import json
 import math
+import os
 from pathlib import Path
 import statistics as st
 import sys
 
+OURS = os.environ.get('SPECTRE_LT', '0.5.2 2026-12-24').split()  # version and date
 # version, date, licence, checks a piece before it hands it over, what one has to know
 ABOUT = {
-    'spectre-lt': ('0.5.2', '2026-12-24', 'MIT', 'yes', 'default settings'),
-    'spectre-lt unverified': ('0.5.2', '2026-12-24', 'MIT', 'no', '`--unverified`'),
+    'spectre-lt': (*OURS, 'MIT', 'yes', 'default settings'),
+    'spectre-lt unverified': (*OURS, 'MIT', 'no', '`--unverified`'),
     'TorrServer': ('MatriX.152', '2026-11-27', 'GPL-3.0', 'no', ''),
     'TorrServer streaming': ('MatriX.152', '2026-11-27', 'GPL-3.0', 'no', 'the preset "streaming" of its makers'),
     'Stremio': ('server 4.24.0', '2026-12-17', 'closed', 'no', 'the server of the desktop app and of the Docker image, with the Node.js of that image'),
@@ -38,16 +40,17 @@ CELLS = {
     'home-16': 'Simulated home line, fourteen seeds, 16 MiB pieces',
 }
 PAUSE = ', 1 s pause'  # Rows of a comparison of their own: a second of silence before each jump makes it easier.
-APART = {'spectre-lt', 'spectre-lt unverified', 'webtor'}  # So is webtor: in the large run its image did not start, because of a mistake of ours. Those rows do not count.
+APART = {'spectre-lt', 'spectre-lt unverified', 'webtor'}  # So is webtor. If there is such a series, webtor counts only from it: in our large run its image did not start, because of a mistake of ours.
 SCENE = {'public': 'real peers', 'real-0.25': 'peers that come and go', 'home-1': 'home line, 1 MiB pieces', 'home-4': 'home line, 4 MiB pieces', 'home-16': 'home line, 16 MiB pieces'}
 slowest = lambda v: sorted(v)[math.ceil(.9 * len(v)) - 1]
 say = lambda x: 'failed' if x == math.inf else f'{x:.2f}' if x < 9.995 else f'{x:.1f}'
 
 cells, paused, apart = (collections.defaultdict(lambda: collections.defaultdict(list)) for _ in range(3))
 parts = collections.defaultdict(set)
-for f in sys.argv[1:]:
+files = {f: json.loads(Path(f).read_text()) for f in sys.argv[1:]}
+alone = any({r['tool'] for r in rows} == APART for rows in files.values())
+for f, rows in files.items():
     cell, part = Path(f).parent.name.removeprefix('others-').rsplit('-', 1)
-    rows = json.loads(Path(f).read_text())
     if any(r['tool'] == 'spectre-lt' + PAUSE for r in rows):
         for row in rows:
             paused[cell][row['tool'].removesuffix(PAUSE)].append(row)
@@ -58,9 +61,9 @@ for f in sys.argv[1:]:
         continue
     parts[cell].add(part)
     for row in rows:
-        if not row['tool'].endswith(PAUSE) and row['tool'] != 'webtor':
+        if not row['tool'].endswith(PAUSE) and not (alone and row['tool'] == 'webtor'):
             cells[cell][row['tool']].append(row)
-assert cells and set(cells) <= set(CELLS), sorted(cells)
+assert (cells or apart) and set(cells) <= set(CELLS), sorted(cells)
 wrong = []
 
 

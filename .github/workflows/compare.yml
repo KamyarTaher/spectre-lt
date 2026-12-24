@@ -1,0 +1,148 @@
+name: Compare with other programs
+
+# Anybody can repeat the comparison of benchmarks/OTHER-TOOLS.md: fork the repository, switch Actions on in the fork, and run this workflow.
+# Every job gets its own machine, so that no other work competes with the programs.
+on:
+  workflow_dispatch:
+    inputs:
+      programs:
+        description: Programs, with underscores for spaces, or "all"
+        default: spectre-lt spectre-lt_unverified TorrServer TorrServer_streaming Stremio Stremio_ultra_fast
+      machines:
+        description: Machines for each of the five scenes (1 to 20)
+        default: "4"
+      rounds:
+        description: Viewings of each program on each machine (1 to 12)
+        default: "2"
+  push:
+    branches: ["compare/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash  # with pipefail, so that tee does not hide a failure
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          PROGRAMS: ${{ inputs.programs || 'spectre-lt spectre-lt_unverified TorrServer TorrServer_streaming Stremio Stremio_ultra_fast' }}
+          MACHINES: ${{ inputs.machines || '4' }}
+          ROUNDS: ${{ inputs.rounds || '2' }}
+        run: |
+          matrix=$(python3 -B benchmarks/others/plan.py "$PROGRAMS" "$MACHINES" "$ROUNDS")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  measure:
+    name: ${{ matrix.profile }}, ${{ matrix.pieces }} MiB pieces, machine ${{ matrix.part }}
+    needs: plan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      PROFILE: ${{ matrix.profile }}
+      SIZES: ${{ matrix.pieces }}
+      PART: ${{ matrix.part }}
+      ROUNDS: ${{ matrix.rounds }}
+      INSTALL: ${{ matrix.install }}
+      OTHERS: ${{ matrix.tools }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the programs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-libtorrent python3-venv ffmpeg g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev
+          sudo modprobe sch_netem || {
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
+            sudo modprobe sch_netem
+          }
+          mkdir -p ~/tools
+          [[ -z $INSTALL ]] || bash benchmarks/others/install.sh $INSTALL
+          echo "spectre-lt $(python3 -c 'import spectre_lt; print(spectre_lt.__version__)') $(git rev-parse HEAD)" >> ~/tools/versions.txt
+          python3 -m spectre_lt.build_native
+      - name: Wait until the machine is quiet
+        run: for _ in $(seq 90); do awk '{exit !($1 < 1)}' /proc/loadavg && break; sleep 2; done; cat /proc/loadavg
+      - name: Measure on a simulated home line
+        if: matrix.profile != 'public'
+        run: |
+          mkdir "$RUNNER_TEMP/work"
+          TMPDIR="$RUNNER_TEMP/work" OUT="$GITHUB_WORKSPACE/out" bash benchmarks/swarm/run.sh "$PROFILE" 2>&1 | tee run.log
+      - name: Measure with real peers
+        if: matrix.profile == 'public'
+        run: |
+          # The desktop image of Ubuntu 26.04.1. It moves to the second address when 26.04.2 comes out.
+          for t in https://releases.ubuntu.com/26.04 https://old-releases.ubuntu.com/releases/26.04; do
+            t=$t/ubuntu-26.04.1-desktop-amd64.iso
+            curl -fsSL --retry 3 "$t.torrent" -o ../image.torrent && break
+          done
+          export OFFSETS='3241204736 1620602368 4861807104 648240947 5834168524'
+          mkdir ../reference
+          for at in 0 $OFFSETS; do curl -fsSL --retry 3 -r $at-$((at + 4194303)) "$t" -o ../reference/$at; done
+          mkdir -p "out/others-public-$PART"
+          bash benchmarks/others/line.sh env IFACE=eth0 WARM=30 OFFSETS="$OFFSETS" python3 benchmarks/others/rounds.py public \
+            ../image.torrent ../reference "out/others-public-$PART/others.json" "$ROUNDS" "$PART" $OTHERS 2>&1 | tee run.log
+      - name: Keep the versions
+        if: always()
+        run: for d in out/others-*; do cp ~/tools/versions.txt "$d/"; done
+      - name: Keep the raw data
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: others-${{ matrix.profile }}-${{ matrix.pieces }}-${{ matrix.part }}
+          path: |
+            out/
+            run.log
+
+  tables:
+    name: Tables
+    needs: [plan, measure]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: others-*
+          path: raw
+      - name: Count
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-numpy
+          mapfile -t files < <(find raw -name others.json | sort)
+          export SPECTRE_LT="$(python3 -c 'import spectre_lt; print(spectre_lt.__version__)') $(git show -s --format=%cs)"
+          {
+            echo "# spectre-lt beside other programs, ${#files[@]} machines"
+            echo
+            echo "Seconds, median / slowest tenth. How it is measured, and what the figures do not show: benchmarks/OTHER-TOOLS.md. With few viewings much is level that is not."
+            python3 benchmarks/others/tables.py "${files[@]}"
+            echo
+            echo "## Ahead, level or behind"
+            echo
+            python3 benchmarks/others/compare.py "${files[@]}"
+          } | tee tables.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: tables
+          path: tables.md
