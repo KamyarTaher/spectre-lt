@@ -18,6 +18,8 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 - In [unverified reads](#4-unverified-reads-opt-in-faster-seeks), a block of zeros no longer waits for its hash when a second peer sends the same. The Linux Mint image begins with such blocks: its first MiB came after 0.68 s instead of 1.47 s (48 starts each).
 - Unverified reads no longer return a block that its peer has broken off in the middle. Before, about one read of 4 MiB in 1,700 did so with the Linux Mint image, now none of 8,775.
 
+[All the figures](benchmarks/OTHER-TOOLS.md#052-and-051-with-more-starts), also beside seedpipe and TorrServer.
+
 After the update, run `python3 -m spectre_lt.build_native` again. Until then the daemon works without the native scheduler, and says so in its log.
 
 ## 0.5.1
