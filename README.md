@@ -8,6 +8,21 @@ A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, bu
 
 [Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
 
+## 0.6.0
+
+**The [native scheduler](#native-scheduler-recommended) works with libtorrent 2.1**, so also on Arch, Alpine 3.25 and with Homebrew on Linux. [Installation](#linux) names the packages for each system. Between 2.0 and 2.1 we [measured no difference](benchmarks/RESULTS.md#libtorrent-21-beside-20).
+
+The engine did not get along with 2.1 before, with or without the scheduler:
+
+- A film that was paused stayed paused when somebody opened it.
+- A magnet link lost its trackers and web seeds, and did not find them again after a restart.
+- [Unverified reads](#4-unverified-reads-opt-in-faster-seeks) waited for whole pieces.
+- The state of the trackers and the seeding time were empty.
+
+With 2.0 films play as with 0.5.3. The daemon now says in its log when it cannot look after a torrent. Before, it kept that to itself.
+
+After the update, run `python3 -m spectre_lt.build_native` again.
+
 ## 0.5.3
 
 **If you followed the installation below with 0.5.0 to 0.5.2, `spectre-lt` probably runs without the [native scheduler](#native-scheduler-recommended).** `python3 -m spectre_lt.build_native` built it for the package in the folder of the source code, but the command `spectre-lt` starts the installed one. It now builds it for both. The Docker image was not affected.

@@ -193,32 +193,35 @@ On ARM the memory held rose to 193 MiB in the five hours, with 25 MiB in use: gl
 
 ## libtorrent 2.1 beside 2.0
 
-The same spectre-lt with its native scheduler, on libtorrent 2.0.16 and 2.1.3, both built from source in the same way, in turns on 24 machines for real peers and 8 for each other row (2026-12-24). Seconds until so much is here, **median / 90th percentile**. Each viewing is a start and five jumps. "Unverified" is `--unverified`.
+The same spectre-lt with its native scheduler, on libtorrent 2.0.16 and 2.1.3, both built from source in the same way, in turns on 20 machines for real peers and 6 for each other network (2026-12-24). Seconds until so much is here, **median / 90th percentile**. Each viewing is a start and five jumps. "Unverified" is `--unverified`.
 
 | Network | libtorrent | Viewings | Start, 1 MiB | Start, 4 MiB | Jump, 1 MiB | Jump, 4 MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Home line, 1 MiB pieces | 2.0 | 80 | 0.37 / 0.45 | 1.05 / 1.10 | 0.71 / 0.82 | 1.40 / 1.53 |
-| Home line, 1 MiB pieces | 2.1 | 80 | 0.37 / 0.42 | 1.05 / 1.10 | 0.70 / 0.82 | 1.39 / 1.53 |
-| Home line, 1 MiB pieces | 2.0 unverified | 80 | 0.41 / 0.49 | 1.06 / 1.12 | 0.48 / 0.53 | 1.15 / 1.21 |
-| Home line, 1 MiB pieces | 2.1 unverified | 86 | 0.39 / 0.49 | 1.07 / 1.13 | 0.48 / 0.54 | 1.15 / 1.22 |
-| Home line, 16 MiB pieces | 2.0 | 80 | 3.69 / 3.75 | 3.69 / 3.75 | 3.59 / 3.62 | 3.60 / 7.11 |
-| Home line, 16 MiB pieces | 2.1 | 80 | 3.68 / 3.72 | 3.68 / 3.73 | 3.59 / 3.62 | 3.59 / 7.11 |
-| Home line, 16 MiB pieces | 2.0 unverified | 80 | 0.39 / 0.46 | 1.06 / 1.10 | 0.45 / 0.49 | 1.12 / 1.18 |
-| Home line, 16 MiB pieces | 2.1 unverified | 86 | 0.39 / 0.48 | 1.06 / 1.09 | 0.45 / 0.50 | 1.12 / 1.18 |
-| Peers that come and go | 2.0 | 80 | 0.54 / 0.58 | 1.14 / 1.26 | 0.53 / 0.61 | 1.20 / 1.29 |
-| Peers that come and go | 2.1 | 80 | 0.54 / 0.59 | 1.14 / 1.25 | 0.54 / 0.61 | 1.20 / 1.28 |
-| Peers that come and go | 2.0 unverified | 80 | 0.53 / 0.57 | 1.11 / 1.18 | 0.48 / 0.55 | 1.15 / 1.22 |
-| Peers that come and go | 2.1 unverified | 86 | 0.54 / 0.58 | 1.11 / 1.18 | 0.48 / 0.54 | 1.15 / 1.22 |
-| Real peers, Ubuntu image | 2.0 | 264 | 0.86 / 1.42 | 1.70 / 2.26 | 0.61 / 0.82 | 1.31 / 1.50 |
-| Real peers, Ubuntu image | 2.1 | 264 | 0.88 / 1.51 | 1.69 / 2.31 | 0.61 / 0.81 | 1.31 / 1.51 |
-| Real peers, Ubuntu image | 2.0 unverified | 264 | 0.84 / 1.37 | 1.67 / 2.22 | 0.57 / 0.78 | 1.26 / 1.45 |
-| Real peers, Ubuntu image | 2.1 unverified | 270 | 0.88 / 1.45 | 1.70 / 2.28 | 0.57 / 0.80 | 1.26 / 1.45 |
+| Home line, 1 MiB pieces | 2.0 | 60 | 0.37 / 0.42 | 1.04 / 1.09 | 0.70 / 0.82 | 1.40 / 1.54 |
+| Home line, 1 MiB pieces | 2.1 | 60 | 0.37 / 0.43 | 1.04 / 1.09 | 0.71 / 0.82 | 1.40 / 1.52 |
+| Home line, 1 MiB pieces | 2.1 default writes | 60 | 0.37 / 0.43 | 1.05 / 1.10 | 0.71 / 0.83 | 1.40 / 1.52 |
+| Home line, 1 MiB pieces | 2.0 unverified | 60 | 0.39 / 0.46 | 1.06 / 1.10 | 0.48 / 0.53 | 1.16 / 1.22 |
+| Home line, 1 MiB pieces | 2.1 unverified | 60 | 0.39 / 0.45 | 1.06 / 1.09 | 0.48 / 0.52 | 1.15 / 1.21 |
+| Home line, 16 MiB pieces | 2.0 | 60 | 3.69 / 3.73 | 3.69 / 3.73 | 3.59 / 3.63 | 3.60 / 7.12 |
+| Home line, 16 MiB pieces | 2.1 | 60 | 3.68 / 3.72 | 3.69 / 3.72 | 3.59 / 3.62 | 3.60 / 7.12 |
+| Home line, 16 MiB pieces | 2.1 default writes | 60 | 3.67 / 3.70 | 3.68 / 3.71 | 3.59 / 3.62 | 3.59 / 7.11 |
+| Home line, 16 MiB pieces | 2.0 unverified | 60 | 0.39 / 0.47 | 1.05 / 1.10 | 0.44 / 0.49 | 1.12 / 1.18 |
+| Home line, 16 MiB pieces | 2.1 unverified | 60 | 0.39 / 0.44 | 1.06 / 1.10 | 0.44 / 0.49 | 1.12 / 1.18 |
+| Peers that come and go | 2.0 | 60 | 0.54 / 0.59 | 1.15 / 1.28 | 0.53 / 0.60 | 1.19 / 1.29 |
+| Peers that come and go | 2.1 | 60 | 0.54 / 0.60 | 1.16 / 1.27 | 0.53 / 0.61 | 1.20 / 1.28 |
+| Peers that come and go | 2.1 default writes | 60 | 0.53 / 0.58 | 1.16 / 1.23 | 0.53 / 0.60 | 1.19 / 1.26 |
+| Peers that come and go | 2.0 unverified | 60 | 0.55 / 0.58 | 1.12 / 1.17 | 0.48 / 0.55 | 1.15 / 1.22 |
+| Peers that come and go | 2.1 unverified | 60 | 0.53 / 0.57 | 1.12 / 1.21 | 0.48 / 0.55 | 1.15 / 1.22 |
+| Real peers, Ubuntu image | 2.0 | 240 | 0.86 / 1.38 | 1.68 / 2.22 | 0.62 / 0.82 | 1.30 / 1.48 |
+| Real peers, Ubuntu image | 2.1 | 240 | 0.82 / 1.34 | 1.65 / 2.21 | 0.60 / 0.80 | 1.29 / 1.47 |
+| Real peers, Ubuntu image | 2.0 unverified | 240 | 0.84 / 1.32 | 1.69 / 2.23 | 0.57 / 0.80 | 1.27 / 1.44 |
+| Real peers, Ubuntu image | 2.1 unverified | 240 | 0.81 / 1.33 | 1.66 / 2.18 | 0.56 / 0.78 | 1.25 / 1.44 |
 
-**Both take equally long.** We compared the medians and the slowest tenths of starts and jumps for 64 KiB, 1 MiB and 4 MiB. In each of these 96 comparisons the range of the difference holds zero (95 % of the draws: first machines, then rounds). With real peers these ranges are wide at the start: the median of the first MiB came between 0.06 s sooner and 0.10 s later with 2.1, unverified between 0.03 s sooner and 0.14 s later, and the slowest tenth within 0.35 s either way. No read had a wrong byte, in 6,157 with 2.1 and 6,003 with 2.0. Of the starts with real peers, 9 of 528 with 2.0 and 7 of 534 with 2.1 got no data within a minute. They count as 60 s.
+**We measured no difference that a viewer would notice.** We compared the medians and the slowest tenths of starts and jumps for 64 KiB, 1 MiB and 4 MiB. In 95 of these 96 comparisons the range of the difference holds zero (95 % of the draws: first machines, then rounds). In the last one, 2.1 was 0.04 s slower. Among so many, about five would do that by chance. With real peers the ranges are wide at the start: the median of the first MiB came between 0.11 s sooner and 0.03 s later with 2.1, unverified between 0.14 s sooner and 0.05 s later, and the slowest tenth within 0.3 s either way. No read had a wrong byte, in 6,393 with 2.1 and 5,025 with 2.0. Of the starts with real peers, 3 of 480 with each version got no data within a minute. They count as 60 s.
 
-The engine tells 2.1 to write each block at once, as 2.0 does. With the default of 2.1, which keeps a piece in memory until it is complete, verified reads took equally long. Unverified ones waited for whole pieces: 4 MiB after a jump took 7.11 s instead of 1.12 s with 16 MiB pieces (six viewings on one more machine).
+The engine tells 2.1 to write each block at once, as 2.0 does. "Default writes" is the way that 2.1 has by default, which keeps a piece in memory until it is complete. For verified reads that made hardly any difference. Unverified ones waited for whole pieces: the first MiB after a jump took 1.74 s instead of 0.45 s with 1 MiB pieces and 3.73 s instead of 0.45 s with 16 MiB pieces (six viewings on one more machine each).
 
-The raw data is in `others/runs-lt2.1`, from the runs 51584284840 and 51599563174 on GitHub, and this prints all tables and ranges:
+The raw data is in `others/runs-lt2.1`, from the run 51616419212 on GitHub, and this prints all tables and ranges:
 
 ```bash
 python3 benchmarks/others/versions.py benchmarks/others/runs-lt2.1/*/others.json    # needs numpy
