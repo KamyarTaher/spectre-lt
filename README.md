@@ -8,6 +8,16 @@ A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, bu
 
 [Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
 
+## 0.6.1
+
+**Magnet links open that did not before.** The engine only asked the trackers of a link. When they were down or knew nobody, or when the link named none, it gave up after 30 seconds. Now it asks the DHT after three seconds, and at once without a tracker. On ten machines the links of the Ubuntu, Debian and Arch images failed 117 of 120 times with 0.6.0 and never with this version. A link whose tracker address holds a key [stays off the DHT](#2-stream-an-openly-licensed-torrent-via-the-local-http-range-bridge).
+
+**Who names no file gets the film.** Before, it was the first file of the torrent, often a subtitle. An address or a reader without a file number opens the film that was claimed.
+
+- After a restart, a film from a magnet link no longer brings the first file of its torrent along.
+- An episode that is fetched ahead no longer takes the place of the one that is watched after a restart.
+- A magnet link added by hand could stay without its metadata for good.
+
 ## 0.6.0
 
 **The [native scheduler](#native-scheduler-recommended) works with libtorrent 2.1**, so also on Arch, Alpine 3.25 and with Homebrew on Linux. [Installation](#linux) names the packages for each system. Between 2.0 and 2.1 we [measured no difference](benchmarks/RESULTS.md#libtorrent-21-beside-20) that a viewer would notice.
