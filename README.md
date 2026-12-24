@@ -8,6 +8,16 @@ A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, bu
 
 [Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
 
+## 0.6.1
+
+**Magnet links open that did not before.** The engine only asked the trackers of a link. When they were down or knew nobody, or when the link named none, it gave up after 30 seconds. Now it asks the DHT after three seconds, and at once without a tracker. On ten machines the links of the Ubuntu, Debian and Arch images failed 117 of 120 times with 0.6.0 and never with this version. A link whose tracker address holds a key [stays off the DHT](#2-stream-an-openly-licensed-torrent-via-the-local-http-range-bridge).
+
+**Who names no file gets the film.** Before, it was the first file of the torrent, often a subtitle. An address or a reader without a file number opens the film that was claimed.
+
+- After a restart, a film from a magnet link no longer brings the first file of its torrent along.
+- An episode that is fetched ahead no longer takes the place of the one that is watched after a restart.
+- A magnet link added by hand could stay without its metadata for good.
+
 ## 0.6.0
 
 **The [native scheduler](#native-scheduler-recommended) works with libtorrent 2.1**, so also on Arch, Alpine 3.25 and with Homebrew on Linux. [Installation](#linux) names the packages for each system. Between 2.0 and 2.1 we [measured no difference](benchmarks/RESULTS.md#libtorrent-21-beside-20) that a viewer would notice.
@@ -140,7 +150,7 @@ Everything else stays with libtorrent: connections, choking, uploads, writing, h
 
 ### 5. Adaptive Wi-Fi / Ethernet anti-bufferbloat and background yield
 - The session uses a 25 ms tick, three-second request and piece timeouts, and relaxed end-game scheduling for stragglers.
-- **TCP first.** Finding out that a peer has no uTP costs 0.4 s, and a uTP peer slowed down by a throttled playback needs seconds to speed up again at the next seek. Outgoing uTP is enabled only while a file with a live reader has had no peer at all for two seconds, and for a magnet link that has led nowhere for as long. Docker on a Mac, for example, lets hardly any outgoing connection by TCP through. Incoming uTP is always accepted.
+- **TCP first.** Finding out that a peer has no uTP costs 0.4 s, and a uTP peer slowed down by a throttled playback needs seconds to speed up again at the next seek. Outgoing uTP is enabled only while a file with a live reader has had no peer at all for two seconds, and for a magnet link that has led nowhere for as long (for a minute at most while somebody reads something else). Docker on a Mac, for example, lets hardly any outgoing connection by TCP through. Incoming uTP is always accepted.
 - Wired playback keeps unlimited rates and receive autotuning. Wi-Fi uses 256 KiB receive and 128 KiB send buffers, and a bounded cold-open boost to 30 MiB/s. Callers that pace a playback themselves can use `spectre_lt.config.compute_stream_dl_limit()`: once 20 s are verified ahead of the reader, it settles at 5 MiB/s or 1.25x to 1.8x the media bitrate, whichever is higher, so that later seeks are local. Disabling IP overhead charging prevents small upload caps from choking ACKs.
 - In `auto` mode, the supervisor checks the Linux default route and wireless interface at most once per second. It updates connection limits (180 Wi-Fi / 240 Ethernet), outgoing request queues (48 / 500) and idle limits. On Wi-Fi, 48 requests (768 KiB) per peer keep the last blocks of an urgent piece from waiting behind everything else its slowest peer was asked.
 - While any incomplete file has a live reader, background torrents yield to 64 KiB/s and four connection slots. Seeding slots reserve download capacity first so large seed libraries cannot exhaust the session connection cap.
@@ -280,9 +290,9 @@ vlc "$STREAM_URL"
 ffprobe "$STREAM_URL"
 ```
 
-You can also pass `--magnet "magnet:?xt=urn:btih:...&tr=..."` instead of `--torrent`. Include a tracker or a known peer for metadata bootstrap. Magnet claims suppress DHT, LSD and PEX until metadata confirms a public torrent. Claims check global and per-tracker rejection switches before adding a handle.
+You can also pass `--magnet "magnet:?xt=urn:btih:...&tr=..."` instead of `--torrent`. A link does not say whether its torrent is private, so it asks its trackers first. When they have led to nobody within three seconds, or when there is none, it asks the DHT. It does not when the address of a tracker holds a key: anything beside `/announce` or `/announce.php`, or a long random host name. A private tracker that knows you in another way, by your IP address for example, and does not answer in time cannot be told from a public one: use its `.torrent` file, or set `SPECTRE_LT_PRIVATE_ONLY=true`, with which no link asks the DHT. LSD and PEX always wait for the metadata. Claims check global and per-tracker rejection switches before adding a handle.
 
-In a torrent with several files, choose one with `--file-name` or its number, `--file-index`. The name is looked up first. The number decides when two files have that name, or when libtorrent has changed it, as it does with characters that a file system may not take. A name that is not found is an error only without a number.
+In a torrent with several files you get the film: the first video that is at least half as large as the largest. For another file, use `--file-name` or its number, `--file-index`. The name is looked up first. The number decides when two files have that name, or when libtorrent has changed it, as it does with characters that a file system may not take. A name that is not found is an error only without a number.
 
 ### 3. Stream directly from Python with `LtPieceFile`
 

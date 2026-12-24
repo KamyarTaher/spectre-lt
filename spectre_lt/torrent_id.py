@@ -17,6 +17,29 @@ def is_valid_hash(value):
     return isinstance(value, str) and bool(HASH_RE.fullmatch(value.lower()))
 
 
+def names_a_key(tracker):
+    """Whether the address of a tracker holds more than the tracker, as that of a private one does: a key of the user."""
+    try:
+        parts = urlsplit(tracker)
+        return bool(parts.query or parts.fragment or parts.username or parts.password
+                    or parts.path.rstrip('/') not in ('', '/announce', '/announce.php')
+                    or any(len(label) >= 20 for label in (parts.hostname or '').split('.')))
+    except ValueError:
+        return True
+
+
+def main_file(files):
+    """The number of the file that somebody wants who names none. files: (name, size) of each.
+
+    The first video that is at least half as large as the largest, so the film and not its trailer, and the first episode of a
+    season. Without a video the first such file of any kind.
+    """
+    files = [(number, name, size) for number, (name, size) in enumerate(files) if size > 0]
+    files = [file for file in files if is_video_name(file[1])] or files
+    largest = max((size for *_, size in files), default=0)
+    return next((number for number, _, size in files if 2 * size >= largest), 0)
+
+
 def is_video_name(name):
     """Return True when filename looks like a primary video file (excluding sample clips)."""
     return os.path.splitext(name)[1].lower() in _VIDEO_EXTS and not _SAMPLE_RE.search(name)

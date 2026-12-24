@@ -579,14 +579,19 @@ class Ledger:
         with self.db() as c:
             c.execute('UPDATE lt_owner SET save_path=?, updated_at=? WHERE hash=?', (resolved, time.time(), h))
 
-    def update_torrent_blob(self, infohash, raw_torrent):
+    def update_torrent_blob(self, infohash, raw_torrent, *, file_index, selected_sizes):
+        """What a magnet link has led to, and the files that are wanted of it: the size of each by its number."""
         h = (infohash or '').lower()
         if not raw_torrent:
             return
+        raw = bytes(raw_torrent)
+        sizes = {int(number): max(0, int(size)) for number, size in selected_sizes.items()}
         with self.db() as c:
             c.execute(
-                'UPDATE lt_owner SET torrent=?, updated_at=? WHERE hash=?',
-                (sqlite3.Binary(bytes(raw_torrent)), time.time(), h),
+                'UPDATE lt_owner SET torrent=?, is_pack=?, file_index=?, selected_files_json=?, selected_sizes_json=?, file_size=?, '
+                'updated_at=? WHERE hash=?',
+                (sqlite3.Binary(raw), int(_is_multi_video_metainfo(raw)), int(file_index), json.dumps(sorted(sizes)),
+                 json.dumps({str(number): size for number, size in sizes.items() if size}), max(sizes.values(), default=0), time.time(), h),
             )
 
     def transition(self, infohash, expected_states, new_state, *, intent=None, cap_bytes=None):
@@ -663,14 +668,14 @@ class Ledger:
             new_size = max(int(row['file_size'] or 0), int(file_size or 0))
             new_state = 'LT_ACTIVE' if (row['state'] == 'LT_SEEDING' and intent == 'play') else row['state']
             kjson = json.dumps(list(key)) if key else row['key_json']
-            c.execute(
+            c.execute(  # What is fetched ahead does not become what is watched.
                 'UPDATE lt_owner SET state=?, intent=?, cap_bytes=?, file_index=?, '
                 'selected_files_json=?, selected_sizes_json=?, file_size=?, key_json=?, updated_at=? WHERE hash=?',
                 (
                     new_state,
                     new_intent,
                     new_cap,
-                    fidx,
+                    fidx if intent == 'play' or was_prebuffer else old_fidx,
                     json.dumps(sorted(sel)),
                     json.dumps(sizes),
                     new_size,

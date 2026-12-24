@@ -44,6 +44,27 @@ def make_v1_single_torrent(*, name=b'BigBuckBunny_1080p.mkv', length=1024 * 1024
 
 
 class TorrentIdTests(unittest.TestCase):
+    def test_which_trackers_hold_a_key(self):
+        for tracker in ('udp://tracker.opentrackr.org:1337/announce', 'udp://explodie.org:6969', 'http://bttracker.debian.org:6969/announce',
+                        'https://tracker.example.org/announce.php', 'wss://tracker.example.org', 'http://[2001:db8::1]:80/announce/'):
+            self.assertFalse(torrent_id.names_a_key(tracker), tracker)
+        for tracker in ('https://tracker.example.org/0123456789abcdef/announce', 'https://tracker.example.org/announce?passkey=1',
+                        'https://tracker.example.org/announce.php?passkey=1', 'https://tracker.example.org/announce/abc', 'https://me:1@tracker.example.org/announce',
+                        'https://0123456789abcdef0123456789abcdef.example.org/announce', 'http://[broken/announce'):
+            self.assertTrue(torrent_id.names_a_key(tracker), tracker)
+
+    def test_the_file_that_somebody_wants_who_names_none(self):
+        for number, files in (
+            (2, [('Sintel/Sintel.de.srt', 1), ('Sintel/poster.jpg', 9), ('Sintel/Sintel.mp4', 100)]),
+            (1, [('trailer.mkv', 10), ('film.mkv', 100), ('sample-film.mkv', 90)]),
+            (1, [('notes.nfo', 1), ('S01E01.mkv', 80), ('S01E02.mkv', 100)]),
+            (1, [('empty.mkv', 0), ('film.mkv', 5)]),
+            (1, [('readme.txt', 1), ('image.iso', 100)]),
+            (0, [('image.iso', 100)]),
+            (0, []),
+        ):
+            self.assertEqual(torrent_id.main_file(files), number, files)
+
     def test_v1_single_file_inspect_and_identities(self):
         raw, expected_sha1 = make_v1_single_torrent(private=True)
         meta = torrent_id.inspect(raw)

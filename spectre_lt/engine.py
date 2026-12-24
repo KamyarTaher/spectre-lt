@@ -95,6 +95,7 @@ PICTURE_BYTES = 1024**2         # what a player reads from the keyframe on befor
 ORDER_STEP = 256 * 1024         # how far a reader moves within a piece before the order of blocks follows
 INDEX_BYTES = 1024**2           # of an index whose size is not known yet
 AIM_SECONDS = 2.5               # how long an aimed position stays wanted without a new sign
+TRACKER_SECONDS = 3.0           # the trackers of a magnet link have that long before the DHT is asked
 ALONE_SECONDS = 2.0             # without a single peer before uTP is tried as well
 MAGNET_SECONDS = 60.0           # a magnet link without an answer may do so that long while somebody else reads
 # Where the DHT is entered. libtorrent itself knows only the last one, which tells whoever asks again three nodes.
@@ -172,9 +173,14 @@ def _encode_ranges(pieces):
     return out
 
 
+def _main_file(fs):
+    pad = getattr(getattr(lt, 'file_storage', None), 'flag_pad_file', 0)
+    return torrent_id.main_file((fs.file_path(i), 0 if pad and fs.file_flags(i) & pad else fs.file_size(i)) for i in range(fs.num_files()))
+
+
 def _resolve_file_index(ti, file_index=None, file_name=''):
     """The file with this name. Where the name does not settle it, because it occurs twice or libtorrent has
-    changed it, the number does, if there is one."""
+    changed it, the number does, if there is one. Without both it is the film."""
     if ti is None:
         raise ValueError('Torrent metadata not yet available')
     fs = ti.files()
@@ -199,7 +205,7 @@ def _resolve_file_index(ti, file_index=None, file_name=''):
             raise ValueError(f'Ambiguous file_name {file_name!r}; matched: {matches}')
         if number is None:
             raise ValueError(f'File not found in torrent: {file_name!r}')
-    resolved = number or 0
+    resolved = _main_file(fs) if number is None else number
     if not 0 <= resolved < fs.num_files():
         raise ValueError(f'File index out of range: {resolved}')
     return resolved
@@ -213,7 +219,7 @@ def _tracker_url(alert):
 
 
 def _discovery_mask():
-    """Keep unknown magnet metadata off discovery until confirmed public."""
+    """Keep a private torrent off discovery, and a magnet link until it is known what it leads to. See _ask_the_dht."""
     return (getattr(lt.torrent_flags, 'disable_dht', 0) | getattr(lt.torrent_flags, 'disable_lsd', 0)
             | getattr(lt.torrent_flags, 'disable_pex', 0))
 
@@ -877,6 +883,7 @@ class ManagedTorrent:
         self.is_pack = False
         self.web_seeded = False
         self.private = False
+        self.on_dht = None  # a magnet link: whether it may ask the DHT, None until that is decided
         self.tracker_urls = []
 
         if ti is not None:
@@ -1762,6 +1769,8 @@ class LtEngine:
                 else:
                     log.warning('Skipping persistent row %s without torrent or fastresume', h[:8])
                     continue
+                if params.ti is None:  # A magnet link that still waits.
+                    params.flags |= _discovery_mask()
                 Path(params.save_path).mkdir(parents=True, exist_ok=True)
                 paused = bool(params.flags & lt.torrent_flags.paused)
                 # Paused until its alerts find it, like a new one.
@@ -2513,26 +2522,33 @@ class LtEngine:
                 raw_trackers = torrent_id.trackers(raw)
                 if raw_trackers:
                     self._check_trackers(raw_trackers)
-            if not live_ti.priv() and not self.config.private_only and _discovery_mask():
+            if live_ti.priv():
+                handle.set_flags(_discovery_mask())
+            elif not self.config.private_only and _discovery_mask():
                 handle.unset_flags(_discovery_mask())
                 self._leave_turn(handle, public=True)
             if mt.intent != 'manual':
                 # Validate file selection for both single-file and multi-file magnets before
                 # accepting metadata or scheduling persistence.
                 name = mt.requested_file_name
-                idx = _resolve_file_index(live_ti, mt.requested_file_index if name else mt.primary_file_index, name)
+                number = mt.requested_file_index
+                if mt.adopted and mt.primary_file_index >= 0:
+                    number = mt.primary_file_index  # The last run was asked for it.
+                idx = _resolve_file_index(live_ti, number, name)
                 if live_ti.files().num_files() > 1:
                     selected = [0] * live_ti.files().num_files()
                     selected[idx] = 1
                     handle.prioritize_files(selected)
             else:
                 idx = mt.primary_file_index
+            files = live_ti.files()
+            wanted = range(files.num_files()) if mt.intent == 'manual' else [idx]
+            self.ledger.update_torrent_blob(mt.hash, raw, file_index=idx, selected_sizes={i: int(files.file_size(i)) for i in wanted})
             with mt.cond:
                 if mt.ti is not None or mt.removed:
                     return
                 mt._init_from_ti(live_ti, idx, intent=mt.intent, cap_bytes=mt.cap_bytes)
                 mt.cond.notify_all()
-            self.ledger.update_torrent_blob(mt.hash, raw)
             self._request_resume_save(mt)
         except Exception as exc:
             log.warning('metadata_received rejected for %s: %s', mt.hash[:8], exc)
@@ -3319,7 +3335,7 @@ class LtEngine:
                     mt.intent = 'play'
                     mt.cap_bytes = 0
                     mt.stopping = False
-                    fidx = int(cur.get('file_index') or mt.primary_file_index)
+                    fidx = int(mt.primary_file_index if cur.get('file_index') is None else cur['file_index'])
                     if mt.ti is not None and 0 <= fidx < mt.num_files:
                         mt.ensure_target_locked(fidx, intent='play', cap_bytes=0)
                 self._apply_window(mt)
@@ -3376,6 +3392,7 @@ class LtEngine:
                             continue
                         readers_live = bool(mt.all_readers) or mt.active_waiters > 0
                         if mt.seeding and not readers_live and (now - mt.last_status_poll) < SEED_STATUS_INTERVAL:
+                            mt.alone_at = now
                             continue
                         handle = mt.handle
                         was_paused = mt.paused
@@ -3402,14 +3419,16 @@ class LtEngine:
                             mt.paused = _is_paused(st)
                         if mt.seeding or mt.paused or mt.ti is not None and (not readers_live or dl['peers']):
                             mt.alone_at = now
-                        reading = reading or readers_live and dl['peers'] > 0
+                        reading = reading or any(t.readers and not t.complete for t in mt.targets.values())
+                        undecided = (mt.ti is None and mt.on_dht is None and not mt.paused
+                                     and now - mt.alone_at >= (TRACKER_SECONDS if mt.tracker_urls else 0))
                         if now - mt.alone_at >= ALONE_SECONDS:
                             # A link may wait for days. Then it is not to slow down who reads something else.
                             if mt.ti is None and now - mt.alone_at >= MAGNET_SECONDS:
                                 old_link = True
                             else:
                                 alone = True
-                        mt.dry_looks = mt.dry_looks + 1 if mt.waits and not mt.paused and not dl['speed'] else 0
+                        mt.dry_looks = mt.dry_looks + 1 if (mt.waits or mt.on_dht and mt.ti is None) and not mt.paused and not dl['speed'] else 0
                         dry = mt.dry_looks
                         need_window = mt.expire_aims_locked(now) or mt.window_dirty
                         if mt.seeding and mt.seed_shrink_at > 0 and not mt.all_readers and now >= mt.seed_shrink_at:
@@ -3452,13 +3471,15 @@ class LtEngine:
                                     need_resume = True
                                 elif mt.seeding and elapsed_resume >= IDLE_SEED_RESUME_INTERVAL:
                                     need_resume = True
+                    if undecided:
+                        self._ask_the_dht(mt, handle)
                     if need_window:
                         self._apply_window(mt)
                     if need_resume:
                         self._request_resume_save(mt)
                     # By itself libtorrent asks the DHT when a torrent begins, four seconds later and then every
                     # quarter of an hour. This is after 1, 2, 4, 8 ... seconds.
-                    if self._dht and not mt.private and dry > 1 and dry & (dry - 1) == 0:
+                    if self._dht and (mt.on_dht if mt.ti is None else not mt.private) and dry > 1 and dry & (dry - 1) == 0:
                         if self._dht_nodes == 0:
                             self._spawn_bg(self._enter_dht, name='lt-dht-enter')
                         handle.force_dht_announce()
@@ -3483,6 +3504,27 @@ class LtEngine:
                             log.warning('Retry ABANDONING failed for %s: %s', row['hash'][:8], exc)
                 except Exception as exc:
                     self._complain('retry of removals', exc)
+
+    def _ask_the_dht(self, mt, handle):
+        """The trackers of this magnet link have not led to anybody, or it has none.
+
+        Nobody can tell whether its torrent is private before the metadata is here. A private tracker that works has given it by now,
+        and one that does not is known by the key of its user in the address. LSD and PEX wait for the metadata all the same.
+        """
+        with mt.cond:
+            mt.on_dht = not (self.config.private_only or any(map(torrent_id.names_a_key, mt.tracker_urls)))
+        if mt.on_dht:
+            handle.unset_flags(lt.torrent_flags.disable_dht)
+            handle.force_dht_announce()
+
+    def _same_link_again(self, mt, trackers):
+        """Another link to a torrent that still waits for its metadata. This one may hold a key."""
+        with mt.cond:
+            if mt.ti is not None or not any(map(torrent_id.names_a_key, trackers)):
+                return
+            mt.on_dht = False
+            handle = mt.handle
+        handle.set_flags(_discovery_mask())
 
     def _enter_dht(self):
         """Try the DHT's servers again. Without a network when the engine started, it knows nobody and stays so."""
@@ -3665,6 +3707,8 @@ class LtEngine:
                 save_path=save_path,
                 is_pack=is_pack,
             )
+        else:
+            self.ledger.update_torrent_blob(h, raw_torrent, file_index=file_index, selected_sizes={file_index: file_size})
 
         row = self.ledger.transition(h, ('CLAIMED',), 'LT_ACTIVE')
         if row is None:
@@ -3742,6 +3786,7 @@ class LtEngine:
                     key=key,
                 )
             mt = existing
+            self._same_link_again(mt, lt.parse_magnet_uri(magnet).trackers)
         else:
             params = lt.parse_magnet_uri(magnet)
             native_trackers = list(getattr(params, 'trackers', ()))
@@ -3754,7 +3799,7 @@ class LtEngine:
                 ids,
                 b'',
                 intent=intent,
-                file_index=file_index or 0,
+                file_index=-1 if file_index is None else file_index,  # Nobody has said which.
                 cap_bytes=cap_bytes,
                 file_size=0,
                 key=key,
@@ -4863,10 +4908,12 @@ class LtEngine:
             ids = torrent_id.magnet_ids(magnet)
             self._check_trackers(parse_qs(urlsplit(magnet).query).get('tr', ()))
             h = ids[0]
-            with self.lock:
-                if h in self.torrents:
-                    return {'ok': True, 'hash': h, 'duplicate': True}
             params = lt.parse_magnet_uri(magnet)
+            with self.lock:
+                existing = self.torrents.get(h)
+            if existing:
+                self._same_link_again(existing, params.trackers)
+                return {'ok': True, 'hash': h, 'duplicate': True}
             native_trackers = list(getattr(params, 'trackers', ()))
             if native_trackers:
                 self._check_trackers(native_trackers)
@@ -4909,6 +4956,8 @@ class LtEngine:
             raise ValueError('Either raw_torrent or magnet is required')
         mt.paused = bool(paused)
         self._register(mt)
+        if mt.ti is None:  # It may have come before anybody listened.
+            self._accept_metadata(mt)
         self._reconcile_download_limits()
         self._request_resume_save(mt)
         return {'ok': True, 'hash': h, 'duplicate': False}

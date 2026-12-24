@@ -51,6 +51,9 @@ class _FakeFileStorage:
             self._entries.append((name, size, off))
             off += size
 
+    def file_flags(self, index):
+        return 0
+
     def num_files(self):
         return len(self._entries)
 

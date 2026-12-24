@@ -194,7 +194,7 @@ class LtPieceFile:
         self,
         infohash,
         *,
-        file_index=0,
+        file_index=None,
         meta=None,
         reader_id=None,
         sock_path=None,
@@ -208,7 +208,8 @@ class LtPieceFile:
         self.reader_id = reader_id or secrets.token_hex(8)
         self.rpc_client = rpc_client if rpc_client is not None else RpcClient(sock_path=sock_path)
         init_meta = dict(meta or {})
-        self.file_index = int(init_meta.get('file_index', file_index))
+        number = init_meta.get('file_index', file_index)
+        self.file_index = None if number is None else int(number)  # None: the one that was claimed.
         self.file_name = str(init_meta.get('file_name') or '')
         self.file_path = Path(init_meta['file_path']) if init_meta.get('file_path') else Path()
         self.save_path = Path(init_meta['save_path']) if init_meta.get('save_path') else None
@@ -321,6 +322,8 @@ class LtPieceFile:
         return max(0, i * self.width - self.offset), min(self.size, (i + 1) * self.width - self.offset)
 
     def _apply_meta_locked(self, data):
+        if self.file_index is None and data.get('file_index') is not None:
+            self.file_index = int(data['file_index'])
         if data.get('file_name'):
             self.file_name = str(data['file_name'])
         if data.get('file_path'):
@@ -974,7 +977,7 @@ class _ReaderPool:
         self._entries = {}  # (hash, file_index) -> {'pf': LtPieceFile, 'refs': int, 'last_used': float}
 
     def acquire(self, infohash, file_index):
-        key = (infohash.lower(), int(file_index))
+        key = (infohash.lower(), None if file_index is None else int(file_index))
         with self._lock:
             if self._closed:
                 raise FileNotFoundError('reader pool closed')
@@ -1017,7 +1020,7 @@ class _ReaderPool:
             raise
 
     def release(self, infohash, file_index, pf=None):
-        key = (infohash.lower(), int(file_index))
+        key = (infohash.lower(), None if file_index is None else int(file_index))
         with self._lock:
             entry = self._entries.get(key)
             if entry is not None and (pf is None or entry['pf'] is pf):
@@ -1148,7 +1151,7 @@ class HttpRangeBridge:
                     self._send_json(HTTPStatus.NOT_FOUND, {'ok': False, 'error': 'not_found'})
                     return
                 infohash = m.group(1).lower()
-                file_index = int(m.group(2) or 0)
+                file_index = m.group(2) and int(m.group(2))
                 self._serve_stream(infohash, file_index, head_only=head_only)
 
             def _serve_stream(self, infohash, file_index, *, head_only):
