@@ -203,13 +203,11 @@ def _discovery_mask():
             | getattr(lt.torrent_flags, 'disable_pex', 0))
 
 
-def _asks_in_turn(params):
-    """Whether a torrent names several trackers and is private, or may be: a magnet link does not tell."""
+def _asks_all(params):
+    """Whether a torrent may ask all its trackers at once: when it is public. A magnet link does not tell. None if it has but one."""
     ti = getattr(params, 'ti', None)
-    if ti is not None and not ti.priv():
-        return False
-    named = [t.url for t in ti.trackers()] if ti is not None else []
-    return len({*named, *(getattr(params, 'trackers', None) or ())}) > 1
+    named = {*(getattr(params, 'trackers', None) or ()), *([t.url for t in ti.trackers()] if ti is not None else ())}
+    return None if len(named) < 2 else ti is not None and not ti.priv()
 
 
 def _every_tracker(at_once):
@@ -1451,7 +1449,8 @@ class LtEngine:
         self._checked_early = set()  # handles whose check was over before anybody could find them by an alert
         self._refused_by = {refusal['host'] for refusal in self.ledger.kill_switches()}  # trackers
         self._turns = threading.Lock()
-        self._in_turn = []  # handles of torrents whose trackers are asked one after the other
+        self._in_turn = []  # handles of torrents whose trackers are asked one after the other,
+        self._held_back = []  # and of public ones that so have asked only their first
 
         self._pump_thread = threading.Thread(target=self._pump_loop, name='lt-pump', daemon=True)
         self._verify_thread = threading.Thread(target=self._verify_loop, name='lt-verify', daemon=True)
@@ -2408,8 +2407,7 @@ class LtEngine:
                     self._check_trackers(raw_trackers)
             if not live_ti.priv() and not self.config.private_only and _discovery_mask():
                 handle.unset_flags(_discovery_mask())
-                if self._leave_turn(handle):
-                    handle.force_reannounce(0, -1, 0)  # The trackers that it has not asked yet.
+                self._leave_turn(handle, public=True)
             if mt.intent != 'manual':
                 # Validate file selection for both single-file and multi-file magnets before
                 # accepting metadata or scheduling persistence.
@@ -3130,32 +3128,42 @@ class LtEngine:
         and so does a magnet link until it is known what it leads to. The session has a single switch for that, so it is off
         as long as there is one of those with several trackers.
         """
-        in_turn = _asks_in_turn(params)
+        asks_all = _asks_all(params)
         with self._turns:
-            if in_turn:
+            if asks_all is False:
                 self.session.apply_settings(_every_tracker(False))
             try:
                 handle = self.session.add_torrent(params)
-                if in_turn:
+                # libtorrent takes a torrent that it has already, and gives the same handle.
+                if asks_all is False and handle not in self._in_turn:
                     self._in_turn.append(handle)
+                elif asks_all and self._in_turn and handle not in self._held_back:
+                    self._held_back.append(handle)
                 return handle
             finally:
-                self._all_at_once(in_turn)
+                if asks_all is False:
+                    self._all_at_once()
 
-    def _all_at_once(self, changed=True):
-        """With self._turns held."""
-        if changed and not self._in_turn and not self.config.private_only:
-            self.session.apply_settings(_every_tracker(True))
-            return True
-        return False
+    def _all_at_once(self):
+        """With self._turns held. Nothing happens as long as somebody's trackers are asked one after the other."""
+        if self._in_turn or self.config.private_only:
+            return
+        self.session.apply_settings(_every_tracker(True))
+        for handle in self._held_back:
+            with contextlib.suppress(RuntimeError):
+                handle.force_reannounce(0, -1, 0)  # Not sooner than a tracker allows, and at once where it was not asked.
+        self._held_back.clear()
 
-    def _leave_turn(self, handle):
-        """This torrent is gone, or it has turned out to be public. Says whether all trackers are asked at once from now on."""
+    def _leave_turn(self, handle, public=False):
+        """This torrent is gone, or it has turned out to be public."""
         with self._turns:
-            if handle not in self._in_turn:
-                return False
-            self._in_turn.remove(handle)
-            return self._all_at_once()
+            if handle in self._held_back:
+                self._held_back.remove(handle)
+            if handle in self._in_turn:
+                self._in_turn.remove(handle)
+                if public:
+                    self._held_back.append(handle)
+                self._all_at_once()
 
     def _register(self, mt):
         """From here on its alerts find it. Those before are lost, the end of its check would be missed."""

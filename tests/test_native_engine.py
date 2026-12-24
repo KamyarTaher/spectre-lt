@@ -1248,10 +1248,11 @@ class NativeEngineTests(unittest.TestCase):
         self.assertEqual((secret, second), ([['started'], [], []],) * 2)
         self.engine.remove_torrent([kept])
         self.until(lambda: secret == [['started', 'stopped'], [], []], 5, secret)
+        all_asked(second)  # Those that it has not asked yet.
         self.engine.claim(last.raw, file_index=0)
         all_asked(third)
         self.engine.shutdown()
-        self.assertEqual((first, third), ([['started', 'stopped']] * 3,) * 2)
+        self.assertEqual((first, second, third), ([['started', 'stopped']] * 3,) * 3)
 
     def test_a_full_disk_does_not_keep_the_clock_busy(self):
         self.start(self.big, Stranger(self, self.big, pace=0.01))
