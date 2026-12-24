@@ -358,6 +358,16 @@ def build_settings(
     return settings
 
 
+def _libraries():
+    """The files of libtorrent's library that this process has loaded, by device and number."""
+    try:
+        with open('/proc/self/maps') as maps:
+            # By the name of the file: Homebrew keeps Python's part in a folder called libtorrent-rasterbar.
+            return {tuple(line.split()[3:5]) for line in maps if line.rpartition('/')[2].startswith('libtorrent-rasterbar')}
+    except OSError:
+        return set()
+
+
 def open_session(settings):
     """A session of libtorrent that writes each block as it comes.
 
@@ -1048,12 +1058,18 @@ class ManagedTorrent:
         return self.target_for(file_index=file_index).metadata_dict(self, compact=compact)
 
 
+def _is_paused(st, mod=None):
+    """libtorrent 2.1 has no status.paused any more. The flag says the same in both."""
+    flags = getattr(st, 'flags', 0)
+    return bool(getattr(st, 'paused', False) or (flags and flags & (mod or lt).torrent_flags.paused))
+
+
 def _torrent_state(st, total_wanted=None, *, lt_module=None):
     """Map libtorrent torrent_status to a concise operational state string."""
     mod = _require_lt(lt_module)
     s = st.state
     states = mod.torrent_status.states
-    paused = bool(getattr(st, 'paused', False) or (getattr(st, 'flags', 0) & mod.torrent_flags.paused))
+    paused = _is_paused(st, mod)
     wanted_done = (total_wanted == 0) or (
         total_wanted is not None and int(st.total_wanted_done) >= total_wanted
     )
@@ -1449,7 +1465,13 @@ class LtEngine:
                     raise _swarm_missing
                 if not hasattr(_swarm, 'agreed'):
                     raise RuntimeError('built for an older spectre-lt, run build_native again')
-                _swarm.attach(self.session)
+                # A module that was built for 2.0 brings that along when Python has 2.1, and only knows its own.
+                if len(_libraries()) > 1:
+                    raise RuntimeError('built for another libtorrent, run build_native again')
+                try:
+                    _swarm.attach(self.session)
+                except TypeError as exc:  # Python's libtorrent has its library inside, and Boost knows the session as a stranger.
+                    raise RuntimeError('built for another libtorrent, run build_native again') from exc
                 settings = self.session.get_settings()
                 self._plain = {name: settings[name] for name in MANY_PEERS}
                 self.session.apply_settings(MANY_PEERS)
@@ -3280,6 +3302,8 @@ class LtEngine:
         self._unregister(mt)
         self.abandon_fn(row)
 
+    _quiet_until = 0.0  # when _supervise_loop may complain again
+
     def _supervise_loop(self):
         while not self.shutdown_ev.wait(0.5):
             try:
@@ -3328,7 +3352,7 @@ class LtEngine:
                     with mt.cond:
                         mt.last_status_poll = now
                         if mt.paused == was_paused:
-                            mt.paused = bool(st.paused)
+                            mt.paused = _is_paused(st)
                         if mt.seeding or mt.paused or not readers_live or dl['peers']:
                             mt.alone_at = now
                         alone = alone or now - mt.alone_at >= ALONE_SECONDS
@@ -3385,8 +3409,11 @@ class LtEngine:
                         if self._dht_nodes == 0:
                             self._spawn_bg(self._enter_dht, name='lt-dht-enter')
                         handle.force_dht_announce()
-                except Exception:
-                    continue
+                except Exception as exc:
+                    # A torrent may go away meanwhile. Anything else would stop the care for all of them without a word.
+                    if not mt.removed and now >= self._quiet_until:
+                        self._quiet_until = now + 60
+                        log.warning('LT look at %s skipped: %s: %s', mt.hash[:8], type(exc).__name__, exc)
 
             self._allow_utp(alone)
             self._reconcile_download_limits()
@@ -3820,7 +3847,7 @@ class LtEngine:
         self._apply_window(mt)
         try:
             st = handle.status()
-            if getattr(st, 'paused', False) and intent == 'play':
+            if intent == 'play' and _is_paused(st):
                 handle.resume()
                 with mt.cond:
                     mt.paused = False
@@ -3900,7 +3927,7 @@ class LtEngine:
             except Exception:
                 pass
         try:
-            if getattr(handle.status(), 'paused', False):
+            if _is_paused(handle.status()):
                 handle.resume()
                 with mt.cond:
                     mt.paused = False
@@ -4566,7 +4593,7 @@ class LtEngine:
             already_paused = False
             try:
                 st = handle.status()
-                already_paused = bool(getattr(st, 'paused', False) or (getattr(st, 'flags', 0) & lt.torrent_flags.paused))
+                already_paused = _is_paused(st)
             except Exception:
                 pass
             if not already_paused:

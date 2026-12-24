@@ -310,6 +310,18 @@ class StreamingPaths(unittest.TestCase):
         self.assertFalse(self.mt.window_dirty)
         self.assertEqual(self.mt.last_prios[0], 7)
 
+    def test_supervisor_says_when_it_cannot_look_at_a_torrent(self):
+        self.eng._last_ledger_retry = time.monotonic()
+        self.eng.ledger_retry_interval = 30
+        self.eng._refresh_network = self.eng._expire_boost = self.eng._allow_utp = Mock()
+        self.handle.status = Mock(side_effect=AttributeError('no such name'))
+        with patch.object(self.eng.shutdown_ev, 'wait', side_effect=[False, False, True]), \
+                self.assertLogs('spectre_lt.engine', 'WARNING') as said:
+            self.eng._supervise_loop()
+        self.assertEqual(self.handle.status.call_count, 2)
+        self.assertEqual(len(said.output), 1, said.output)
+        self.assertIn('no such name', said.output[0])
+
     def test_the_dht_is_entered_by_every_server_found_in_time(self):
         late = threading.Event()
         self.addCleanup(late.set)

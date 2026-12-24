@@ -126,7 +126,9 @@ setup() {
 default="0.2.0 unverified sequential"
 [[ $profile != bytes ]] || default="0.2.0 0.1.0 sequential unverified"
 read -ra engines <<< "${ENGINES:-$default}"
-for version in 0.1.0:356d0c7 0.2.0:e96a016 head:HEAD ${REFS:-}; do
+versions="0.1.0:356d0c7 0.2.0:e96a016 head:HEAD ${REFS:-}"
+[[ -z $OTHERS ]] || versions=head:HEAD  # The old ones do not take part there, and a fresh copy of the repository may not have them.
+for version in $versions; do
     mkdir "$work/${version%:*}"
     revision=$(git -C "$here/../.." rev-parse --verify "${version#*:}^{commit}")
     printf '%s\n' "$revision" > "$work/${version%:*}/revision.txt"

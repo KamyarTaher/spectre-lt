@@ -1,7 +1,8 @@
 """versions.py FILE...: spectre-lt with libtorrent 2.1 beside itself with 2.0, from the raw data.
 
 A file is .../others-<scene>-<pieces>-<part>/others.json. Behind each difference stands its range (95 % of the draws: first machines, then
-rounds). Level is a range that holds zero, or a difference under 0.03 s. A read that failed counts as the 60 seconds it was given."""
+rounds). Level is a range that holds zero, or a difference under 0.03 s. A read that failed counts as the 60 seconds it was given. After a
+start without data no jump was tried."""
 import collections
 import json
 import math
@@ -15,19 +16,17 @@ SCENES = {'home-1': 'Home line, 1 MiB pieces', 'home-16': 'Home line, 16 MiB pie
           'public-0.25': 'Real peers, Ubuntu image'}
 MARKS = '64 KiB', '1 MiB', '4 MiB'
 data = collections.defaultdict(lambda: collections.defaultdict(dict))  # scene, tool, (machine, round)
-wrong, failed, reads, broken = (collections.Counter() for _ in range(4))
+wrong, failed, dead = (collections.defaultdict(collections.Counter) for _ in range(3))  # scene and tool, then (machine, round)
 for name in sys.argv[1:]:
     folder = Path(name).parent
     scene = folder.name.removeprefix('others-').rpartition('-')[0]
     for row in json.loads(Path(name).read_text()):
-        key = scene, row['tool']
-        broken[key] += len(row['reads']) != 6
-        reads[key] += len(row['reads'])
-        failed[key] += sum(None in r['times'] for r in row['reads'])
-        wrong[key] += sum(not r['right'] and None not in r['times'] for r in row['reads'])
-        if len(row['reads']) == 6:
-            data[scene][row['tool']][str(folder), row['round']] = np.array(
-                [[LIMIT if t is None else t for t in r['times']] for r in row['reads']])
+        key, viewing = (scene, row['tool']), (str(folder), row['round'])
+        times = np.array([[LIMIT if t is None else t for t in r['times']] for r in row['reads']])
+        dead[key][viewing] += len(times) == 1
+        failed[key][viewing] += sum(None in r['times'] for r in row['reads'][1:])
+        wrong[key][viewing] += sum(not r['right'] and None not in r['times'] for r in row['reads'])
+        data[scene][row['tool']][viewing] = times
 
 
 def both(x):
@@ -53,13 +52,20 @@ def compare(mine, other, part):
 
 for scene in sorted(data, key=list(SCENES).index):
     tools = data[scene]
-    print(f'\n### {SCENES[scene]}\n\n{len({m for t in tools.values() for m, _ in t})} machines.\n')
-    print('| libtorrent | viewings |', ' | '.join(f'{kind}, {mark}' for kind in ('Start', 'Jump') for mark in MARKS), '| failed reads | wrong reads |')
-    print('| --- |' + ' ---: |' * 9)
-    for tool, rows in sorted(tools.items()):
-        cells = [both(np.concatenate([r[part] for r in rows.values()])) for part in (slice(0, 1), slice(1, 6))]
-        print(f'| {tool} | {len(rows)} |', ' | '.join(f'{c[0, i]:.2f} / {c[1, i]:.2f}' for c in cells for i in range(3)),
-              f'| {failed[scene, tool]} of {reads[scene, tool]} | {wrong[scene, tool]} |', f'{broken[scene, tool]} viewings broke off' if broken[scene, tool] else '')
+    print(f'\n### {SCENES[scene]}')
+    beside = {m for m, _ in tools['2.0']}  # The machines that measured the default writes of 2.1 had no 2.0. They get a table of their own.
+    for apart in (False, True):
+        taken = {tool: {key: r for key, r in rows.items() if (key[0] not in beside) == apart} for tool, rows in tools.items()}
+        taken = {tool: rows for tool, rows in taken.items() if rows}
+        if not taken:
+            continue
+        print(f'\nMachines: {len({m for rows in taken.values() for m, _ in rows})}\n')
+        print('| libtorrent | viewings |', ' | '.join(f'{kind}, {mark}' for kind in ('Start', 'Jump') for mark in MARKS), '| starts without data | failed jumps | wrong reads |')
+        print('| --- |' + ' ---: |' * 10)
+        for tool, rows in sorted(taken.items()):
+            cells = [both(np.concatenate([r[part] for r in rows.values()])) for part in (slice(0, 1), slice(1, 6))]
+            print(f'| {tool} | {len(rows)} |', ' | '.join(f'{c[0, i]:.2f} / {c[1, i]:.2f}' for c in cells for i in range(3)),
+                  '|', ' | '.join(str(sum(count[key] for key in rows)) for count in (dead[scene, tool], failed[scene, tool], wrong[scene, tool])), '|')
     for mine, other in (('2.1', '2.0'), ('2.1 unverified', '2.0 unverified'), ('2.1 default writes', '2.1'),
                         ('2.1 default writes unverified', '2.1 unverified')):
         if mine not in tools or other not in tools:

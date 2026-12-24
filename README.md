@@ -1,6 +1,6 @@
 # spectre-lt
 
-A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for instant-start, random-seek streaming. Feed it a `.torrent` file or magnet URI and read a SHA-1-verified seekable byte stream over a Unix domain socket or local `127.0.0.1` HTTP Range bridge.
+A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, built for instant-start, random-seek streaming. Feed it a `.torrent` file or magnet URI and read a SHA-1-verified seekable byte stream over a Unix domain socket or local `127.0.0.1` HTTP Range bridge.
 
 **Requirements:** Python >= 3.10. Client modules (`spectre_lt.config`, `spectre_lt.ledger`, `spectre_lt.stream`, `spectre_lt.torrent_id`) use only the Python standard library; `python3-libtorrent` (>= 2.0) is required only by the daemon process (`spectre-lt`).
 
@@ -14,8 +14,8 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 
 - Every address that a tracker or the DHT names is dialled at once. libtorrent stopped when one of them had refused, and went on up to a second later.
 - The first messages to a new peer leave at once. Before, they waited twice for the next tick of the upload limit.
-- A public torrent asks [all the trackers it names](#which-trackers-are-asked) at once, no longer one after the other. With seven trackers the first MiB came after 0.67 s instead of 1.16 s (48 starts each). Private torrents announce as before.
-- In [unverified reads](#4-unverified-reads-opt-in-faster-seeks), a block of zeros no longer waits for its hash when a second peer sends the same. The Linux Mint image begins with such blocks: its first MiB came after 0.68 s instead of 1.47 s (48 starts each).
+- A public torrent asks [all the trackers it names](#which-trackers-are-asked) at once, no longer one after the other. With seven trackers the first MiB came after 0.72 s instead of 1.26 s (88 starts each). Private torrents announce as before.
+- In [unverified reads](#4-unverified-reads-opt-in-faster-seeks), a block of zeros no longer waits for its hash when a second peer sends the same. The Linux Mint image begins with such blocks: its first MiB came after 0.72 s instead of 1.49 s (72 starts each).
 - Unverified reads no longer return a block that its peer has broken off in the middle. Before, about one read of 4 MiB in 1,700 did so with the Linux Mint image, now none of 8,775.
 
 [All the figures](benchmarks/OTHER-TOOLS.md#052-and-051-with-more-starts), also beside seedpipe and TorrServer.
@@ -180,7 +180,28 @@ sudo apt-get install -y g++ pkg-config python3-dev libtorrent-rasterbar-dev libb
 python3 -m spectre_lt.build_native
 ```
 
-It works with the libtorrent 2.0 packages of Debian and Ubuntu, and is part of the Docker image. The plugin reaches into libtorrent's own objects, and where things are in them depends on how the library was built. So it only runs with the very library it was built for and tried with. Run the command again after an upgrade of libtorrent or Python: until then the daemon works without it, and says so in its log. The same if it should ever fail while in use.
+It works on Linux with libtorrent 2.0 and 2.1, [equally fast](benchmarks/RESULTS.md#libtorrent-21-beside-20), and is part of the Docker image. libtorrent has to come with its headers:
+
+| libtorrent from | Version in December 2026 | What to install |
+| --- | --- | --- |
+| Debian, Ubuntu | 2.0 | as above. Debian has 2.1 in experimental |
+| Arch | 2.1 | `pacman -S gcc pkgconf boost libtorrent-rasterbar` |
+| Alpine 3.25 | 2.1 | `apk add g++ pkgconf python3-dev boost-dev py3-libtorrent-rasterbar libtorrent-rasterbar-dev` |
+| Fedora | 2.0 | `dnf install gcc-c++ pkgconf python3-devel boost-devel rb_libtorrent-devel rb_libtorrent-python3` |
+| Homebrew on Linux | 2.1 | `brew install libtorrent-rasterbar pkgconf`. Build with Homebrew's Python, and with `CPATH=$(brew --prefix)/include LIBRARY_PATH=$(brew --prefix)/lib` in front |
+| Source | 2.1 | see below |
+
+The wheels of PyPI (`pip install libtorrent`) do not work: they have the library inside and bring no headers. The daemon runs with them, without the native scheduler. To get 2.1 on Debian or Ubuntu, build it. That takes a few minutes:
+
+```bash
+sudo apt-get install -y cmake ninja-build g++ pkg-config python3-dev libboost-python-dev libssl-dev
+curl -fL https://github.com/arvidn/libtorrent/releases/download/v2.1.3/libtorrent-rasterbar-2.1.3.tar.gz | tar xz
+cd libtorrent-rasterbar-2.1.3
+cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -Dpython-bindings=ON -Dpython-install-system-dir=ON
+cmake --build build && sudo cmake --install build && sudo ldconfig
+```
+
+The plugin reaches into libtorrent's own objects, and where things are in them depends on how the library was built. So it only runs with the very library it was built for and tried with. Run the command again after an upgrade of libtorrent or Python: until then the daemon works without it, and says so in its log. The same if it should ever fail while in use.
 
 ### macOS
 - **Client-only native install (no libtorrent needed):** `LtPieceFile`, `RpcClient`, `HttpRangeBridge`, `Ledger`, and `torrent_id` are 100% Python stdlib and install natively into any Python >= 3.10 venv (`python3 -m venv .venv && . .venv/bin/activate && python -m pip install .`).
@@ -281,7 +302,7 @@ You can also pass `verified=False` for one `read()` or `chunks()` call. If playb
 - Bytes that are not written yet are never returned: the engine reads only blocks whose write libtorrent reported as complete, and refuses a range where the file has a hole.
 - Pieces shared with a neighbouring file always wait for their hash, because part of them may live in libtorrent's part file. `read_verified()` stays verified too.
 
-**Limits.** Without the [native scheduler](#native-scheduler-recommended), libtorrent requests the blocks of a piece from the first one. A seek that lands in the middle of a 16 MiB piece then still waits for the half before it. The gain also needs libtorrent 2.0: version 2.1 keeps a piece in memory until it is complete, so an unverified reader waits about as long as a verified one there.
+**Limits.** Without the [native scheduler](#native-scheduler-recommended), libtorrent requests the blocks of a piece from the first one. A seek that lands in the middle of a 16 MiB piece then still waits for the half before it. libtorrent 2.1 by default keeps a piece in memory until it is complete. The engine has it write each block at once, as 2.0 does.
 
 Block alerts are switched on only while an unverified reader waits, and for two seconds after.
 
@@ -372,8 +393,10 @@ Seconds until FFmpeg has decoded one picture, **median start / median far seek**
 
 Fifteen of them in their newest release, measured on 24 December 2026 with real peers and on simulated home lines, among them TorrServer, Stremio, webtorrent-cli, peerflix and rqbit. [All tables, losses and failures](benchmarks/OTHER-TOOLS.md), with the raw data and the scripts.
 
-- **Unverified**, spectre-lt was ahead in 995 of 1,008 comparisons, level in 13 and behind in none.
-- **With its default settings** it was ahead in 893, level in 45 and behind in 70. All 70 are against TorrServer and Stremio, nearly all with pieces of 4 MiB and more. Those two hand over data before they check it, and the default waits for the whole piece.
+- **Unverified**, spectre-lt was ahead in 995 of 1,008 comparisons, level in 13 and behind in none. These are not separate tests: the same starts and jumps are read six ways, and TorrServer and Stremio count twice, with two settings each.
+- **With its default settings** it was ahead in 893, level in 45 and behind in 70. All 70 are against TorrServer and Stremio, nearly all with pieces of 4 MiB and more. Those two hand over data of such pieces before they check it, and the default waits for the whole piece. Against programs that check first it was ahead in 794 of 816, level in 22 and behind in none.
+
+You can [repeat the comparison yourself](benchmarks/OTHER-TOOLS.md#how-to-repeat-it), in a fork on GitHub and without a machine of your own.
 
 ### Loopback benchmark
 
