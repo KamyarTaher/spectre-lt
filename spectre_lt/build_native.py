@@ -78,10 +78,20 @@ def compiler():
     return shlex.split(os.environ.get('CXX', 'c++'))
 
 
-def command(output, build_id, flags):
+def copies():
+    """Every spectre-lt that this Python finds.
+
+    After pip install, python3 -m in the folder of the source code finds the package there, but the command spectre-lt starts the
+    installed one. Both need the module.
+    """
+    found = [Path(entry or '.', 'spectre_lt').resolve() for entry in sys.path]
+    return list(dict.fromkeys([PACKAGE, *(folder for folder in found if (folder / 'build_native.py').is_file() and (folder / '_swarm.cpp').is_file())]))
+
+
+def command(output, build_id, flags, source=PACKAGE):
     major, minor = sys.version_info[:2]
     return [
-        *compiler(), '-O2', '-shared', '-fPIC', '-o', str(output), str(PACKAGE / '_swarm.cpp'),
+        *compiler(), '-O2', '-shared', '-fPIC', '-o', str(output), str(source / '_swarm.cpp'),
         f"-I{sysconfig.get_path('include')}", *shlex.split(flags), f'-DLIBRARY="{build_id}"',
         f'-lboost_python{major}{minor}', '-std=c++17',
     ]
@@ -99,7 +109,8 @@ def build(folder=PACKAGE):
     trial = folder / '_swarm_build' / 'spectre_lt'
     trial.mkdir(parents=True, exist_ok=True)
     try:
-        subprocess.run(command(trial / name, build_id, flags), check=True)
+        source = folder if (folder / '_swarm.cpp').is_file() else PACKAGE
+        subprocess.run(command(trial / name, build_id, flags, source), check=True)
         # A process of its own: a module that does not fit could take this one down with it.
         path = os.pathsep.join(filter(None, (str(trial), os.environ.get('PYTHONPATH'))))
         subprocess.run([sys.executable, '-c', TRY], check=True, env={**os.environ, 'PYTHONPATH': path}, timeout=60)
@@ -112,7 +123,8 @@ def build(folder=PACKAGE):
 def main(argv=None):
     argparse.ArgumentParser(prog='python3 -m spectre_lt.build_native', description=__doc__.partition(':')[0]).parse_args(argv)
     try:
-        print('Built', build())
+        for folder in copies():
+            print('Built', build(folder), flush=True)
     except (OSError, subprocess.SubprocessError) as exc:
         if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
             print(exc.stderr.strip(), file=sys.stderr)

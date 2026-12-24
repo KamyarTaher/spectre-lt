@@ -3,6 +3,8 @@
 Runs completely without python3-libtorrent installed by testing the pure scheduler,
 FileTarget/ManagedTorrent data structures, and mocked handle interactions.
 """
+import io
+import contextlib
 import os
 from pathlib import Path
 import shutil
@@ -460,6 +462,25 @@ class NativeModuleTests(unittest.TestCase):
             self.assertEqual(missing(), 'ModuleNotFoundError')
             (package / ('_swarm' + sysconfig.get_config_var('EXT_SUFFIX'))).write_bytes(b'no library')
             self.assertEqual(missing(), 'ImportError')
+
+    def test_it_is_built_for_the_installed_package_as_well(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            for name in ('checkout', 'site-packages', 'old'):
+                (root / name / 'spectre_lt').mkdir(parents=True)
+                (root / name / 'spectre_lt/build_native.py').touch()
+            for name in ('checkout', 'site-packages'):  # The old one had no native scheduler yet.
+                (root / name / 'spectre_lt/_swarm.cpp').touch()
+            here = root / 'checkout/spectre_lt'
+            path = [str(root / 'checkout'), str(root / 'nothing'), str(root / 'site-packages'), str(root / 'old'), str(root / 'site-packages')]
+            with patch.object(build_native, 'PACKAGE', here), patch.object(build_native.sys, 'path', path):
+                self.assertEqual(build_native.copies(), [here, root / 'site-packages/spectre_lt'])
+                with patch.object(build_native, 'build', side_effect=lambda folder: folder / 'module') as build, \
+                        contextlib.redirect_stdout(io.StringIO()) as said:
+                    build_native.main([])
+            both = [here, root / 'site-packages/spectre_lt']
+            self.assertEqual([call.args[0] for call in build.call_args_list], both)
+            self.assertEqual(said.getvalue().splitlines(), [f'Built {package / "module"}' for package in both])
 
     def test_it_is_not_built_for_libtorrent_2_1(self):
         with patch.object(build_native.subprocess, 'run', return_value=SimpleNamespace(stdout='2.1.3\n')) as run, \

@@ -8,6 +8,12 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 
 [Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
 
+## 0.5.3
+
+**If you followed the installation below with 0.5.0 to 0.5.2, `spectre-lt` probably runs without the [native scheduler](#native-scheduler-recommended).** `python3 -m spectre_lt.build_native` built it for the package in the folder of the source code, but the command `spectre-lt` starts the installed one. It now builds it for both. The Docker image was not affected.
+
+Install the new version, run `python3 -m spectre_lt.build_native` again and restart the daemon. Its log then says `Native scheduler in use`. Nothing else has changed.
+
 ## 0.5.2
 
 **A film with real peers starts sooner**, with the [native scheduler](#native-scheduler-recommended). In turns with 0.5.1 the first MiB of the Ubuntu image came after 0.90 s instead of 1.19 s, and in the slowest tenth of the starts after 1.30 s instead of 1.98 s (152 starts per version, with default settings). Jumps take about as long as before. On a simulated home line, where every peer is known from the beginning, nothing changed.
@@ -179,6 +185,8 @@ Starts and jumps are faster with it, most of all with large pieces and on a line
 sudo apt-get install -y g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev
 python3 -m spectre_lt.build_native
 ```
+
+The log of the daemon then says `Native scheduler in use`.
 
 It works with the libtorrent 2.0 packages of Debian and Ubuntu, and is part of the Docker image. The plugin reaches into libtorrent's own objects, and where things are in them depends on how the library was built. So it only runs with the very library it was built for and tried with. Run the command again after an upgrade of libtorrent or Python: until then the daemon works without it, and says so in its log. The same if it should ever fail while in use.
 
