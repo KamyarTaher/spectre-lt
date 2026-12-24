@@ -336,6 +336,43 @@ class NativeTests(unittest.TestCase):
         self.session.apply_settings({'upload_rate_limit': 500})  # Its requests alone are three times that.
         self.assertTrue(self.until(lambda: set(range(12)) <= self.finished.keys(), 5), self.finished)
 
+    def test_whom_a_tracker_names_is_dialled_at_once(self):
+        # libtorrent does so up to an allowance. Once somebody has refused, it wastes the rest, and all others wait for its next second.
+        named, answered = [], []
+
+        class Tracker(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                peers = b''.join(socket.inet_aton(ip) + struct.pack('>H', port) for ip, port in named)
+                answered.append(time.monotonic())
+                with contextlib.suppress(ConnectionError):
+                    self.wfile.write(b'd8:intervali1800e5:peers%d:%be' % (len(peers), peers))
+
+            def log_message(self, *args):
+                pass
+
+        tracker = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Tracker)
+        self.addCleanup(tracker.server_close)
+        self.addCleanup(tracker.shutdown)
+        threading.Thread(target=tracker.serve_forever, daemon=True).start()
+        with socket.create_server(('127.0.2.100', 0)) as server:
+            named.append(server.getsockname())  # Nobody is there any more.
+        self.client()
+        self.order(*self.whole(0, 4))
+        self.handle.add_tracker({'url': f'http://127.0.0.1:{tracker.server_port}/announce'})
+        self.assertTrue(self.until(lambda: answered, 5))
+        waited = []
+        for number in range(1, 9):
+            self.until(lambda: False, 0.3)  # Somewhere in its second.
+            with socket.create_server((f'127.0.2.{number}', 0)) as server:
+                server.settimeout(5)
+                named[1:] = [server.getsockname()]
+                self.handle.force_reannounce(0, -1, 1)
+                self.addCleanup(server.accept()[0].close)
+                waited.append(time.monotonic() - answered[-1])
+        self.assertLess(sorted(waited)[4], 0.1, waited)
+
     def test_a_download_limit_is_used_up(self):
         received = []
         for native in (False, True):

@@ -48,6 +48,7 @@
 #include <libtorrent/peer_connection_interface.hpp>
 #include <libtorrent/peer_request.hpp>
 #include <libtorrent/session.hpp>
+#include <libtorrent/torrent.hpp>
 #include <libtorrent/torrent_flags.hpp>
 #include <libtorrent/torrent_handle.hpp>
 #include <libtorrent/torrent_info.hpp>
@@ -132,6 +133,15 @@ struct peer_access : lt::peer_connection
 	// How many requests libtorrent's own picker wants to have under way at it.
 	static std::uint16_t& queue(lt::peer_connection& peer) { return peer.*(&peer_access::m_desired_queue_size); }
 };
+
+// So many addresses libtorrent may still dial at once, instead of on the next of its seconds. The member is private, but an
+// explicit instantiation may name it all the same.
+std::uint8_t& allowance(lt::torrent&);
+template <std::uint8_t lt::torrent::*member> struct allowance_of
+{
+	friend std::uint8_t& allowance(lt::torrent& t) { return t.*member; }
+};
+template struct allowance_of<&lt::torrent::m_connect_boost_counter>;
 
 struct range
 {
@@ -330,6 +340,17 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 			m = made;
 		});
 		return m;
+	}
+
+	// Whom the DHT or a tracker names, libtorrent dials at once, up to an allowance for each torrent. But as soon as one of
+	// them has refused, it wastes all that is left: that peer still counts as one to dial, and may not be dialled again yet.
+	// Hundreds of others then wait for the next of its seconds while a film opens. So each address brings its own allowance.
+	// How many connections there may be is for the engine to say.
+	void on_add_peer(lt::tcp::endpoint const&, lt::peer_source_flags_t, lt::add_peer_flags_t const flags) override
+	{
+		if (!reads || !(flags & lt::torrent_plugin::first_time)) return;
+		if (auto const t = handle.native_handle())
+			if (auto& left = allowance(*t); left < 255) ++left;
 	}
 
 	void on_piece_pass(lt::piece_index_t const piece) override
