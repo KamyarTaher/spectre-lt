@@ -473,6 +473,31 @@ class Libtorrent21Tests(unittest.TestCase):
         self.assertEqual(rows[0], rows[1])
         self.assertEqual([(row['status'], row['num_seeds'], row['msg']) for row in rows[0]], [(2, 7, ''), (4, 0, 'no'), (1, 0, '')])
 
+    def test_a_tracker_is_what_it_is_to_the_address_that_reaches_it(self):
+        # As both versions tell it with an address of IPv6 that has no way to the tracker. 2.0 also says outside what the first one met.
+        never = {'message': '', 'last_error': {'value': 0}, 'fails': 0, 'updating': False, 'scrape_complete': -1, 'start_sent': False}
+        no_way, works = {**never, 'last_error': {'value': 180}, 'fails': 1}, {**never, 'scrape_complete': 7, 'start_sent': True}
+        for outside in {}, no_way:
+            for states in (no_way, works), (works, no_way), (never, works):
+                told = [{'url': 'a', 'verified': True, **outside, 'endpoints': [{'info_hashes': [state, never]} for state in states]}]
+                row, = self.engine(SimpleNamespace(trackers=lambda told=told: told)).torrent_trackers('00')
+                self.assertEqual((row['status'], row['num_seeds']), (2, 7))
+            for states, status in ((no_way, no_way), 4), ((no_way, {**never, 'updating': True}), 3), ((never, no_way), 4):
+                told = [{'url': 'a', 'verified': False, **outside, 'endpoints': [{'info_hashes': [state, never]} for state in states]}]
+                row, = self.engine(SimpleNamespace(trackers=lambda told=told: told)).torrent_trackers('00')
+                self.assertEqual(row['status'], status)
+
+    def test_the_libraries_that_the_builder_finds(self):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, 'libtorrent.py').write_text('__version__ = "2.1.3.0"')
+            maps = Path(folder, 'maps')
+            maps.write_text('7f0-7f1 r-xp 0 08:01 11    /opt/my libs/libtorrent-rasterbar.so.2.1.3\n7f1-7f2 r-xp 0 08:01 12  /usr/lib/libboost_python314.so.1.92.0\n'
+                            '7f2-7f3 r--p 0 08:01 13  /usr/share/libtorrent-rasterbar-notes\n7f3-7f4 rw-p 0 00:00 0\n')
+            look = build_native.LOADED.replace('/proc/self/maps', str(maps))
+            self.assertIn(str(maps), look)
+            out = subprocess.run([sys.executable, '-c', look], cwd=folder, capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out.split('\n')[:3], ['2.1.3.0', '/opt/my libs/libtorrent-rasterbar.so.2.1.3', '/usr/lib/libboost_python314.so.1.92.0'])
+
     def test_the_disk_of_a_session(self):
         for bits, name in (64, 'mmap'), (32, 'posix'):
             params = SimpleNamespace(disk_io_constructor='')

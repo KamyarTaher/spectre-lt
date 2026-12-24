@@ -18,8 +18,8 @@ PACKAGE = Path(__file__).resolve().parent
 LOADED = """
 import libtorrent
 print(libtorrent.__version__)
-files = {line.split()[-1] for line in open('/proc/self/maps', errors='replace') if '/' in line}
-for name in 'libtorrent-rasterbar', 'libboost_python':
+files = {line[line.index('/'):].strip() for line in open('/proc/self/maps', errors='replace') if '/' in line}
+for name in 'libtorrent-rasterbar.so', 'libboost_python':
     print(next((file for file in files if file.rpartition('/')[2].startswith(name)), ''))
 """
 TRY = """

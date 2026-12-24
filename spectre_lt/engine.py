@@ -388,8 +388,16 @@ def open_session(settings):
 
 
 def _trackers(handle):
-    """What libtorrent knows of each tracker of a torrent. 2.1 only tells how it goes for each address of ours: take the first."""
-    return [{**((t.get('endpoints') or [{}])[0].get('info_hashes') or [{}])[0], **t}
+    """What libtorrent knows of each tracker of a torrent.
+
+    Each address of ours asks for itself, and one without a way to the tracker fails. So this is how it goes for the one that fares
+    best. 2.0 also tells it for the first, whatever that one says.
+    """
+    def fares(state):
+        failed = state.get('fails') or (state.get('last_error') or {}).get('value')
+        return 3 if state.get('start_sent') and not failed else 2 if state.get('updating') else 1 if failed else 0
+
+    return [{**t, **max((state for address in t.get('endpoints') or () for state in address.get('info_hashes') or ()), key=fares, default={})}
             for t in handle.trackers() if isinstance(t, dict)]
 
 

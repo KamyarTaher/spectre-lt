@@ -10,7 +10,7 @@ A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, bu
 
 ## 0.6.0
 
-**The [native scheduler](#native-scheduler-recommended) works with libtorrent 2.1**, so also on Arch, Alpine 3.25 and with Homebrew on Linux. [Installation](#linux) names the packages for each system. Between 2.0 and 2.1 we [measured no difference](benchmarks/RESULTS.md#libtorrent-21-beside-20).
+**The [native scheduler](#native-scheduler-recommended) works with libtorrent 2.1**, so also on Arch, Alpine 3.25 and with Homebrew on Linux. [Installation](#linux) names the packages for each system. Between 2.0 and 2.1 we [measured no difference](benchmarks/RESULTS.md#libtorrent-21-beside-20) that a viewer would notice.
 
 **`pip install libtorrent` gives 2.1 by now**, and the engine did not get along with it before, with or without the scheduler. If you use that one, update:
 
@@ -19,7 +19,7 @@ A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, bu
 - [Unverified reads](#4-unverified-reads-opt-in-faster-seeks) waited for whole pieces.
 - The state of the trackers and the seeding time were empty.
 
-With 2.0 films play as with 0.5.3. The daemon now says in its log when it cannot look after a torrent. Before, it kept that to itself.
+With 2.0 films play as with 0.5.3. With both, a tracker that answers at one of your addresses no longer counts as broken because another address cannot reach it. The daemon now says in its log when it cannot look after a torrent. Before, it kept that to itself.
 
 After the update, run `python3 -m spectre_lt.build_native` again.
 
@@ -215,7 +215,7 @@ With Homebrew, first tell the compiler where to look:
 export CPATH="$(brew --prefix)/include" LIBRARY_PATH="$(brew --prefix)/lib" PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig"
 ```
 
-The log of the daemon then says `Native scheduler in use`. The Docker image has it built in. It works on Linux with libtorrent 2.0 and 2.1, and we [measured no difference](benchmarks/RESULTS.md#libtorrent-21-beside-20) between the two.
+The log of the daemon then says `Native scheduler in use`. The Docker image has it built in. It works on Linux with libtorrent 2.0 and 2.1, and we [measured no difference](benchmarks/RESULTS.md#libtorrent-21-beside-20) between the two that a viewer would notice.
 
 The plugin reaches into libtorrent's own objects, and where things are in them depends on how the library was built. So it only runs with the very library it was built for and tried with. Run the command again after an upgrade of libtorrent or Python: until then the daemon works without it, and says so in its log. The same if it should ever fail while in use.
 
