@@ -614,7 +614,6 @@ class NativeTests(unittest.TestCase):
         self.client(self.seed())
         self.order(*self.whole(2, 4))
         self.assertTrue(self.until(lambda: {2, 3} <= self.finished.keys(), 8))
-        self.until(lambda: not self.handle.status().queued_for_checking, 0.3)
         with (self.folder / 'film.mkv').open('r+b') as file:
             file.seek(3 * MIB)
             file.write(bytes(MIB))
