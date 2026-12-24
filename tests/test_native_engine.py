@@ -774,6 +774,32 @@ class NativeEngineTests(unittest.TestCase):
         self.waits_for_the_hash(self.viewer(verified=False), 5)
         self.assertEqual(liar.requests().count((0, 5)), 2)
 
+    def test_who_comes_back_to_a_block_of_zeros_waits_for_an_answer_again(self):
+        def silent(peer, piece, block):
+            if block not in (1, 3, 63):
+                peer.give(piece, block)
+
+        others = [Stranger(self, self.blank, silent, has={0}) for _ in range(2)]
+        self.start(self.blank, *self.unhashed(), *others)
+        viewer = self.viewer(verified=False)
+        self.read(viewer, 0, BLOCK, 5)
+        limit = time.monotonic() + 0.3
+        with self.assertRaises(InterruptedError):
+            viewer.read(BLOCK, BLOCK, cancelled=lambda: time.monotonic() > limit)
+        time.sleep(1.7)
+        self.assertNotIn(0, self.mt.proof_only)
+
+        def speak():
+            for other in others:
+                if (0, 1) in other.requests():
+                    other.give(0, 1)
+
+        later = threading.Timer(0.3, speak)
+        later.start()
+        self.addCleanup(later.join)
+        self.read(viewer, BLOCK, BLOCK, 3)
+        self.assertNotIn(0, self.mt.proof_only)
+
     def test_readers_who_are_stopped_at_different_blocks_of_zeros_do_not_hold_each_other_up(self):
         def silent(*blocks):
             def answer(peer, piece, block):

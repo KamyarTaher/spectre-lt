@@ -1543,8 +1543,10 @@ try
 		std::lock_guard<std::mutex> lock(heard->mutex);
 		if (!look() && seconds > 0)
 		{
-			auto const [it, made] = heard->stops.emplace(where, steady::now());
-			first = made;
+			auto const now = steady::now();
+			auto const [it, made] = heard->stops.emplace(where, now);
+			first = made || now >= in(it->second, enough);
+			if (first) it->second = now;  // Or it was left there by a reader who has gone away.
 			last = in(it->second, enough);
 		}
 	}
