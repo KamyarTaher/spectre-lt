@@ -203,7 +203,7 @@ python -m pip install .
 ```
 
 ### Native scheduler (recommended)
-Starts and jumps are faster with it, most of all with large pieces and on a line that the swarm can fill, and hardly anything arrives twice. Compile it in the same environment:
+Starts and jumps are [faster with it](benchmarks/RESULTS.md#the-native-scheduler-beside-the-deadlines-of-libtorrent), most of all with large pieces and on a line that the swarm can fill, and hardly anything arrives twice. Compile it in the same environment:
 
 ```bash
 python -m spectre_lt.build_native

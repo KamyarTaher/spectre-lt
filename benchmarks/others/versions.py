@@ -1,4 +1,4 @@
-"""versions.py FILE...: spectre-lt with libtorrent 2.1 beside itself with 2.0, from the raw data.
+"""versions.py FILE...: spectre-lt beside itself, with libtorrent 2.1 and 2.0 or with and without its scheduler, from the raw data.
 
 A file is .../others-<scene>-<pieces>-<part>/others.json. Behind each difference stands its range (95 % of the draws: first machines, then
 rounds). Level is a range that holds zero, or a difference under 0.03 s. A read that failed counts as the 60 seconds it was given. After a
@@ -53,7 +53,7 @@ def compare(mine, other, part):
 for scene in sorted(data, key=list(SCENES).index):
     tools = data[scene]
     print(f'\n### {SCENES[scene]}')
-    beside = {m for m, _ in tools['2.0']}  # The machines that measured the default writes of 2.1 had no 2.0. They get a table of their own.
+    beside = {m for m, _ in tools.get('2.0', ())}  # The machines that measured the default writes of 2.1 had no 2.0. They get a table of their own.
     for apart in (False, True):
         taken = {tool: {key: r for key, r in rows.items() if (key[0] not in beside) == apart} for tool, rows in tools.items()}
         taken = {tool: rows for tool, rows in taken.items() if rows}
@@ -67,7 +67,8 @@ for scene in sorted(data, key=list(SCENES).index):
             print(f'| {tool} | {len(rows)} |', ' | '.join(f'{c[0, i]:.2f} / {c[1, i]:.2f}' for c in cells for i in range(3)),
                   '|', ' | '.join(str(sum(count[key] for key in rows)) for count in (dead[scene, tool], failed[scene, tool], wrong[scene, tool])), '|')
     for mine, other in (('2.1', '2.0'), ('2.1 unverified', '2.0 unverified'), ('2.1 default writes', '2.1'),
-                        ('2.1 default writes unverified', '2.1 unverified')):
+                        ('2.1 default writes unverified', '2.1 unverified'),
+                        ('2.1', '2.1 deadlines'), ('2.1 unverified', '2.1 deadlines unverified')):
         if mine not in tools or other not in tools:
             continue
         print(f'\n{mine} minus {other}, seconds:\n')
