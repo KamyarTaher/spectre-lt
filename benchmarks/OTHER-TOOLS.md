@@ -6,11 +6,15 @@ Measured on 2026-12-24 with spectre-lt v0.5.2 and the newest release of every ot
 
 - **spectre-lt unverified** is ahead in 995 of 1,008 comparisons, level in 13 and never behind.
 - **spectre-lt with its default settings** is ahead in 893, level in 45 and behind in 70. It checks every piece before it hands over any of it.
-  - All 70 are against TorrServer and Stremio, which hand over data before they check it. They are ahead with pieces of 4 MiB and more, and TorrServer also at the first 64 KiB with 1 MiB pieces. With 16 MiB pieces the first MiB after a jump takes spectre-lt 3.59 s, TorrServer 2.27 s and Stremio 1.46 s.
-  - Against the 13 programs that check first as well it is ahead in 746 of 768, level in 22 and never behind. One of them, distribyted, often gives nothing when a jump comes at once. With a second of silence before each jump it works, and then it was ahead of our default settings in 5 of 36 comparisons, all of them jumps on a simulated line: [see below](#with-a-second-between-hanging-up-and-jumping).
-- **Wrong bytes:** none in the 8,880 reads of all programs that brought data. Unverified reads can still bring some: [see below](#wrong-bytes).
+  - All 70 are against programs that hand over data before they check it: TorrServer, and Stremio with pieces larger than 512 KiB. They are ahead with pieces of 4 MiB and more, and TorrServer also at the first 64 KiB with 1 MiB pieces. With 16 MiB pieces the first MiB after a jump takes spectre-lt 3.59 s, TorrServer 2.27 s and Stremio 1.46 s.
+  - Against programs that check first as well it is ahead in 794 of 816, level in 22 and never behind. One of them, distribyted, often gives nothing when a jump comes at once. With a second of silence before each jump it works, and then it was ahead of our default settings in 5 of 36 comparisons, all of them jumps on a simulated line: [see below](#with-a-second-between-hanging-up-and-jumping).
+- **The 1,008 are not 1,008 separate tests.** The same starts and jumps are read six ways: 64 KiB, 1 MiB and 4 MiB, each by the median and the slowest tenth. TorrServer and Stremio count twice, with two settings each. And several programs are slow, so they are easy to be ahead of. The tables below say more than the count.
+- **Two more settings**, measured afterwards: the preset "performance" of TorrServer and the profile "fast" of Stremio. They change little. After a jump with real peers the first MiB came after 0.88 s with "performance", 0.91 s with the default beside it. With "fast" it came after 2.22 s, 1.38 s with the default. spectre-lt unverified is ahead of the two in 118 of 120 comparisons, level in 2 and never behind. [See below](#two-more-settings-on-machines-of-their-own).
+- **Wrong bytes:** none in the 8,862 reads of these series. Whoever hands over data before the check can still get some, as one read of TorrServer in a later series shows: [see below](#wrong-bytes).
 - **Real peers are not the same everywhere.** In the large series 15 starts of other programs with real peers got no data at all, all of them on seven of the twenty machines (6, 8, 12, 13, 14, 16 and 18). We do not know why. spectre-lt started on all twenty. Without those seven machines it is, unverified, ahead in 980 of 1,008, level in 28 and still never behind.
-- **One start of spectre-lt failed as well**, with default settings and real peers, in the series beside webtor: 1 of its 112 starts with real peers in this comparison.
+- **One start of spectre-lt failed as well**, with default settings and real peers, in the series beside webtor: 1 of its 56 such starts in these series, none of the 56 unverified ones.
+
+**Corrected on 2026-12-24:** this page first said that Stremio hands over data before the check in all scenes. It does so only with pieces larger than 512 KiB, which it cuts into parts of that size. Smaller ones, as in the Ubuntu image, it checks first. The figures are the same, only the grouping has changed. The two settings above and the notes on what the count means were added the same day, after two reviews.
 
 The day before we had measured the same with 0.5.0: [that page](https://github.com/KamyarTaher/spectre-lt/blob/v0.5.2/benchmarks/OTHER-TOOLS.md), with its raw data. More starts of 0.5.2 beside seedpipe and TorrServer are [further down](#052-and-051-with-more-starts).
 
@@ -32,8 +36,8 @@ Seconds from adding the torrent, or from the jump, until the first 64 KiB, 1 MiB
 | spectre-lt unverified | no | **0.67** / **1.23** | **0.86** / **1.56** | **1.79** / **2.36** | **0.25** / **0.52** | **0.53** / **0.78** | **1.29** / **1.50** | 0 of 20 | 0 of 100 |
 | TorrServer | no | 1.13 / 5.51 | 1.96 / 11.1 | 2.84 / 13.1 | **0.38** / 0.67 | 0.85 / 1.48 | 1.58 / 2.34 | 0 of 20 | 0 of 100 |
 | TorrServer streaming | no | 1.50 / 5.76 | 1.51 / 7.39 | 2.58 / 9.78 | 0.42 / 0.85 | 1.00 / 1.88 | 1.95 / 3.28 | 0 of 20 | 0 of 100 |
-| Stremio | no | 5.71 / 12.0 | 6.07 / 12.9 | 7.43 / 14.3 | 0.85 / 4.48 | 1.33 / 4.48 | 2.51 / 5.24 | 2 of 20 | 10 of 100 |
-| Stremio ultra fast | no | 5.96 / 8.32 | 8.40 / 10.6 | 10.5 / 13.2 | 1.59 / 2.39 | 2.04 / 3.10 | 4.10 / 5.99 | 0 of 20 | 0 of 100 |
+| Stremio | yes | 5.71 / 12.0 | 6.07 / 12.9 | 7.43 / 14.3 | 0.85 / 4.48 | 1.33 / 4.48 | 2.51 / 5.24 | 2 of 20 | 10 of 100 |
+| Stremio ultra fast | yes | 5.96 / 8.32 | 8.40 / 10.6 | 10.5 / 13.2 | 1.59 / 2.39 | 2.04 / 3.10 | 4.10 / 5.99 | 0 of 20 | 0 of 100 |
 | stream-server | yes | 3.42 / 13.0 | 13.8 / 23.3 | 29.6 / 38.5 | 11.5 / 17.8 | 14.3 / 22.8 | 18.0 / 27.1 | 0 of 20 | 0 of 100 |
 | rivulet-engine | yes | 4.45 / 7.31 | 5.12 / 7.31 | 7.24 / 37.6 | 2.48 / 6.21 | 4.73 / 10.4 | 11.5 / 21.5 | 1 of 20 | 0 of 100 |
 | seedpipe | yes | **0.87** / 1.87 | 1.55 / 2.44 | 2.31 / 4.01 | 1.82 / 4.37 | 3.89 / 5.49 | 5.43 / 7.22 | 0 of 20 | 0 of 100 |
@@ -56,8 +60,8 @@ Seconds from adding the torrent, or from the jump, until the first 64 KiB, 1 MiB
 | spectre-lt unverified | no | **0.23** / **0.24** | 0.54 / **0.56** | **1.12** / **1.13** | **0.25** / **0.34** | **0.48** / **0.54** | **1.16** / **1.22** | 0 of 12 | 0 of 60 |
 | TorrServer | no | 0.27 / 0.43 | 0.71 / 0.81 | 1.31 / 1.48 | 0.47 / 0.63 | 0.83 / 1.22 | 1.61 / 2.02 | 0 of 12 | 0 of 60 |
 | TorrServer streaming | no | **0.23** / 0.40 | 0.60 / 0.86 | 1.40 / 1.82 | 0.47 / 0.58 | 0.87 / 1.45 | 1.76 / 2.36 | 0 of 12 | 0 of 60 |
-| Stremio | no | 0.52 / 0.56 | 1.20 / 1.36 | 1.78 / 1.95 | 1.48 / 1.98 | 2.06 / 2.53 | 2.97 / 3.68 | 0 of 12 | 0 of 60 |
-| Stremio ultra fast | no | 0.52 / 0.58 | 1.20 / 1.30 | 1.77 / 2.02 | 1.43 / 2.06 | 2.03 / 2.33 | 2.98 / 3.61 | 0 of 12 | 0 of 60 |
+| Stremio | yes | 0.52 / 0.56 | 1.20 / 1.36 | 1.78 / 1.95 | 1.48 / 1.98 | 2.06 / 2.53 | 2.97 / 3.68 | 0 of 12 | 0 of 60 |
+| Stremio ultra fast | yes | 0.52 / 0.58 | 1.20 / 1.30 | 1.77 / 2.02 | 1.43 / 2.06 | 2.03 / 2.33 | 2.98 / 3.61 | 0 of 12 | 0 of 60 |
 | stream-server | yes | 2.44 / 7.47 | 6.15 / 12.2 | 9.90 / 33.3 | 5.49 / 11.1 | 6.83 / 14.7 | 8.11 / 24.6 | 0 of 12 | 0 of 60 |
 | rivulet-engine | yes | 1.29 / 1.88 | 1.41 / 2.04 | 3.13 / 3.51 | 1.97 / 4.24 | 6.82 / 11.2 | 9.08 / 16.3 | 0 of 12 | 0 of 60 |
 | seedpipe | yes | 0.70 / 0.76 | 0.84 / 0.96 | 2.02 / 2.19 | 0.55 / 0.90 | 0.93 / 1.55 | 2.13 / 2.58 | 0 of 12 | 0 of 60 |
@@ -146,6 +150,65 @@ Seconds from adding the torrent, or from the jump, until the first 64 KiB, 1 MiB
 | Elementum | yes | 16.2 / 17.2 | 16.2 / 17.2 | 16.2 / 17.2 | 11.2 / 13.3 | 11.2 / 13.3 | 11.2 / 14.4 | 0 of 12 | 0 of 60 |
 | Tribler | yes | 49.6 / 59.1 | 49.6 / 59.1 | 49.6 / 59.1 | 25.0 / 28.0 | 25.0 / 28.0 | 25.0 / 28.0 | 1 of 12 | 5 of 60 |
 
+### Two more settings, on machines of their own
+
+TorrServer has a third preset for this, "performance", with 100 connections. The Stremio app has a profile "fast" between its default and "ultra fast": 200 connections, a higher limit of speed, and no longer patience with a slow peer. We had left both out. So they were measured on the same day, in turns with spectre-lt and with the defaults of the two on 34 other machines. They are compared only with the spectre-lt of those machines and are not part of the 1,008.
+
+Real peers: the Ubuntu 26.04 desktop image, 256 KiB pieces, a line of 40 Mbit/s, 20 viewings with each:
+
+| Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt | yes | 0.59 / 1.09 | 0.83 / 1.24 | 1.61 / 2.38 | 0.38 / 0.59 | 0.63 / 0.81 | 1.31 / 1.51 | 0 of 20 | 0 of 100 |
+| spectre-lt unverified | no | 0.60 / **0.84** | 0.84 / **1.10** | 1.74 / **1.86** | **0.30** / **0.44** | **0.62** / 0.82 | **1.28** / 1.58 | 0 of 20 | 0 of 100 |
+| TorrServer | no | 0.91 / 2.56 | 1.65 / 4.38 | 3.16 / 6.31 | 0.40 / 0.64 | 0.91 / 1.45 | 1.79 / 2.27 | 0 of 20 | 0 of 100 |
+| TorrServer performance | no | 1.06 / 2.60 | 1.62 / 3.07 | 2.56 / 4.33 | 0.41 / 0.95 | 0.88 / 1.61 | 1.85 / 2.53 | 0 of 20 | 1 of 100 |
+| Stremio | yes | 5.91 / failed | 6.15 / failed | 7.67 / failed | 0.85 / failed | 1.38 / failed | 2.60 / failed | 3 of 20 | 15 of 100 |
+| Stremio fast | yes | 5.98 / 8.11 | 7.36 / 10.3 | 10.1 / 12.1 | 1.63 / 2.49 | 2.22 / 3.41 | 4.47 / 5.73 | 1 of 20 | 5 of 100 |
+
+Simulated home line, peers that come and go, 256 KiB pieces, 12 viewings with each:
+
+| Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt | yes | 0.26 / 0.27 | 0.52 / 0.59 | 1.12 / 1.25 | 0.34 / 0.49 | 0.52 / 0.63 | 1.21 / 1.31 | 0 of 12 | 0 of 60 |
+| spectre-lt unverified | no | **0.23** / **0.24** | 0.54 / **0.57** | 1.13 / 1.25 | **0.23** / **0.31** | **0.47** / **0.53** | **1.16** / **1.24** | 0 of 12 | 0 of 60 |
+| TorrServer | no | 0.33 / 0.43 | 0.70 / 0.80 | 1.36 / 1.60 | 0.45 / 0.61 | 0.84 / 1.12 | 1.68 / 2.13 | 0 of 12 | 0 of 60 |
+| TorrServer performance | no | 0.37 / 0.44 | 0.72 / 0.95 | 1.26 / 1.52 | 0.47 / 0.61 | 0.84 / 1.07 | 1.64 / 2.04 | 0 of 12 | 0 of 60 |
+| Stremio | yes | 0.52 / 0.55 | 1.20 / 1.27 | 1.79 / 1.89 | 1.55 / 2.01 | 2.15 / 2.58 | 2.95 / 3.47 | 0 of 12 | 0 of 60 |
+| Stremio fast | yes | 0.51 / 0.55 | 1.19 / 1.24 | 1.81 / 1.87 | 1.41 / 2.07 | 2.02 / 2.40 | 3.01 / 3.52 | 0 of 12 | 0 of 60 |
+
+Simulated home line, fourteen seeds, 1 MiB pieces, 12 viewings with each:
+
+| Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt | yes | 0.37 / 0.42 | 0.37 / 0.42 | 1.03 / 1.06 | 0.58 / 0.73 | 0.71 / 0.81 | 1.39 / 1.52 | 0 of 12 | 0 of 60 |
+| spectre-lt unverified | no | **0.21** / **0.22** | 0.40 / 0.47 | 1.06 / 1.09 | **0.25** / **0.30** | **0.47** / **0.53** | **1.16** / **1.21** | 0 of 12 | 0 of 60 |
+| TorrServer | no | **0.33** / **0.36** | 0.62 / 0.83 | 1.60 / 1.94 | **0.55** / **0.71** | 0.88 / 1.21 | 1.69 / 2.15 | 0 of 12 | 0 of 60 |
+| TorrServer performance | no | **0.23** / **0.34** | 0.54 / 0.81 | 1.58 / 1.93 | **0.57** / **0.71** | 0.87 / 1.42 | 1.63 / 1.98 | 0 of 12 | 0 of 60 |
+| Stremio | no | 0.43 / 0.46 | 0.71 / 0.74 | 2.21 / 2.23 | 1.32 / 1.74 | 1.56 / 2.15 | 2.32 / 2.69 | 0 of 12 | 0 of 60 |
+| Stremio fast | no | 0.43 / 0.50 | 0.71 / 0.72 | 2.21 / 2.23 | 1.27 / 1.39 | 1.50 / 1.62 | 2.19 / 2.23 | 0 of 12 | 0 of 60 |
+
+Simulated home line, fourteen seeds, 4 MiB pieces, 12 viewings with each:
+
+| Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt | yes | 1.02 / 1.03 | 1.02 / 1.03 | 1.02 / 1.03 | 1.02 / 1.17 | 1.09 / 1.83 | 1.93 / 2.13 | 0 of 12 | 0 of 60 |
+| spectre-lt unverified | no | **0.20** / **0.21** | **0.40** / **0.48** | 1.06 / 1.09 | **0.24** / **0.29** | **0.46** / **0.50** | **1.14** / **1.21** | 0 of 12 | 0 of 60 |
+| TorrServer | no | **0.27** / **0.37** | **0.46** / **0.64** | 1.37 / 2.12 | **0.92** / 1.17 | 1.27 / **1.74** | 2.03 / 2.54 | 0 of 12 | 0 of 60 |
+| TorrServer performance | no | **0.32** / **0.39** | **0.57** / **0.85** | 1.50 / 1.77 | **0.89** / 1.20 | 1.22 / **1.50** | 2.04 / 2.67 | 0 of 12 | 0 of 60 |
+| Stremio | no | **0.42** / **0.49** | **0.66** / **0.69** | 2.13 / 2.18 | 1.28 / 1.47 | 1.43 / 1.85 | 2.30 / 2.71 | 0 of 12 | 0 of 60 |
+| Stremio fast | no | **0.41** / **0.43** | **0.68** / **0.77** | 2.13 / 2.37 | 1.15 / 1.37 | 1.50 / **1.53** | 2.19 / 2.22 | 0 of 12 | 0 of 60 |
+
+Simulated home line, fourteen seeds, 16 MiB pieces, 12 viewings with each:
+
+| Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt | yes | 3.68 / 3.77 | 3.68 / 3.77 | 3.69 / 3.77 | 3.59 / 3.62 | 3.59 / 3.62 | 3.59 / 7.13 | 0 of 12 | 0 of 60 |
+| spectre-lt unverified | no | **0.20** / **0.20** | **0.40** / **0.46** | **1.06** / **1.10** | **0.24** / **0.29** | **0.46** / **0.50** | **1.12** / **1.18** | 0 of 12 | 0 of 60 |
+| TorrServer | no | **0.27** / **0.34** | **0.55** / **0.81** | **1.44** / **1.97** | **1.93** / **3.44** | **2.42** / 3.71 | **3.31** / **4.79** | 0 of 12 | 0 of 60 |
+| TorrServer performance | no | **0.19** / **0.37** | **0.48** / **0.84** | **1.40** / **1.77** | **1.89** / **3.37** | **2.21** / 3.68 | **3.12** / **4.72** | 0 of 12 | 0 of 60 |
+| Stremio | no | **0.46** / **0.49** | **0.64** / **0.68** | **2.08** / **2.10** | **1.18** / **1.47** | **1.42** / **1.61** | **2.32** / **2.71** | 0 of 12 | 0 of 60 |
+| Stremio fast | no | **0.45** / **0.50** | **0.65** / **0.73** | **2.08** / **2.12** | **1.26** / **1.37** | **1.51** / **1.53** | **2.19** / **2.21** | 0 of 12 | 0 of 60 |
+
 ### webtor, on machines of its own
 
 In the large series webtor did not start, because our script still asked for the image of its last release. So it was measured again a little later on the same day, in turns with spectre-lt on 22 other machines. It is compared only with the spectre-lt of those machines, and that spectre-lt counts nowhere else.
@@ -220,22 +283,24 @@ Simulated home line, fourteen seeds, 1 MiB pieces, 12 viewings with each:
 
 ### Wrong bytes
 
-None in any of the 8,880 reads that brought data, 1,056 of them unverified ones of spectre-lt, 336 with real peers.
+In the series above none in any of the 8,862 reads that brought data, 1,056 of them unverified ones of spectre-lt, 336 with real peers. In the series of the two more settings one of 2,424 was wrong, an unverified read of TorrServer with real peers.
 
 Reading before the check can bring them all the same. In the series with 0.5.0 it was 1 of 192 unverified reads with real peers. To find the cause we repeated this viewing 1,384 times on twelve machines and noted the sender of every block. 31 of 8,304 unverified reads were wrong, with the native scheduler and without it. Each wrong block was a whole one of 16 KiB, all zeros, and its piece failed its hash right afterwards. On each machine one single peer had sent all of them. A small client without libtorrent and without our code then asked that peer again: it sent zeros for all 95 wrong blocks and for 93 others of the same pieces, while other peers sent the right data for them. So that peer offers data which its file does not hold.
 
-Verified reads, the default of spectre-lt, never hand over such a block. In unverified reads a block of zeros now waits for its hash, or for a second peer that sends the same. A block that its peer has broken off in the middle waits too, [see below](#broken-blocks). A peer that sends other wrong data can still reach an unverified reader. The other programs with "no" under "checks first" had no wrong read here, but they take the same risk.
+Verified reads, the default of spectre-lt, never hand over such a block. In unverified reads a block of zeros now waits for its hash, or for a second peer that sends the same. A block that its peer has broken off in the middle waits too, [see below](#broken-blocks). A peer that sends other wrong data can still reach an unverified reader. The other programs with "no" under "checks first" take the same risk.
 
 ## Ahead, level or behind
 
-One comparison is one scene, start or jump, one of the three amounts, median or slowest tenth. "Level" means that the difference is within the noise (95 % of 20,000 random draws of whole viewings) or smaller than 0.03 s.
+One comparison is one scene, start or jump, one of the three amounts, median or slowest tenth. "Level" means that the difference is within the noise (95 % of 20,000 random draws of whole viewings) or smaller than 0.03 s. The viewings of one machine are alike, so the table at the end of this section also gives the count when machines are drawn first and then rounds on them.
 
 | Program | checks before it hands over | against spectre-lt (default): ahead, level, behind | against spectre-lt --unverified: ahead, level, behind |
 | --- | --- | ---: | ---: |
 | TorrServer | no | 32, 8, 20 | 56, 4, 0 |
 | TorrServer streaming | no | 29, 14, 17 | 56, 4, 0 |
-| Stremio | no | 43, 1, 16 | 60, 0, 0 |
-| Stremio ultra fast | no | 43, 0, 17 | 60, 0, 0 |
+| TorrServer performance | no | 35, 6, 19 | 58, 2, 0 |
+| Stremio | up to 512 KiB | 43, 1, 16 | 60, 0, 0 |
+| Stremio fast | up to 512 KiB | 42, 1, 17 | 60, 0, 0 |
+| Stremio ultra fast | up to 512 KiB | 43, 0, 17 | 60, 0, 0 |
 | stream-server | yes | 60, 0, 0 | 60, 0, 0 |
 | rivulet-engine | yes | 60, 0, 0 | 60, 0, 0 |
 | seedpipe | yes | 56, 4, 0 | 58, 2, 0 |
@@ -251,7 +316,7 @@ One comparison is one scene, start or jump, one of the three amounts, median or 
 | webtor | yes | 54, 6, 0 | 60, 0, 0 |
 | distribyted, 1 s pause | yes | 30, 1, 5 | 36, 0, 0 |
 
-### Where spectre-lt is behind: 75
+### Where spectre-lt is behind: 111
 
 **spectre-lt against TorrServer** (20)
 
@@ -296,6 +361,28 @@ One comparison is one scene, start or jump, one of the three amounts, median or 
 - home line, 16 MiB pieces, jump, first 4 MiB, median: 3.60 against 2.93 s
 - home line, 16 MiB pieces, jump, first 4 MiB, slowest tenth: 7.13 against 4.53 s
 
+**spectre-lt against TorrServer performance** (19)
+
+- home line, 1 MiB pieces, start, first 64 KiB, median: 0.37 against 0.23 s
+- home line, 1 MiB pieces, start, first 64 KiB, slowest tenth: 0.42 against 0.34 s
+- home line, 4 MiB pieces, start, first 64 KiB, median: 1.02 against 0.32 s
+- home line, 4 MiB pieces, start, first 64 KiB, slowest tenth: 1.03 against 0.39 s
+- home line, 4 MiB pieces, start, first 1 MiB, median: 1.02 against 0.57 s
+- home line, 4 MiB pieces, start, first 1 MiB, slowest tenth: 1.03 against 0.85 s
+- home line, 4 MiB pieces, jump, first 64 KiB, median: 1.02 against 0.89 s
+- home line, 4 MiB pieces, jump, first 1 MiB, slowest tenth: 1.83 against 1.50 s
+- home line, 16 MiB pieces, start, first 64 KiB, median: 3.68 against 0.19 s
+- home line, 16 MiB pieces, start, first 64 KiB, slowest tenth: 3.77 against 0.37 s
+- home line, 16 MiB pieces, start, first 1 MiB, median: 3.68 against 0.48 s
+- home line, 16 MiB pieces, start, first 1 MiB, slowest tenth: 3.77 against 0.84 s
+- home line, 16 MiB pieces, start, first 4 MiB, median: 3.69 against 1.40 s
+- home line, 16 MiB pieces, start, first 4 MiB, slowest tenth: 3.77 against 1.77 s
+- home line, 16 MiB pieces, jump, first 64 KiB, median: 3.59 against 1.89 s
+- home line, 16 MiB pieces, jump, first 64 KiB, slowest tenth: 3.62 against 3.37 s
+- home line, 16 MiB pieces, jump, first 1 MiB, median: 3.59 against 2.21 s
+- home line, 16 MiB pieces, jump, first 4 MiB, median: 3.59 against 3.12 s
+- home line, 16 MiB pieces, jump, first 4 MiB, slowest tenth: 7.13 against 4.72 s
+
 **spectre-lt against Stremio** (16)
 
 - home line, 4 MiB pieces, start, first 64 KiB, median: 1.02 against 0.41 s
@@ -314,6 +401,26 @@ One comparison is one scene, start or jump, one of the three amounts, median or 
 - home line, 16 MiB pieces, jump, first 1 MiB, slowest tenth: 3.62 against 1.68 s
 - home line, 16 MiB pieces, jump, first 4 MiB, median: 3.60 against 2.29 s
 - home line, 16 MiB pieces, jump, first 4 MiB, slowest tenth: 7.13 against 2.72 s
+
+**spectre-lt against Stremio fast** (17)
+
+- home line, 4 MiB pieces, start, first 64 KiB, median: 1.02 against 0.41 s
+- home line, 4 MiB pieces, start, first 64 KiB, slowest tenth: 1.03 against 0.43 s
+- home line, 4 MiB pieces, start, first 1 MiB, median: 1.02 against 0.68 s
+- home line, 4 MiB pieces, start, first 1 MiB, slowest tenth: 1.03 against 0.77 s
+- home line, 4 MiB pieces, jump, first 1 MiB, slowest tenth: 1.83 against 1.53 s
+- home line, 16 MiB pieces, start, first 64 KiB, median: 3.68 against 0.45 s
+- home line, 16 MiB pieces, start, first 64 KiB, slowest tenth: 3.77 against 0.50 s
+- home line, 16 MiB pieces, start, first 1 MiB, median: 3.68 against 0.65 s
+- home line, 16 MiB pieces, start, first 1 MiB, slowest tenth: 3.77 against 0.73 s
+- home line, 16 MiB pieces, start, first 4 MiB, median: 3.69 against 2.08 s
+- home line, 16 MiB pieces, start, first 4 MiB, slowest tenth: 3.77 against 2.12 s
+- home line, 16 MiB pieces, jump, first 64 KiB, median: 3.59 against 1.26 s
+- home line, 16 MiB pieces, jump, first 64 KiB, slowest tenth: 3.62 against 1.37 s
+- home line, 16 MiB pieces, jump, first 1 MiB, median: 3.59 against 1.51 s
+- home line, 16 MiB pieces, jump, first 1 MiB, slowest tenth: 3.62 against 1.53 s
+- home line, 16 MiB pieces, jump, first 4 MiB, median: 3.59 against 2.19 s
+- home line, 16 MiB pieces, jump, first 4 MiB, slowest tenth: 7.13 against 2.21 s
 
 **spectre-lt against Stremio ultra fast** (17)
 
@@ -343,7 +450,7 @@ One comparison is one scene, start or jump, one of the three amounts, median or 
 - home line, 1 MiB pieces, jump, first 64 KiB, slowest tenth: 0.75 against 0.68 s
 - home line, 1 MiB pieces, jump, first 1 MiB, slowest tenth: 0.78 against 0.70 s
 
-<details><summary>Where spectre-lt is level: 59</summary>
+<details><summary>Where spectre-lt is level: 68</summary>
 
 **spectre-lt against TorrServer** (8)
 
@@ -373,9 +480,22 @@ One comparison is one scene, start or jump, one of the three amounts, median or 
 - home line, 4 MiB pieces, jump, first 1 MiB, slowest tenth: 1.83 against 1.60 s
 - home line, 4 MiB pieces, jump, first 4 MiB, median: 1.94 against 2.02 s
 
+**spectre-lt against TorrServer performance** (6)
+
+- real peers, jump, first 64 KiB, median: 0.38 against 0.41 s
+- peers that come and go, start, first 64 KiB, median: 0.26 against 0.37 s
+- home line, 1 MiB pieces, jump, first 64 KiB, median: 0.58 against 0.57 s
+- home line, 1 MiB pieces, jump, first 64 KiB, slowest tenth: 0.73 against 0.71 s
+- home line, 4 MiB pieces, jump, first 64 KiB, slowest tenth: 1.17 against 1.20 s
+- home line, 4 MiB pieces, jump, first 4 MiB, median: 1.93 against 2.04 s
+
 **spectre-lt against Stremio** (1)
 
 - home line, 4 MiB pieces, jump, first 1 MiB, slowest tenth: 1.83 against 1.63 s
+
+**spectre-lt against Stremio fast** (1)
+
+- home line, 4 MiB pieces, jump, first 4 MiB, slowest tenth: 2.13 against 2.22 s
 
 **spectre-lt against seedpipe** (4)
 
@@ -432,6 +552,11 @@ One comparison is one scene, start or jump, one of the three amounts, median or 
 - peers that come and go, start, first 1 MiB, median: 0.54 against 0.60 s
 - home line, 1 MiB pieces, start, first 64 KiB, median: 0.20 against 0.32 s
 
+**spectre-lt unverified against TorrServer performance** (2)
+
+- home line, 1 MiB pieces, start, first 64 KiB, median: 0.21 against 0.23 s
+- home line, 16 MiB pieces, start, first 64 KiB, median: 0.20 against 0.19 s
+
 **spectre-lt unverified against seedpipe** (2)
 
 - real peers, start, first 64 KiB, median: 0.67 against 0.87 s
@@ -448,6 +573,17 @@ One comparison is one scene, start or jump, one of the three amounts, median or 
 
 </details>
 
+**All programs together**, without the series with a pause and the two more settings (ahead, level, behind):
+
+| Against | Draws | spectre-lt (default) | spectre-lt --unverified |
+| --- | --- | ---: | ---: |
+| all | whole viewings, as above | 893, 45, 70 | 995, 13, 0 |
+| all | machines first, then rounds on them | 892, 47, 69 | 989, 19, 0 |
+| those that check first | whole viewings, as above | 794, 22, 0 | 811, 5, 0 |
+| those that check first | machines first, then rounds on them | 794, 22, 0 | 810, 6, 0 |
+| those that do not | whole viewings, as above | 99, 23, 70 | 184, 8, 0 |
+| those that do not | machines first, then rounds on them | 98, 25, 69 | 179, 13, 0 |
+
 ## Failures
 
 Reads that did not get their 4 MiB within 60 seconds. After a start without any data no jump was tried, and its five jumps count as failed in the tables.
@@ -461,6 +597,9 @@ Reads that did not get their 4 MiB within 60 seconds. After a start without any 
 - distribyted, real peers: 46 jumps with no data at all, 1 start without the metadata
 - BitPlay, real peers: 5 starts without the metadata
 - Elementum, real peers: 1 jump with 64 KiB but not the first MiB
+- TorrServer performance (beside the two more settings), real peers: 1 jump with wrong bytes
+- Stremio (beside the two more settings), real peers: 3 starts with no data at all
+- Stremio fast (beside the two more settings), real peers: 1 start with no data at all
 - spectre-lt (beside webtor), real peers: 1 start with no data at all
 - webtor, real peers: 3 starts with no data at all
 - rqbit, peers that come and go: 1 jump with 64 KiB but not the first MiB, 3 jumps with the first MiB but not all four, 1 start with the first MiB but not all four
@@ -482,8 +621,10 @@ Reads that did not get their 4 MiB within 60 seconds. After a start without any 
 | spectre-lt unverified | 0.5.2 | 2026-12-24 | MIT | no | `--unverified` |
 | TorrServer | MatriX.152 | 2026-11-27 | GPL-3.0 | no |  |
 | TorrServer streaming | MatriX.152 | 2026-11-27 | GPL-3.0 | no | the preset "streaming" of its makers |
-| Stremio | server 4.24.0 | 2026-12-17 | closed | no | the server of the desktop app and of the Docker image, with the Node.js of that image |
-| Stremio ultra fast | server 4.24.0 | 2026-12-17 | closed | no | the profile "ultra fast" from the settings of the app |
+| TorrServer performance | MatriX.152 | 2026-11-27 | GPL-3.0 | no | the preset "performance" of its makers |
+| Stremio | server 4.24.0 | 2026-12-17 | closed | up to 512 KiB | the server of the desktop app and of the Docker image, with the Node.js of that image |
+| Stremio fast | server 4.24.0 | 2026-12-17 | closed | up to 512 KiB | the profile "fast" from the settings of the app |
+| Stremio ultra fast | server 4.24.0 | 2026-12-17 | closed | up to 512 KiB | the profile "ultra fast" from the settings of the app |
 | stream-server | 0.1.8 | 2026-06-28 | MIT | yes | a free server for the Stremio apps |
 | rivulet-engine | 0.37.0 | 2026-12-21 | MIT | yes | the server of a Kodi add-on |
 | seedpipe | 1.5.1 | 2026-12-22 | Apache-2.0 | yes |  |
@@ -506,7 +647,9 @@ Reads that did not get their 4 MiB within 60 seconds. After a start without any 
 | spectre-lt unverified | the same with `--unverified` | the same | `--unverified`, its option to hand over data before the check | |
 | TorrServer | `TorrServer --ip 127.0.0.1 --port 8090 --path <folder>` | `POST /torrent/upload`, `/stream/<name>?link=<hash>&index=1&play` | nothing | |
 | TorrServer streaming | the same | the same | its own preset "streaming" (`server/tgbot/admin_preset.go`): `CacheSize` 256 MiB, `PreloadCache` 75, `ReaderReadAHead` 95, `ConnectionsLimit` 50, `ResponsiveMode` on | |
+| TorrServer performance | the same | the same | its own preset "performance" from the same file: `CacheSize` 512 MiB, `PreloadCache` 95, `ReaderReadAHead` 100, `ConnectionsLimit` 100, `TorrentDisconnectTimeout` 60, `ResponsiveMode` on | |
 | Stremio | `node server.js` with `NO_CORS=1 CASTING_DISABLED=1`, as its Docker image starts it | `POST /create` with the .torrent, `/<hash>/0` | nothing | |
+| Stremio fast | the same | the same | the profile "fast" of the app: `btMaxConnections` 200, `btDownloadSpeedSoftLimit` 4 MiB/s, `btDownloadSpeedHardLimit` 37.5 MiB/s, `btHandshakeTimeout` 20 s, `btRequestTimeout` 4 s, `btMinPeersForStable` 10 | |
 | Stremio ultra fast | the same | the same | the profile "ultra fast" of the app: `btMaxConnections` 400, `btDownloadSpeedSoftLimit` 8 MiB/s, `btDownloadSpeedHardLimit` 75 MiB/s, `btHandshakeTimeout` 25 s, `btRequestTimeout` 6 s, `btMinPeersForStable` 10 | |
 | stream-server | `stream-server --no-tray` | `POST /create` with the .torrent, `/<hash>/0` | `--no-tray`, there is no desktop | |
 | rivulet-engine | `rivulet-engine` with `BIND_ADDRESS=127.0.0.1` | `POST /create` with the .torrent, `/<hash>/0` | nothing | |
@@ -522,7 +665,7 @@ Reads that did not get their 4 MiB within 60 seconds. After a start without any 
 | Tribler | `run_tribler.py -s` from its sources, with Python 3.13 | `PUT /api/downloads?anon_hops=0` with the .torrent, `/api/downloads/<hash>/stream/0` | `anon_hops=0`, without its anonymous network, which is slower by design. In the lab `dht_readiness_timeout` 0, or it would wait 30 s for a DHT that is not there | real peers: there it looks up other people's torrents by itself |
 | webtor | its image `ghcr.io/webtor-io/self-hosted:2.2.4` with podman | `POST /api/v1/resource` with the .torrent, then the address of the export "download", which its Stremio add-on uses as well | in the lab `ALLOW_LOCAL_NETWORKS=true`, because the tracker is in a local network | |
 
-"Nothing" means the defaults. Addresses, ports and folders were set where a program needs them, so that it listens on the local address only and writes into a folder of its own. We looked for settings that the makers offer for streaming and found one for TorrServer and one for Stremio. Both are measured as rows of their own.
+"Nothing" means the defaults. Addresses, ports and folders were set where a program needs them, so that it listens on the local address only and writes into a folder of its own. We looked for settings that the makers offer for streaming. TorrServer has two and Stremio two. All four are measured as rows of their own.
 
 ## How it is measured
 
@@ -530,7 +673,9 @@ Reads that did not get their 4 MiB within 60 seconds. After a start without any 
 - An address that is not there yet, or an error, is asked again 20 times a second. A connection that ends early is taken up again where it ended.
 - All programs run in turn on the same machine and line, in a new random order each round. Each one starts in an empty folder.
 - Between two programs every peer in the lab drops the connections of the last one. Before we did that, WebTorrent sometimes started half a minute late, but only after two programs that had left connections open.
-- The bytes that arrived are compared with the film, up to the 4 MiB.
+- **Jumps follow each other at once.** A program that loads the rest of the film beside the reader can already have the next place. That was so in 47 jumps, all of rqbit or stream-server. They count as they are.
+- A read is given 60 seconds. What comes later does not count. One that hangs can take a little longer to be given up.
+- The bytes that arrived are compared with the film, up to the 4 MiB. A read with wrong bytes counts as failed.
 - **Simulated home line:** the lab of `benchmarks/swarm`, 40 Mbit/s with 100 ms of buffer and fourteen peers. The torrent is a public one here, because some programs take magnet links only, and peers give no metadata for private torrents. There is no internet and so no DHT.
 - **Real peers:** the Ubuntu 26.04 desktop image, behind a line of 40 Mbit/s with 100 ms of buffer. Twenty machines with one viewing of each program, because each machine is another place on the internet.
 - Only legal files, only GitHub's machines (Ubuntu 26.04, 4 threads).
@@ -545,13 +690,13 @@ What the figures do not show:
 
 We looked at the log and at the code of each program with a surprisingly bad result. This is how they work:
 
-- **rqbit** gives a whole piece to one peer. Another one takes it over only after ten times as long as that peer usually needs, or three times when there is nothing else to do. A slow peer can so hold the piece that the viewer is waiting for.
+- **rqbit** downloads the whole file and streams beside that, it has no mode for streaming alone. In a viewing with real peers it loaded 1.6 GiB, spectre-lt 36 MiB. It gives a whole piece to one peer. Another one takes it over only after ten times as long as that peer usually needs, or three times when there is nothing else to do. A slow peer can so hold the piece that the viewer is waiting for.
 - **Torrest** asks for the next 1 % of the film at once, 17 MiB in the lab and 62 MiB of the Ubuntu image. The first part arrives together with the rest.
 - **stream-server** asks for up to 32 pieces at once after a jump and downloads the rest of the film beside them.
 - **rivulet-engine** loads the end of the film at the same time as the start, and the rest of the film beside the reader.
 - **Tribler** loads the first 5 MiB and the last MiB before it gives out anything, and looks once a second whether data is there.
 - **Elementum** buffers before it gives out the address.
-- **distribyted** has one reader for all requests of a film. When a player hangs up and asks for another place at once, closing the old request can close the new one too, and that one never gets an answer. With a second in between it always worked. A small table of its own shows that, and spectre-lt gets the same second there.
+- **distribyted** has one reader for all requests of a film. When a player hangs up and asks for another place at once, closing the old request can close the new one too, and that one never gets an answer. With a second in between it always worked. A small table of its own shows that, and spectre-lt gets the same second there. In the lab, which has no internet, it also writes a log of up to 4 GB in one viewing. That costs time which it would not lose at home.
 
 ## Left out, and why
 
@@ -640,7 +785,7 @@ The runs on GitHub are 51498150073 and 51506262549 (Ubuntu), 51501249000 (withou
 2. Open **Actions** in your fork and switch the workflows on.
 3. Choose **Compare with other programs**, then **Run workflow**.
 
-It starts with TorrServer and Stremio, two viewings of each program on four machines for each of the five scenes. DURATION You can name other programs or `all`, and ask for more machines and rounds. The tables and the list of who is ahead then stand on the page of the run, and the raw data can be downloaded there. More viewings give a clearer answer: with few of them much counts as level. Please tell us in an [issue](https://github.com/KamyarTaher/spectre-lt/issues) when your figures differ from ours.
+It starts with TorrServer and Stremio, two viewings of each program and setting on four machines for each of the five scenes. That took us 15 minutes. You can name other programs, or `all`, and ask for more machines and rounds. They are the same for every scene, unlike ours below. Tribler is left out with real peers, and distribyted gets the series with a pause as well. The tables and the list of who is ahead then stand on the page of the run, and the raw data can be downloaded there. More viewings give a clearer answer: with few of them much counts as level. Please tell us in an [issue](https://github.com/KamyarTaher/spectre-lt/issues) when your figures differ from ours.
 
 **From our raw data, or on a machine of your own:**
 
@@ -651,7 +796,7 @@ python3 benchmarks/others/tables.py benchmarks/others/runs/*/others.json
 python3 benchmarks/others/compare.py benchmarks/others/runs/*/others.json    # needs numpy
 ```
 
-The scripts are in `others`. To measure again, on a GitHub machine or on your own Ubuntu with what RESULTS.md asks for, and Go, Node.js and podman for all of the programs:
+The scripts are in `others`. To measure again, on a GitHub machine or on an Ubuntu of your own that you can throw away afterwards (`line.sh` leaves a network behind, and Tribler needs the Python of GitHub's machines) with what RESULTS.md asks for, and Go, Node.js and podman for all of the programs:
 
 ```bash
 bash benchmarks/others/install.sh            # all programs in the versions of the table, or name some: torrserver stremio ...
@@ -679,7 +824,9 @@ The runs on GitHub, all of them on v0.5.2 (f4edab0):
 | Home line, 1, 4 and 16 MiB pieces | 6 for each | 2 | 51543451770 |
 | With a pause, in the lab | 1 for each of two scenes | 12 | 51543451770 |
 | With a pause, real peers | 2 | 8 | 51543451770 |
+| Two more settings, in the lab | 6 for each of four scenes | 2 | 51580797606 |
+| Two more settings, real peers | 10 | 2 | 51580797606 |
 | webtor, in the lab | 3 for each of four scenes | 4 | 51561764703 |
 | webtor, real peers | 10 | 2 | 51561764703 |
 
-The rows of webtor in the first run are its failed starts, and three viewings with its last release. The scripts leave them out.
+The rows of webtor in the first run are its failed starts, and three viewings with its last release. The scripts leave them out. The machines of the two more settings have the numbers 61 to 70, those of webtor 71 to 80, and those with a pause 81 and 82.

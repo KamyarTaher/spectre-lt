@@ -8,12 +8,12 @@ import math
 import site
 import sys
 
-from raw import PAUSE, SCENE, load
+from raw import PAUSE, SCENE, checks_first, load
 sys.path.append(site.getusersitepackages())
 import numpy as np
 
 LIMIT, DRAWS = 60., 20000
-UNCHECKED = {'spectre-lt unverified', 'TorrServer', 'TorrServer streaming', 'Stremio', 'Stremio ultra fast'}  # hand data over before its piece has been checked
+LATER = 'TorrServer performance', 'Stremio fast'  # What counts from the series of the two more settings. The other programs there are only for comparison.
 MODES = 'spectre-lt', 'spectre-lt unverified'
 slot = lambda n: math.ceil(.9 * n) - 1
 pick = {'median': lambda v: (v[..., (v.shape[-1] - 1) // 2] + v[..., v.shape[-1] // 2]) / 2, 'slowest tenth': lambda v: v[..., slot(v.shape[-1])]}  # of sorted values
@@ -27,6 +27,7 @@ def times(row):
 def count(data, machines_first):
     """How often spectre-lt is ahead, level and behind for each program, and a line for each comparison in which it is not ahead."""
     rng, score, notes = np.random.default_rng(1), collections.defaultdict(collections.Counter), collections.defaultdict(list)
+    total = collections.defaultdict(collections.Counter)  # by mode, and whether the other program checks first
     for (scene, series), tools in data.items():
         once, drawn, own = {}, {}, collections.defaultdict(list)  # the figure itself, and that of each draw
         for n, row in enumerate(tools[MODES[0]]):
@@ -46,7 +47,7 @@ def count(data, machines_first):
                     for q, of in pick.items():
                         once[name, kind, i, q], drawn[name, kind, i, q] = float(of(np.sort(x.ravel()))), of(many_x)
         for name in tools:
-            if name in MODES:
+            if name in MODES or (series == 'settings' and name not in LATER):
                 continue
             for mine in MODES:
                 if mine not in tools:
@@ -59,20 +60,22 @@ def count(data, machines_first):
                             m, t = once[mine, kind, i, q], once[name, kind, i, q]
                             v = 'level' if lo <= 0 <= hi or abs(m - t) < .03 else 'ahead' if m < t else 'behind'
                             score[shown, mine][v] += 1
+                            if series in ('', 'webtor'):
+                                total[mine, checks_first(name, scene)][v] += 1
                             if v != 'ahead':
                                 notes[shown, mine].append((v, f'{SCENE[scene]}, {kind}, first {what}, {q}: {m:.2f} against {t:.2f} s'))
-    return score, notes
+    return score, total, notes
 
 
 say = lambda c: '{}, {}, {}'.format(*(c[k] for k in ('ahead', 'level', 'behind'))) if c else 'not measured'
 data, left_out = load(sys.argv[1:])
-score, notes = count(data, False)
-ORDER = ['TorrServer', 'TorrServer streaming', 'Stremio', 'Stremio ultra fast', 'stream-server', 'rivulet-engine', 'seedpipe', 'webtorrent-cli', 'peerflix', 'rqbit', 'confluence', 'distribyted', 'BitPlay',
+score, overall, notes = count(data, False)
+ORDER = ['TorrServer', 'TorrServer streaming', 'TorrServer performance', 'Stremio', 'Stremio fast', 'Stremio ultra fast', 'stream-server', 'rivulet-engine', 'seedpipe', 'webtorrent-cli', 'peerflix', 'rqbit', 'confluence', 'distribyted', 'BitPlay',
          'Torrest', 'Elementum', 'Tribler', 'webtor', 'distribyted' + PAUSE]
 names = sorted({n for n, _ in score}, key=ORDER.index)
 print('| Program | checks before it hands over | against spectre-lt (default): ahead, level, behind | against spectre-lt --unverified: ahead, level, behind |\n| --- | --- | ---: | ---: |')
 for n in names:
-    print(f'| {n} | {"no" if n in UNCHECKED else "yes"} | ' + ' | '.join(say(score.get((n, o))) for o in MODES) + ' |')
+    print(f'| {n} | {"up to 512 KiB" if n.startswith("Stremio") else "yes" if checks_first(n, "") else "no"} | ' + ' | '.join(say(score.get((n, o))) for o in MODES) + ' |')
 for want in ('behind', 'level'):
     found = [(n, o, [t for k, t in notes.get((n, o), []) if k == want]) for o in MODES for n in names]
     total = sum(len(lines) for _, _, lines in found)
@@ -81,10 +84,10 @@ for want in ('behind', 'level'):
         if lines:
             print(f'\n**{o} against {n}** ({len(lines)})\n\n' + '\n'.join('- ' + x for x in lines))
 print('\n</details>')
-strict, _ = count(data, True)
-total = lambda score, mode: sum((c for (n, o), c in score.items() if o == mode and not n.endswith(PAUSE)), collections.Counter())
-print('\n**All programs together**, without the series with a pause (ahead, level, behind):\n\n| Draws | spectre-lt (default) | spectre-lt --unverified |\n| --- | ---: | ---: |')
-for what, by in ('whole viewings, as above', score), ('machines first, then rounds on them', strict):
-    print(f'| {what} | {say(total(by, MODES[0]))} | {say(total(by, MODES[1]))} |')
+_, strict, _ = count(data, True)
+print('\n**All programs together**, without the series with a pause and the two more settings (ahead, level, behind):\n\n| Against | Draws | spectre-lt (default) | spectre-lt --unverified |\n| --- | --- | ---: | ---: |')
+for against, kinds in ('all', (True, False)), ('those that check first', (True,)), ('those that do not', (False,)):
+    for what, t in ('whole viewings, as above', overall), ('machines first, then rounds on them', strict):
+        print(f'| {against} | {what} | ' + ' | '.join(say(sum((t[mode, kind] for kind in kinds), collections.Counter())) for mode in MODES) + ' |')
 if left_out:
     print('\nNot counted:\n\n' + '\n'.join('- ' + x for x in left_out))

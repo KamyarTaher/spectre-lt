@@ -14,8 +14,8 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 
 - Every address that a tracker or the DHT names is dialled at once. libtorrent stopped when one of them had refused, and went on up to a second later.
 - The first messages to a new peer leave at once. Before, they waited twice for the next tick of the upload limit.
-- A public torrent asks [all the trackers it names](#which-trackers-are-asked) at once, no longer one after the other. With seven trackers the first MiB came after 0.67 s instead of 1.16 s (48 starts each). Private torrents announce as before.
-- In [unverified reads](#4-unverified-reads-opt-in-faster-seeks), a block of zeros no longer waits for its hash when a second peer sends the same. The Linux Mint image begins with such blocks: its first MiB came after 0.68 s instead of 1.47 s (48 starts each).
+- A public torrent asks [all the trackers it names](#which-trackers-are-asked) at once, no longer one after the other. With seven trackers the first MiB came after 0.72 s instead of 1.26 s (88 starts each). Private torrents announce as before.
+- In [unverified reads](#4-unverified-reads-opt-in-faster-seeks), a block of zeros no longer waits for its hash when a second peer sends the same. The Linux Mint image begins with such blocks: its first MiB came after 0.72 s instead of 1.49 s (72 starts each).
 - Unverified reads no longer return a block that its peer has broken off in the middle. Before, about one read of 4 MiB in 1,700 did so with the Linux Mint image, now none of 8,775.
 
 [All the figures](benchmarks/OTHER-TOOLS.md#052-and-051-with-more-starts), also beside seedpipe and TorrServer.
@@ -372,8 +372,8 @@ Seconds until FFmpeg has decoded one picture, **median start / median far seek**
 
 Fifteen of them in their newest release, measured on 24 December 2026 with real peers and on simulated home lines, among them TorrServer, Stremio, webtorrent-cli, peerflix and rqbit. [All tables, losses and failures](benchmarks/OTHER-TOOLS.md), with the raw data and the scripts.
 
-- **Unverified**, spectre-lt was ahead in 995 of 1,008 comparisons, level in 13 and behind in none.
-- **With its default settings** it was ahead in 893, level in 45 and behind in 70. All 70 are against TorrServer and Stremio, nearly all with pieces of 4 MiB and more. Those two hand over data before they check it, and the default waits for the whole piece.
+- **Unverified**, spectre-lt was ahead in 995 of 1,008 comparisons, level in 13 and behind in none. These are not separate tests: the same starts and jumps are read six ways, and TorrServer and Stremio count twice, with two settings each.
+- **With its default settings** it was ahead in 893, level in 45 and behind in 70. All 70 are against TorrServer and Stremio, nearly all with pieces of 4 MiB and more. Those two hand over data of such pieces before they check it, and the default waits for the whole piece. Against programs that check first it was ahead in 794 of 816, level in 22 and behind in none.
 
 You can [repeat the comparison yourself](benchmarks/OTHER-TOOLS.md#how-to-repeat-it), in a fork on GitHub and without a machine of your own.
 

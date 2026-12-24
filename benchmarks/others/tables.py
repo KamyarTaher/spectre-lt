@@ -7,7 +7,7 @@ import os
 import statistics as st
 import sys
 
-from raw import SCENE, load
+from raw import SCENE, checks_first, load
 
 OURS = os.environ.get('SPECTRE_LT', '0.5.2 2026-12-24').split()  # version and date
 # version, date, licence, checks a piece before it hands it over, what one has to know
@@ -16,8 +16,10 @@ ABOUT = {
     'spectre-lt unverified': (*OURS, 'MIT', 'no', '`--unverified`'),
     'TorrServer': ('MatriX.152', '2026-11-27', 'GPL-3.0', 'no', ''),
     'TorrServer streaming': ('MatriX.152', '2026-11-27', 'GPL-3.0', 'no', 'the preset "streaming" of its makers'),
-    'Stremio': ('server 4.24.0', '2026-12-17', 'closed', 'no', 'the server of the desktop app and of the Docker image, with the Node.js of that image'),
-    'Stremio ultra fast': ('server 4.24.0', '2026-12-17', 'closed', 'no', 'the profile "ultra fast" from the settings of the app'),
+    'TorrServer performance': ('MatriX.152', '2026-11-27', 'GPL-3.0', 'no', 'the preset "performance" of its makers'),
+    'Stremio': ('server 4.24.0', '2026-12-17', 'closed', 'up to 512 KiB', 'the server of the desktop app and of the Docker image, with the Node.js of that image'),
+    'Stremio fast': ('server 4.24.0', '2026-12-17', 'closed', 'up to 512 KiB', 'the profile "fast" from the settings of the app'),
+    'Stremio ultra fast': ('server 4.24.0', '2026-12-17', 'closed', 'up to 512 KiB', 'the profile "ultra fast" from the settings of the app'),
     'stream-server': ('0.1.8', '2026-06-28', 'MIT', 'yes', 'a free server for the Stremio apps'),
     'rivulet-engine': ('0.37.0', '2026-12-21', 'MIT', 'yes', 'the server of a Kodi add-on'),
     'seedpipe': ('1.5.1', '2026-12-22', 'Apache-2.0', 'yes', ''),
@@ -43,7 +45,7 @@ slowest = lambda v: sorted(v)[math.ceil(.9 * len(v)) - 1]
 say = lambda x: 'failed' if x == math.inf else f'{x:.2f}' if x < 9.995 else f'{x:.1f}'
 
 data, left_out = load(sys.argv[1:])
-cells, apart, paused = ({scene: tools for (scene, kind), tools in data.items() if kind == series} for series in ('', 'webtor', 'pause'))
+cells, settings, apart, paused = ({scene: tools for (scene, kind), tools in data.items() if kind == series} for series in ('', 'settings', 'webtor', 'pause'))
 assert data and {scene for scene, _ in data} <= set(CELLS), sorted(data)
 wrong = []
 
@@ -67,7 +69,7 @@ def table(cell, tools):
         ours = ours or values
         shown = [f'**{say(x)}**' if x != math.inf and float(say(x)) < (o if o == math.inf else float(say(o))) else say(x) for x, o in zip(values, ours)]
         line = [f'{a} / {b}' for a, b in zip(shown[::2], shown[1::2])]
-        print(f'| {name} | {ABOUT[name][3]} | ' + ' | '.join(line) + f' | {sum(t[2] is None for t in starts)} of {len(starts)} | {sum(t[2] is None for t in jumps) + missing} of {len(jumps) + missing} |')
+        print(f'| {name} | {"yes" if checks_first(name, cell) else "no"} | ' + ' | '.join(line) + f' | {sum(t[2] is None for t in starts)} of {len(starts)} | {sum(t[2] is None for t in jumps) + missing} of {len(jumps) + missing} |')
         bad = sum(x.get('right') is False for r in rows for x in r['reads'])
         if bad:
             wrong.append(f'{name}, {SCENE[cell]}: {bad} of {sum(len(r["reads"]) for r in rows)} reads')
@@ -79,6 +81,12 @@ for cell in CELLS:
         n = len({r['machine'] for r in viewings})
         print(f'\n### {CELLS[cell]}\n\n{n} machine{"s" * (n > 1)}, {len(viewings)} viewings with each program, five jumps in each.\n')
         table(cell, cells[cell])
+if settings:
+    print('\n### Two more settings, on machines of their own')
+    for cell in CELLS:
+        if cell in settings:
+            print(f'\n{CELLS[cell]}, {len(next(iter(settings[cell].values())))} viewings with each:\n')
+            table(cell, settings[cell])
 if apart:
     print('\n### webtor, on machines of its own')
     for cell in CELLS:
@@ -94,14 +102,14 @@ if paused:
 print('\n### Wrong bytes\n\n' + ('\n'.join('- ' + x for x in wrong) or 'None in any read.'))
 
 print('\n### The programs\n\n| Program | Version | Released | Licence | Checks a piece before it hands it over | Note |\n| --- | --- | --- | --- | --- | --- |')
-seen = {name for scenes in (cells, apart) for tools in scenes.values() for name in tools}
+seen = {name for scenes in (cells, settings, apart) for tools in scenes.values() for name in tools}
 for name, (version, date, licence, checks, note) in ABOUT.items():
     if name in seen:
         print(f'| {name} | {version} | {date} | {licence} | {checks} | {note} |')
 
 print('\n### Failures\n')
 for cell in CELLS:
-    for series, note in (cells, ''), (apart, ' (beside webtor)'), (paused, ' (with a pause)'):
+    for series, note in (cells, ''), (settings, ' (beside the two more settings)'), (apart, ' (beside webtor)'), (paused, ' (with a pause)'):
         for name in ABOUT:
             why = collections.Counter()
             for r in series.get(cell, {}).get(name, []):
