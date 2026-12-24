@@ -2532,8 +2532,8 @@ class LtEngine:
                 # accepting metadata or scheduling persistence.
                 name = mt.requested_file_name
                 number = mt.requested_file_index
-                if number is None and not name:
-                    number = mt.primary_file_index or None  # Of the last run, which asked for it.
+                if mt.adopted and mt.primary_file_index >= 0:
+                    number = mt.primary_file_index  # The last run was asked for it.
                 idx = _resolve_file_index(live_ti, number, name)
                 if live_ti.files().num_files() > 1:
                     selected = [0] * live_ti.files().num_files()
@@ -3335,7 +3335,7 @@ class LtEngine:
                     mt.intent = 'play'
                     mt.cap_bytes = 0
                     mt.stopping = False
-                    fidx = int(cur.get('file_index') or mt.primary_file_index)
+                    fidx = int(mt.primary_file_index if cur.get('file_index') is None else cur['file_index'])
                     if mt.ti is not None and 0 <= fidx < mt.num_files:
                         mt.ensure_target_locked(fidx, intent='play', cap_bytes=0)
                 self._apply_window(mt)
@@ -3392,6 +3392,7 @@ class LtEngine:
                             continue
                         readers_live = bool(mt.all_readers) or mt.active_waiters > 0
                         if mt.seeding and not readers_live and (now - mt.last_status_poll) < SEED_STATUS_INTERVAL:
+                            mt.alone_at = now
                             continue
                         handle = mt.handle
                         was_paused = mt.paused
@@ -3418,7 +3419,7 @@ class LtEngine:
                             mt.paused = _is_paused(st)
                         if mt.seeding or mt.paused or mt.ti is not None and (not readers_live or dl['peers']):
                             mt.alone_at = now
-                        reading = reading or dl['peers'] > 0 and any(t.readers and not t.complete for t in mt.targets.values())
+                        reading = reading or any(t.readers and not t.complete for t in mt.targets.values())
                         undecided = (mt.ti is None and mt.on_dht is None and not mt.paused
                                      and now - mt.alone_at >= (TRACKER_SECONDS if mt.tracker_urls else 0))
                         if now - mt.alone_at >= ALONE_SECONDS:
@@ -3798,7 +3799,7 @@ class LtEngine:
                 ids,
                 b'',
                 intent=intent,
-                file_index=file_index or 0,
+                file_index=-1 if file_index is None else file_index,  # Nobody has said which.
                 cap_bytes=cap_bytes,
                 file_size=0,
                 key=key,

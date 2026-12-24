@@ -1037,6 +1037,7 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
             fake_handle = SimpleNamespace(torrent_file=lambda: _FakeTI(), unset_flags=lambda f: None,
                                           trackers=lambda: [], url_seeds=lambda: [])
             fake_mt = SimpleNamespace(
+            adopted=False,
                 hash='a' * 40,
                 ti=None,
                 stopping=False,

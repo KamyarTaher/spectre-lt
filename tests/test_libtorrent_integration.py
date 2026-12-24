@@ -336,6 +336,27 @@ class RestartTests(unittest.TestCase):
                     row = eng.ledger.get_owner(h)
                     self.assertEqual((names[row['file_index']], [names[i] for i in row['selected_files']], row['is_pack']), ('film.mkv', ['film.mkv'], True))
 
+    def test_a_link_that_waits_over_a_restart_remembers_what_was_asked(self):
+        (self.root / 'seed' / 'a.srt').write_bytes(b'x' * 100)
+        fs = lt.file_storage()
+        lt.add_files(fs, str(self.root / 'seed'))
+        made = lt.create_torrent(fs, piece_size=self.WIDTH)
+        lt.set_piece_hashes(made, str(self.root))
+        raw = lt.bencode(made.generate())
+        h, names = str(lt.torrent_info(raw).info_hash()), [fs.file_path(i).rpartition('/')[2] for i in range(fs.num_files())]
+        for number, wanted in (None, 'film.mkv'), (0, names[0]):
+            with self.subTest(number=number), tempfile.TemporaryDirectory() as other:
+                self.cfg = Config(*(Path(other) / name for name in ('state', 'data', 'tmp', 'sock')), port=0, listen_interfaces='127.0.0.1:0',
+                                  network_mode='ethernet', enable_dht=False)
+                with self.engine() as eng, self.assertRaises(TimeoutError):
+                    eng.claim(magnet=f'magnet:?xt=urn:btih:{h}', file_index=number, metadata_timeout=0.5)
+                with self.engine() as eng:
+                    mt = eng._lookup_mt(h)
+                    self.assertTrue(mt.handle.flags() & lt.torrent_flags.disable_pex)
+                    mt.handle.set_metadata(lt.bencode(lt.bdecode(raw)[b'info']))
+                    self.until(lambda mt=mt: mt.ti)
+                    self.assertEqual([names[number] for number in mt.targets], [wanted])
+
     def test_a_magnet_link_whose_peers_answer_to_utp_alone(self):
         seed = lt.session({**QUIET, 'enable_incoming_tcp': False})
         seed.add_torrent({'ti': lt.torrent_info(self.raw), 'save_path': str(self.root / 'seed'), 'flags': lt.torrent_flags.seed_mode})
