@@ -268,7 +268,7 @@ The HTTP bridge takes `spectre-lt-http --unverified` (or `HttpRangeBridge(verifi
 
 You can also pass `verified=False` for one `read()` or `chunks()` call. If playback fails after early blocks, call `stream.distrust()` before `begin_selection()`. A true result forces verified reads for that file in this process for ten minutes. `blocks_allowed()` reports whether early blocks are available again. `jumps()` changes when the cursor moves to a new selection or seek. `handed_bytes(offset)` counts contiguous bytes consumed by the picture reader, including early blocks.
 
-**What you give up.** Any peer can put wrong bytes into what you read, and nothing tells you afterwards. In a video that is usually a glitch, but damage in the header or the index of a file can stop a player from opening it or seeking in it. Use it to watch, never to copy, hash, unpack or execute what you read.
+**What you give up.** Any peer can put wrong bytes into what you read, and nothing tells you afterwards. It does not take bad will: some peers with Transmission 4.1.3 break off a block and go on with the next one, so the rest of the block holds something else. With the Linux Mint image that was about one read of 4 MiB in 1,700. In a video that is usually a glitch, but damage in the header or the index of a file can stop a player from opening it or seeking in it. Use it to watch, never to copy, hash, unpack or execute what you read.
 
 **What still holds.**
 - The file on disk ends up right: libtorrent rejects a piece that fails its hash and downloads it again, and the independent check runs as before.
