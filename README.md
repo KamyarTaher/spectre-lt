@@ -19,7 +19,7 @@ A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, bu
 - [Unverified reads](#4-unverified-reads-opt-in-faster-seeks) waited for whole pieces.
 - The state of the trackers and the seeding time were empty.
 
-**Magnet links open that failed before**, with both versions. In some swarms hardly anybody answers to TCP, and the engine did not try uTP while it waited for the metadata. The link then failed after 30 seconds.
+**Magnet links open where TCP does not get through**, as in Docker on a Mac. The engine did not try uTP while it waited for the metadata, and most links failed there after 30 seconds.
 
 With 2.0 films otherwise play as with 0.5.3. With both, a tracker that answers at one of your addresses no longer counts as broken because another address cannot reach it. The daemon now says in its log when it cannot look after a torrent. Before, it kept that to itself.
 
@@ -140,7 +140,7 @@ Everything else stays with libtorrent: connections, choking, uploads, writing, h
 
 ### 5. Adaptive Wi-Fi / Ethernet anti-bufferbloat and background yield
 - The session uses a 25 ms tick, three-second request and piece timeouts, and relaxed end-game scheduling for stragglers.
-- **TCP first.** Finding out that a peer has no uTP costs 0.4 s, and a uTP peer slowed down by a throttled playback needs seconds to speed up again at the next seek. Outgoing uTP is enabled only while a file with a live reader has had no peer at all for two seconds, and for a magnet link until its metadata is here: in some swarms hardly anybody answers to TCP. Incoming uTP is always accepted.
+- **TCP first.** Finding out that a peer has no uTP costs 0.4 s, and a uTP peer slowed down by a throttled playback needs seconds to speed up again at the next seek. Outgoing uTP is enabled only while a file with a live reader has had no peer at all for two seconds, and for a magnet link that has led nowhere for as long. Docker on a Mac, for example, lets hardly any outgoing connection by TCP through. Incoming uTP is always accepted.
 - Wired playback keeps unlimited rates and receive autotuning. Wi-Fi uses 256 KiB receive and 128 KiB send buffers, and a bounded cold-open boost to 30 MiB/s. Callers that pace a playback themselves can use `spectre_lt.config.compute_stream_dl_limit()`: once 20 s are verified ahead of the reader, it settles at 5 MiB/s or 1.25x to 1.8x the media bitrate, whichever is higher, so that later seeks are local. Disabling IP overhead charging prevents small upload caps from choking ACKs.
 - In `auto` mode, the supervisor checks the Linux default route and wireless interface at most once per second. It updates connection limits (180 Wi-Fi / 240 Ethernet), outgoing request queues (48 / 500) and idle limits. On Wi-Fi, 48 requests (768 KiB) per peer keep the last blocks of an urgent piece from waiting behind everything else its slowest peer was asked.
 - While any incomplete file has a live reader, background torrents yield to 64 KiB/s and four connection slots. Seeding slots reserve download capacity first so large seed libraries cannot exhaust the session connection cap.

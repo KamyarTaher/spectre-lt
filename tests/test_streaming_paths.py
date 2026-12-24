@@ -94,7 +94,7 @@ class StreamingPaths(unittest.TestCase):
         eng._alerts_lost = False
         eng._checked_early = set()
         eng._turns, eng._in_turn, eng._held_back, eng._dht = threading.Lock(), [], [], True
-        eng._utp_lock, eng._utp_out, eng._magnet_at = threading.Lock(), False, float('-inf')
+        eng._utp_out = False
         eng._pump_pass = 0
         eng._blocks_lock = threading.Lock()
         eng._queue_lock = threading.Lock()
@@ -358,7 +358,7 @@ class StreamingPaths(unittest.TestCase):
             self.assertEqual(engine._dht_addresses(servers, seconds=0.05), servers)
 
     def test_who_may_try_utp(self):
-        """A magnet link from the beginning, a film after two seconds without a single peer."""
+        """A film after two seconds without a single peer, and a magnet link that leads nowhere for as long."""
         self.eng._refresh_network = self.eng._expire_boost = self.eng._reconcile_download_limits = Mock()
         self.eng._last_ledger_retry, self.eng.ledger_retry_interval, self.eng.opening_watchdog_seconds = time.monotonic(), 1e9, 0
         self.eng._disk_queue = self.eng._dht_nodes = 0
@@ -380,14 +380,11 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual([look() for _ in range(5)], [False, False, False, True, True])
         peers = 1
         self.assertFalse(look())
-        # A magnet link comes. It is not among the torrents yet when the supervisor looks.
-        with patch.object(engine.time, 'monotonic', side_effect=lambda: clock):
-            self.eng._add_torrent(SimpleNamespace(name='link', trackers=[]))
-        self.assertTrue(self.eng._utp_out)
-        self.assertTrue(look())
-        self.mt.ti = None  # Now it is, and somebody reads from one of its peers.
-        self.assertTrue(look(30))
-        self.assertFalse(look(31))  # It has had its time.
+        self.mt.ti = None  # As a magnet link, whose one peer does not help.
+        self.mt.alone_at = clock
+        self.assertEqual([look() for _ in range(5)], [False, False, False, True, True])
+        self.assertTrue(look(50))
+        self.assertFalse(look(10))  # It has had its time while somebody reads from a peer.
         self.mt.primary.readers.clear()
         self.assertTrue(look())  # Nobody is slowed down.
         self.mt.ti = film
@@ -2027,7 +2024,6 @@ class StreamingPaths(unittest.TestCase):
 
     def test_only_public_torrents_ask_all_their_trackers_at_once(self):
         said, handles = [], {}
-        self.eng._allow_utp = Mock()
         self.eng.session.apply_settings.side_effect = lambda settings: said.append(
             settings['announce_to_all_tiers'] and settings['announce_to_all_trackers'])
 
@@ -2095,7 +2091,6 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual(params.flags, 4 | 8 | 16 | 32)
 
     def test_a_magnet_link_asks_all_its_trackers_once_it_is_known_to_be_public(self):
-        self.eng._allow_utp = Mock()
         masks = SimpleNamespace(paused=1, auto_managed=2, sequential_download=4, disable_dht=8, disable_lsd=16, disable_pex=32)
         fake = SimpleNamespace(torrent_flags=masks, create_torrent=Mock(), bencode=lambda _: b'torrent')
         ti = self.mt.ti
