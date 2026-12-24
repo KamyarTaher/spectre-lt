@@ -12,7 +12,7 @@ A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, bu
 
 **The [native scheduler](#native-scheduler-recommended) works with libtorrent 2.1**, so also on Arch, Alpine 3.25 and with Homebrew on Linux. [Installation](#linux) names the packages for each system. Between 2.0 and 2.1 we [measured no difference](benchmarks/RESULTS.md#libtorrent-21-beside-20).
 
-The engine did not get along with 2.1 before, with or without the scheduler:
+**`pip install libtorrent` gives 2.1 by now**, and the engine did not get along with it before, with or without the scheduler. If you use that one, update:
 
 - A film that was paused stayed paused when somebody opened it.
 - A magnet link lost its trackers and web seeds, and did not find them again after a restart.
