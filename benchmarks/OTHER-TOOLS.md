@@ -13,6 +13,8 @@ Measured on 2026-12-23 with spectre-lt v0.5.0 and the newest release of every ot
 
 **0.5.1** came out right after this. In turns with 0.5.0 it was as fast, with real peers (225 viewings per version) and on a simulated home line (200). One figure differs: the Ubuntu image begins with two blocks of zeros, which 0.5.1 holds back until their hash is checked. Its first 64 KiB so came after 1.21 s instead of 1.11 s, unverified.
 
+**0.5.2** starts sooner with real peers. Measured with many more starts, beside seedpipe and TorrServer: [see below](#052-and-051-with-more-starts).
+
 ## One table per scene
 
 Seconds from adding the torrent, or from the jump, until the first 64 KiB, 1 MiB and 4 MiB have arrived. **Median / slowest tenth.** A read that did not get there within 60 seconds counts as failed and stays in the median and in the slowest tenth.
@@ -551,6 +553,68 @@ We looked at the log and at the code of each program with a surprisingly bad res
 | TorrServer-LT, FluxTorrent, autolycus | hardly used, or made for downloading |
 
 TorrentPlayer advertises 0.3 to 0.7 s per jump. It is not measured here, so "the fastest" can only mean the fastest of the programs in these tables.
+
+## 0.5.2 and 0.5.1 with more starts
+
+The start is where the page above says least: 16 viewings with each program, and one torrent. So on 2026-12-24 we measured more of them, with the code that became 0.5.2. All rows of a table took turns on the same machines, with real peers and a line of 40 Mbit/s. **Median / slowest tenth**, in seconds. The tables above are not repeated with 0.5.2.
+
+### Ubuntu 26.04 desktop image, 256 KiB pieces, 16 machines
+
+| Program | starts | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | wrong reads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt 0.5.2 | 80 | 0.73 / 1.14 | 0.89 / 1.24 | 1.66 / 2.09 | 0.38 / 0.59 | 0.60 / 0.81 | 1.30 / 1.50 | 0 | 0 |
+| spectre-lt 0.5.2 unverified | 80 | 0.73 / 1.27 | 0.98 / 1.50 | 1.78 / 2.38 | 0.29 / 0.45 | 0.58 / 0.78 | 1.26 / 1.47 | 0 | 0 |
+| spectre-lt 0.5.1 | 80 | 1.02 / 1.69 | 1.26 / 1.92 | 2.04 / 3.05 | 0.40 / 0.62 | 0.59 / 0.83 | 1.31 / 1.50 | 1 | 0 |
+| spectre-lt 0.5.1 unverified | 80 | 0.99 / 1.83 | 1.18 / 1.99 | 2.03 / 2.86 | 0.28 / 0.45 | 0.57 / 0.79 | 1.27 / 1.45 | 0 | 0 |
+| seedpipe | 80 | 0.82 / 1.56 | 1.21 / 2.55 | 1.80 / 3.74 | 1.59 / 4.07 | 3.82 / 5.10 | 5.34 / 6.73 | 0 | 0 |
+
+- **Start.** Seedpipe also checks first. In the slowest tenth 0.5.2 with its default settings has the first MiB well before it, after 1.24 s against 2.55 s (0.69 to 1.57 s apart). In the median it is 0.89 s against 1.21 s, at the edge of the noise. The first 64 KiB are level in the median. In the tables above seedpipe was ahead of 0.5.0 there.
+- **0.5.1 was level with seedpipe** at the start.
+- **Unverified** is level with the default at the start. After a jump its first 64 KiB come 0.1 s earlier.
+
+### The same without seedpipe, 12 machines
+
+| Program | starts | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | wrong reads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt 0.5.2 | 72 | 0.82 / 1.20 | 0.95 / 1.37 | 1.73 / 2.19 | 0.36 / 0.60 | 0.60 / 0.81 | 1.28 / 1.46 | 0 | 0 |
+| spectre-lt 0.5.2 unverified | 72 | 0.79 / 1.23 | 0.95 / 1.70 | 1.81 / 2.72 | 0.30 / 0.48 | 0.57 / 0.83 | 1.27 / 1.49 | 0 | 0 |
+| spectre-lt 0.5.1 | 72 | 0.91 / 1.82 | 1.14 / 2.00 | 2.17 / 3.08 | 0.39 / 0.60 | 0.60 / 0.81 | 1.32 / 1.48 | 0 | 0 |
+| spectre-lt 0.5.1 unverified | 72 | 1.28 / 2.02 | 1.50 / 2.16 | 2.24 / 3.16 | 0.30 / 0.43 | 0.57 / 0.81 | 1.28 / 1.50 | 0 | 0 |
+
+Together with the table above that makes 152 starts with default settings: the first MiB after 0.90 / 1.30 s, with 0.5.1 after 1.19 / 1.98 s.
+
+### Linux Mint image, 4 MiB pieces, 10 machines
+
+| Program | starts | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | wrong reads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt 0.5.2 unverified | 72 | 0.57 / 0.91 | 0.72 / 1.06 | 1.57 / 1.92 | 0.26 / 0.45 | 0.59 / 0.84 | 1.29 / 1.59 | 0 | 0 |
+| spectre-lt 0.5.1 unverified | 72 | 1.49 / 1.92 | 1.49 / 1.92 | 1.49 / 1.93 | 0.26 / 0.45 | 0.56 / 0.80 | 1.32 / 1.66 | 0 | 0 |
+| TorrServer | 72 | 0.69 / 4.81 | 1.12 / 6.14 | 2.38 / 7.02 | 0.51 / 1.29 | 0.90 / 1.81 | 1.75 / 2.58 | 0 | 0 |
+
+- **0.5.1 was slow here.** The image begins with blocks of zeros, and 0.5.1 waited for the hash of the whole piece. In a series of 102 starts each on six machines (run 51459422876) TorrServer was clearly ahead of it: the first MiB came after 0.70 / 1.10 s, with 0.5.1 after 1.44 / 1.78 s. 0.5.2 asks a second peer for such a block.
+- **0.5.2 is ahead of TorrServer** at the first MiB: 0.72 s against 1.12 s after the start (0.14 to 3.50 s) and 0.59 s against 0.90 s after a jump (0.21 to 0.45 s). The first 64 KiB of the start are level in the median, 0.57 s against 0.69 s.
+- **Jumps right behind the start got slower.** In all 180 viewings of each during the work on 0.5.2, the first MiB after the first jump came after 0.62 s instead of 0.51 s, and after the second one 0.65 s instead of 0.57 s. From the third jump on it is level. 0.5.1 was still waiting for the whole first piece, so probably nothing was under way when the first jump came. Beside TorrServer the first jump is within the noise, 0.62 s against 0.68 s, and from the second on 0.5.2 is ahead.
+
+### The same Ubuntu image with seven trackers, 8 machines
+
+| Program | starts | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | wrong reads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt 0.5.2 unverified | 88 | 0.56 / 0.89 | 0.72 / 1.02 | 1.57 / 1.88 | 0.26 / 0.42 | 0.52 / 0.71 | 1.23 / 1.39 | 0 | 0 |
+| spectre-lt 0.5.1 unverified | 88 | 1.07 / 1.77 | 1.26 / 1.96 | 2.10 / 2.93 | 0.30 / 0.48 | 0.57 / 0.81 | 1.27 / 1.48 | 1 | 0 |
+
+0.5.2 asks all the trackers of a public torrent at once.
+
+### Broken blocks
+
+In 14,950 unverified reads of the Mint image with 0.5.1 and early versions of 0.5.2, 9 had wrong bytes. Four of them were followed: the peer had lost the rest of a block and gone on with the next one, whose header stood in the middle. All four came from peers that gave the same program and version, perhaps from a single one. 0.5.2 recognises that header and waits for the hash. In 8,775 reads with the final code it found five such blocks, all of them really broken, and no read had a wrong byte.
+
+The raw data is in `others/runs-0.5.2`, and this prints the tables and the ranges:
+
+```bash
+python3 benchmarks/others/starts.py benchmarks/others/runs-0.5.2/*/others.json    # needs numpy
+```
+
+The runs on GitHub are 51498150073 and 51506262549 (Ubuntu), 51501249000 (without seedpipe), 51498156270 and 51506268639 (Mint), 51498162919 and 51506282984 (seven trackers), 51493937510, 51498431113 and 51510864136 (broken blocks).
 
 ## How to repeat it
 
