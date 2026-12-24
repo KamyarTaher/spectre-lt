@@ -358,6 +358,15 @@ def build_settings(
     return settings
 
 
+def _libraries():
+    """The files of libtorrent's library that this process has loaded, by device and number."""
+    try:
+        with open('/proc/self/maps') as maps:
+            return {tuple(line.split()[3:5]) for line in maps if 'libtorrent-rasterbar' in line}
+    except OSError:
+        return set()
+
+
 def open_session(settings):
     """A session of libtorrent that writes each block as it comes.
 
@@ -1449,7 +1458,13 @@ class LtEngine:
                     raise _swarm_missing
                 if not hasattr(_swarm, 'agreed'):
                     raise RuntimeError('built for an older spectre-lt, run build_native again')
-                _swarm.attach(self.session)
+                # A module that was built for 2.0 brings that along when Python has 2.1, and only knows its own.
+                if len(_libraries()) > 1:
+                    raise RuntimeError('built for another libtorrent, run build_native again')
+                try:
+                    _swarm.attach(self.session)
+                except TypeError as exc:  # Python's libtorrent has its library inside, and Boost knows the session as a stranger.
+                    raise RuntimeError('built for another libtorrent, run build_native again') from exc
                 settings = self.session.get_settings()
                 self._plain = {name: settings[name] for name in MANY_PEERS}
                 self.session.apply_settings(MANY_PEERS)

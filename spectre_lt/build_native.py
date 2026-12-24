@@ -1,8 +1,8 @@
 """Build the native block scheduler for the libtorrent of this machine: python3 -m spectre_lt.build_native
 
-It works on Linux with libtorrent 2.0 and 2.1 from packages with headers, and needs a C++17 compiler. Debian and Ubuntu:
+It works on Linux with libtorrent 2.0 and 2.1, and needs its headers and a C++17 compiler. On Debian and Ubuntu:
 apt install g++ pkg-config python3-dev python3-libtorrent libtorrent-rasterbar-dev libboost-python-dev
-Arch: pacman -S gcc pkgconf boost libtorrent-rasterbar
+README.md has the packages of other systems, and how to build libtorrent from source.
 """
 import argparse
 import os

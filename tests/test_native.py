@@ -610,6 +610,23 @@ class NativeTests(unittest.TestCase):
             finally:
                 eng.shutdown()
 
+    def test_an_engine_does_without_a_module_for_another_libtorrent(self):
+        # Of the first kind is one that was built for 2.0 when Python has 2.1 by now: both libraries are loaded, and the module
+        # finds the one it knows. It would take a session of the other for one of its own.
+        config = Config(*(self.root / 'engine' / name for name in ('state', 'data', 'tmp', 'sock')),
+                        listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False)
+        self.assertEqual(len(engine._libraries()), 1)
+        stranger = Mock(**{'attach.side_effect': TypeError('Python argument types in')})
+        for module, libraries in ((self.native, {('8:1', '1'), ('8:1', '2')}), (stranger, {('8:1', '1')})):
+            with patch.object(engine, '_swarm', module), patch.object(engine, '_libraries', return_value=libraries), \
+                    self.assertLogs('spectre_lt.engine', 'WARNING') as said:
+                eng = engine.LtEngine(config)
+            try:
+                self.assertFalse(eng.direct)
+                self.assertIn('built for another libtorrent, run build_native again', said.output[0])
+            finally:
+                eng.shutdown()
+
     def test_a_piece_that_is_gone_is_fetched_again(self):
         self.client(self.seed())
         self.order(*self.whole(2, 4))
