@@ -221,10 +221,47 @@ The same spectre-lt with its native scheduler, on libtorrent 2.0.16 and 2.1.3, b
 
 The engine tells 2.1 to write each block at once, as 2.0 does. "Default writes" is the way that 2.1 has by default, which keeps a piece in memory until it is complete. For verified reads that made hardly any difference. Unverified ones waited for whole pieces: the first MiB after a jump took 1.74 s instead of 0.45 s with 1 MiB pieces and 3.73 s instead of 0.45 s with 16 MiB pieces (six viewings on one more machine each).
 
-The raw data is in `others/runs-lt2.1`, from the run 51616419212 on GitHub, and this prints all tables and ranges:
+The raw data is in `others/runs-lt2.1`, from the run 51616419212 on GitHub (tag `benchmark-libtorrent-2.1`), and this prints all tables and ranges:
 
 ```bash
 python3 benchmarks/others/versions.py benchmarks/others/runs-lt2.1/*/others.json    # needs numpy
+```
+
+## The native scheduler beside the deadlines of libtorrent
+
+Without its native scheduler, spectre-lt asks for the urgent pieces with `set_piece_deadline()`, and libtorrent picks the peers. Here the same spectre-lt ran both ways in turns, on libtorrent 2.1.3, on 12 machines for real peers and 5 for each other network (2026-12-24). Seconds until so much is here, **median / 90th percentile**. Each viewing is a start and five jumps. "Unverified" is `--unverified`.
+
+| Network | Urgent blocks by | Viewings | Start, 1 MiB | Start, 4 MiB | Jump, 1 MiB | Jump, 4 MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Home line, 1 MiB pieces | plugin | 50 | 0.37 / 0.40 | 1.04 / 1.09 | 0.71 / 0.82 | 1.40 / 1.53 |
+| Home line, 1 MiB pieces | deadlines | 50 | 0.57 / 0.59 | 1.51 / 1.65 | 0.72 / 0.96 | 1.63 / 2.23 |
+| Home line, 1 MiB pieces | plugin, unverified | 50 | 0.39 / 0.46 | 1.06 / 1.09 | 0.48 / 0.53 | 1.15 / 1.22 |
+| Home line, 1 MiB pieces | deadlines, unverified | 50 | 0.56 / 0.59 | 1.49 / 1.74 | 0.69 / 0.94 | 1.55 / 1.92 |
+| Home line, 16 MiB pieces | plugin | 50 | 3.69 / 3.76 | 3.69 / 3.76 | 3.59 / 3.64 | 3.59 / 7.12 |
+| Home line, 16 MiB pieces | deadlines | 50 | 4.48 / 5.13 | 4.48 / 5.14 | 5.12 / 7.49 | 5.30 / 8.61 |
+| Home line, 16 MiB pieces | plugin, unverified | 50 | 0.39 / 0.46 | 1.05 / 1.08 | 0.45 / 0.50 | 1.12 / 1.18 |
+| Home line, 16 MiB pieces | deadlines, unverified | 50 | 0.57 / 0.66 | 1.89 / 2.35 | 2.87 / 4.77 | 3.76 / 5.58 |
+| Peers that come and go | plugin | 50 | 0.53 / 0.59 | 1.16 / 1.24 | 0.54 / 0.62 | 1.20 / 1.27 |
+| Peers that come and go | deadlines | 50 | 0.80 / 0.84 | 1.91 / 2.45 | 0.70 / 0.95 | 1.86 / 2.32 |
+| Peers that come and go | plugin, unverified | 50 | 0.53 / 0.57 | 1.11 / 1.16 | 0.49 / 0.54 | 1.15 / 1.22 |
+| Peers that come and go | deadlines, unverified | 50 | 0.79 / 0.88 | 1.99 / 2.47 | 0.67 / 0.89 | 1.82 / 2.29 |
+| Real peers, Ubuntu image | plugin | 120 | 0.80 / 1.30 | 1.61 / 2.08 | 0.59 / 0.80 | 1.30 / 1.46 |
+| Real peers, Ubuntu image | deadlines | 120 | 1.85 / 3.37 | 3.54 / 6.12 | 0.74 / 1.18 | 2.38 / 3.63 |
+| Real peers, Ubuntu image | plugin, unverified | 120 | 0.82 / 1.22 | 1.65 / 2.09 | 0.56 / 0.77 | 1.25 / 1.43 |
+| Real peers, Ubuntu image | deadlines, unverified | 120 | 1.71 / 3.24 | 3.21 / 5.90 | 0.73 / 1.20 | 2.11 / 3.40 |
+
+**The native scheduler was faster in 88 of 96 comparisons, level in 5 and slower in 3.** We compared the medians and the slowest tenths of starts and jumps for 64 KiB, 1 MiB and 4 MiB. Level means that the range of the difference holds zero (95 % of the draws: first machines, then rounds) or that the difference is under 0.03 s. The three are the first 64 KiB of an unverified start on the home line: 0.20 s instead of 0.12 s, because a peer that it does not know yet gets one block at a time. No read of 6,474 had a wrong byte. One start with real peers and the native scheduler got no data within a minute.
+
+With real peers we cannot say how much of the gain at the start comes from the scheduling alone. Only with the native scheduler does the engine also dial up to 100 addresses at once, give up on a dead one after four seconds and ask more of the DHT at a time. The simulated networks have 14 peers, and the tracker names all of them at once. There this should matter little.
+
+Both ways had the same settings for the rest, among them `request_queue_time` 1, `whole_pieces_threshold` 0, `strict_end_game_mode` off and `tick_interval` 25.
+
+The native scheduler needs hardly more traffic, or less. For the 24 MiB of a viewing with verified reads and real peers, 35.4 MiB arrived instead of 34.9 with the deadlines. On the simulated networks it was 37 MiB instead of 43 with 1 MiB pieces, 117 instead of 166 with 16 MiB pieces, and 33 instead of 37 with peers that come and go (medians, with what is read ahead).
+
+The raw data is in `others/runs-plugin`, from the run 51626585946 on GitHub (tag `benchmark-deadlines`), and this prints all tables and ranges:
+
+```bash
+python3 benchmarks/others/versions.py benchmarks/others/runs-plugin/*/others.json    # needs numpy
 ```
 
 ## How it is measured
