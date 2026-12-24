@@ -1,5 +1,6 @@
 """End-to-end scheduling and verification tests with a deterministic native handle."""
 import base64
+from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 import errno
 import gc
@@ -17,7 +18,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.request import Request, urlopen
 import weakref
 
@@ -26,7 +27,7 @@ from spectre_lt.config import Config, PLAY_BUFFER_DL_LIMIT, PLAY_UPLOAD_RATE_LIM
 from spectre_lt.daemon import LtDaemon
 from spectre_lt.engine import AIM_SECONDS, NEXT_DEADLINE_MS as NEXT, LtEngine, ManagedTorrent, compute_window_locked
 from spectre_lt.ledger import MAX_BINARY_FRAME_BYTES, Ledger, RpcClient
-from spectre_lt.stream import HttpRangeBridge, LtPieceFile
+from spectre_lt.stream import HttpRangeBridge, LtPieceFile, _ReaderPool
 from tests.test_engine import _FakeHandle, _FakeTorrentInfo
 from tests.test_torrent_id import make_v1_single_torrent
 
@@ -389,6 +390,55 @@ class StreamingPaths(unittest.TestCase):
         self.assertTrue(look())  # Nobody is slowed down.
         self.mt.ti = film
         self.assertFalse(look())
+
+    def test_a_reader_that_names_no_file_gets_the_one_that_was_claimed(self):
+        self.install(entries=[('a.srt', 5), ('movie.mkv', 40 * MIB)], file_index=1)
+        pool = _ReaderPool(LocalRPC(self.eng))
+        self.addCleanup(pool.close_all)
+        self.assertEqual(pool.acquire(HASH, None).size, 40 * MIB)
+        self.assertIs(pool.acquire(HASH, None), pool.acquire(HASH, None))
+        for named, opened in (None, 1), (1, 1), (0, 0):
+            pf = LtPieceFile(HASH, rpc_client=LocalRPC(self.eng), **({} if named is None else {'file_index': named}))
+            self.addCleanup(pf.close)
+            self.assertTrue(pf.start())
+            self.assertEqual((pf.file_index, pf.size), (opened, (5, 40 * MIB)[opened]))
+
+    def test_padding_is_not_a_file(self):
+        fs = SimpleNamespace(num_files=lambda: 3, file_path=['.pad/9', 'a.pdf', 'b.pdf'].__getitem__, file_size=[99, 5, 6].__getitem__,
+                             file_flags=[1, 0, 0].__getitem__)
+        with patch.object(engine, 'lt', SimpleNamespace(file_storage=SimpleNamespace(flag_pad_file=1))):
+            self.assertEqual(engine._resolve_file_index(SimpleNamespace(files=lambda: fs)), 1)
+
+    def test_when_a_magnet_link_asks_the_dht(self):
+        self.eng._refresh_network = self.eng._expire_boost = self.eng._reconcile_download_limits = self.eng._allow_utp = Mock()
+        self.eng._last_ledger_retry, self.eng.ledger_retry_interval, self.eng.opening_watchdog_seconds = time.monotonic(), 1e9, 0
+        self.eng._disk_queue, self.eng._dht_nodes = 0, 100
+        self.handle.status = lambda: SimpleNamespace(total_wanted=100, download_payload_rate=0, upload_payload_rate=0, num_peers=0,
+                                                     num_seeds=0, progress=0, paused=False)
+        flags = SimpleNamespace(disable_dht=8, disable_lsd=16, disable_pex=32)
+        self.mt.ti = None
+        plain, key = 'http://tracker.example.org/announce', 'http://tracker.example.org/0123456789abcdef/announce'
+        for trackers, private_only, again, asked in (
+            ([], False, None, [0.5, 1.5, 2.5, 4.5, 8.5]), ([plain], False, None, [3, 4, 5, 7]), ([key], False, None, []), ([plain, key], False, None, []),
+            ([], True, None, []), ([plain], False, (2, [key]), []), ([plain], False, (2, [plain]), [3, 4, 5, 7]), ([plain], False, (4, [key]), [3]),
+        ):
+            with self.subTest(trackers=trackers, private_only=private_only, again=again), patch.object(engine, 'lt', SimpleNamespace(torrent_flags=flags)), \
+                    patch.object(engine, '_torrent_state', return_value='downloading'):
+                self.eng.config = replace(self.eng.config, private_only=private_only)
+                self.mt.tracker_urls, self.mt.on_dht, self.mt.dry_looks, self.mt.alone_at = trackers, None, 0, 1000.0
+                said, now = [], 0
+                self.handle.unset_flags, self.handle.set_flags = Mock(), Mock()
+                self.handle.force_dht_announce = lambda said=said: said.append(now)
+                for look in range(1, 19):
+                    now = look / 2
+                    if again and again[0] == now:
+                        self.eng._same_link_again(self.mt, again[1])
+                    with patch.object(self.eng.shutdown_ev, 'wait', side_effect=[False, True]), \
+                            patch.object(engine.time, 'monotonic', side_effect=lambda now=now: 1000 + now):
+                        self.eng._supervise_loop()
+                self.assertEqual(said, asked)
+                self.assertEqual(self.handle.unset_flags.call_args_list, [call(8)] if asked else [])  # LSD and PEX wait for the metadata.
+                self.assertEqual(self.handle.set_flags.call_args_list, [call(56)] if again and key in again[1] else [])
 
     def dry_reader(self):
         """A reader waits for thirty seconds, two looks a second. Something comes at 20 and 21, and at 30 it gives up.
@@ -2071,12 +2121,6 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual((said, self.eng._in_turn, self.eng._held_back), ([False, True], [], []))
 
     def test_fresh_magnet_clears_paused_and_disables_discovery_until_public(self):
-        for tracker, held_back in ('https://tracker.example.org/0123456789abcdef/announce', 8 | 16 | 32), ('udp://tracker.example.org:80', 0):
-            with self.subTest(tracker):
-                self.fresh_magnet(tracker, held_back)
-            self.eng.ledger.delete_owner(HASH)
-
-    def fresh_magnet(self, tracker, held_back):
         self.eng.torrents.clear()
         self.mt.ti.priv, self.handle.set_flags = lambda: True, Mock()
         flags = SimpleNamespace(paused=1, auto_managed=2, sequential_download=4,
@@ -2092,10 +2136,9 @@ class StreamingPaths(unittest.TestCase):
         fake.create_torrent = Mock()
         fake.bencode = lambda data: b'torrent'
         with patch.object(engine, 'lt', fake):
-            params.trackers = [tracker]
-            res = self.eng.claim(magnet=f'magnet:?xt=urn:btih:{HASH}&tr={tracker}')
+            res = self.eng.claim(magnet='magnet:?xt=urn:btih:' + HASH + '&tr=udp://tracker.example.org:80')
         self.assertEqual(res['hash'], HASH)
-        self.assertEqual(params.flags, 4 | held_back)
+        self.assertEqual(params.flags, 4 | 8 | 16 | 32)
         self.handle.set_flags.assert_called_once_with(8 | 16 | 32)  # It has turned out to be private.
 
     def test_a_magnet_link_asks_all_its_trackers_once_it_is_known_to_be_public(self):

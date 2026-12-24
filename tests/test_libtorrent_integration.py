@@ -308,7 +308,7 @@ class RestartTests(unittest.TestCase):
             self.assertEqual(names[told['file_index']], 'film.mkv')
             self.assertEqual(names[eng.claim(raw, file_index=0)['file_index']], names[0])  # Zero is a number like any other.
             h = told['hash']
-        for tracker, held_back in ('http://127.0.0.1:1/announce', False), ('http://127.0.0.1:1/0123456789abcdef/announce', True):
+        for tracker, kept_off in ('http://127.0.0.1:1/announce', False), ('http://127.0.0.1:1/0123456789abcdef/announce', True):
             with self.subTest(tracker), tempfile.TemporaryDirectory() as other:
                 other = Path(other)
                 self.cfg = Config(*(other / name for name in ('state', 'data', 'tmp', 'sock')), port=0, listen_interfaces='127.0.0.1:0',
@@ -320,11 +320,21 @@ class RestartTests(unittest.TestCase):
                     claim.start()
                     self.until(lambda eng=eng: eng._lookup_mt(h))
                     handle = eng._lookup_mt(h).handle
-                    self.assertEqual(bool(handle.flags() & lt.torrent_flags.disable_dht), held_back)
+                    alone = lt.torrent_flags.disable_dht | lt.torrent_flags.disable_lsd | lt.torrent_flags.disable_pex
+                    self.assertEqual(handle.flags() & alone, alone)
+                    self.until(lambda eng=eng: eng._lookup_mt(h).on_dht is not None)
+                    self.until(lambda handle=handle: bool(handle.flags() & lt.torrent_flags.disable_dht) == kept_off)
+                    self.assertTrue(handle.flags() & lt.torrent_flags.disable_pex)
                     handle.set_metadata(lt.bencode(lt.bdecode(raw)[b'info']))
                     claim.join(20)
                     self.assertEqual([names[row['file_index']] for row in told], ['film.mkv'])
-                    self.assertFalse(handle.flags() & lt.torrent_flags.disable_dht)
+                    self.assertFalse(handle.flags() & alone)
+                # What it has led to is there after a restart, and nothing else.
+                with self.engine() as eng:
+                    mt = eng._lookup_mt(h)
+                    self.assertEqual([names[number] for number in mt.targets], ['film.mkv'])
+                    row = eng.ledger.get_owner(h)
+                    self.assertEqual((names[row['file_index']], [names[i] for i in row['selected_files']], row['is_pack']), ('film.mkv', ['film.mkv'], True))
 
     def test_a_magnet_link_whose_peers_answer_to_utp_alone(self):
         seed = lt.session({**QUIET, 'enable_incoming_tcp': False})

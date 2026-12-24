@@ -156,6 +156,24 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(trimmed['selected_files'], [3])
         self.assertEqual(trimmed['file_index'], 3)
 
+    def test_what_is_fetched_ahead_is_not_what_is_watched(self):
+        raw, h = make_v1_single_torrent(name=b'Sintel_2010.mkv', length=50 * 1024**2)
+        self.ledger.claim(h, [h], raw, intent='play', file_index=4)
+        self.ledger.transition(h, ('CLAIMED',), 'LT_ACTIVE')
+        row = self.ledger.record_selected_file(h, 5, intent='prebuffer', file_size=9)
+        self.assertEqual((row['file_index'], row['selected_files']), (4, [4, 5]))
+        row = self.ledger.record_selected_file(h, 5, intent='play', file_size=9)
+        self.assertEqual((row['file_index'], row['selected_files']), (5, [4, 5]))
+
+    def test_what_a_magnet_link_has_led_to(self):
+        raw, h = make_v1_single_torrent(name=b'Sintel_2010.mkv', length=50 * 1024**2)
+        self.ledger.claim(h, [h], b'', intent='play')
+        self.ledger.transition(h, ('CLAIMED',), 'LT_ACTIVE')
+        self.ledger.update_torrent_blob(h, raw, file_index=2, selected_sizes={2: 7})
+        row = self.ledger.get_owner(h, include_torrent=True)
+        self.assertEqual((bytes(row['torrent']), row['file_index'], row['selected_files'], row['selected_sizes'], row['file_size'], row['is_pack']),
+                         (raw, 2, [2], {2: 7}, 7, False))
+
     def test_atomic_fastresume_roundtrip_and_permissions(self):
         h = '1' * 40
         payload = b'd11:file-format22:libtorrent resume filee'
