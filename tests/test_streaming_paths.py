@@ -93,6 +93,7 @@ class StreamingPaths(unittest.TestCase):
         eng._explicit_rates = {}
         eng._alerts_lost = False
         eng._checked_early = set()
+        eng._turns, eng._in_turn, eng._held_back, eng._dht = threading.Lock(), [], [], True
         eng._pump_pass = 0
         eng._blocks_lock = threading.Lock()
         eng._queue_lock = threading.Lock()
@@ -826,6 +827,68 @@ class StreamingPaths(unittest.TestCase):
         res = self.eng.wait_piece(HASH, 'r', 5, 0, read_offset=a + 16000, read_size=9, raw_ram=True, verified=False)
         self.assertFalse(res['ready'])
         self.assertIn(5, self.mt.proof_only)
+
+    def test_a_block_of_zeros_that_another_peer_confirms_does_not_wait(self):
+        self.direct()
+        a, _ = self.t.span(2)
+        self.write_blocks(2, [0, 2, 4])
+        self.write_blocks(2, [1, 3], b'\0')
+        said, asked = {}, []
+
+        def agreed(handle, piece, block, seconds):
+            asked.append((piece, block, seconds > 0))
+            return said.get(block)
+
+        def wait(pos):
+            asked.clear()
+            res = self.eng.wait_piece(HASH, 'r', 2, 0, read_offset=pos, read_size=300000, raw_ram=True, verified=False)
+            return res.get('ram_bytes')
+
+        engine._swarm.agreed = agreed
+        size = 16384
+        self.assertEqual(wait(a), b'b' * size)  # What comes before it does not wait for the answer.
+        self.assertEqual((asked, 2 in self.mt.proof_only), ([(2, 1, False)], False))
+        said[1] = True
+        self.assertEqual(wait(a + size), bytes(size) + b'b' * size)
+        self.assertEqual((asked, 2 in self.mt.proof_only), ([(2, 1, True), (2, 3, False)], False))
+        said[3] = False
+        self.assertIsNone(wait(a + 3 * size))
+        self.assertIn(2, self.mt.proof_only)
+        # As long as there may be an answer, nothing else is done about it.
+        self.write_blocks(5, [0], b'\0')
+        read = dict(read_offset=self.t.span(5)[0], read_size=9, raw_ram=True, verified=False)
+        self.assertFalse(self.eng.wait_piece(HASH, 'r', 5, 0, **read)['ready'])
+        self.assertNotIn(5, self.mt.proof_only)
+        said[0] = False
+        self.assertFalse(self.eng.wait_piece(HASH, 'r', 5, 0, **read)['ready'])
+        self.assertIn(5, self.mt.proof_only)
+
+    def test_a_block_that_its_peer_has_broken_off_waits_for_its_hash(self):
+        size, width, begin = 16384, self.mt.piece_length, self.t.span(2)[0]
+
+        def next_block(piece, start):
+            return struct.pack('>IBII', 9 + size, 7, piece, start)
+
+        def read(at, middle, piece=2):
+            """Three blocks, and this in the second one."""
+            self.mt.proof_only.clear()
+            self.write_blocks(piece, [0, 1, 2])
+            with self.t.file_path.open('r+b') as f:
+                f.seek(self.t.span(piece)[0] + size + at)
+                f.write(middle)
+            res = self.eng.wait_piece(HASH, 'r', piece, 0, read_offset=self.t.span(piece)[0], read_size=3 * size, raw_ram=True, verified=False)
+            return len(res.get('ram_bytes') or b''), piece in self.mt.proof_only
+
+        self.assertGreater(begin, 0)
+        for at, middle in ((5000, next_block(3, 4 * size)), (0, next_block(0, 0)), (size - 13, next_block(1, size)),
+                           (size - 5, next_block(3, 0)[:5]), (100, next_block(0, 5) + next_block(self.mt.num_pieces - 1, width - size))):
+            with self.subTest(at):
+                self.assertEqual(read(at, middle), (size, True))  # What comes before it is good.
+        # No header of a block of this torrent, or no whole one.
+        for at, middle in ((5000, next_block(self.mt.num_pieces, 0)), (5000, next_block(3, 5)), (5000, next_block(3, width)),
+                           (5000, next_block(3, 0)[:4]), (size - 4, next_block(3, 0)[:4])):
+            with self.subTest(at):
+                self.assertEqual(read(at, middle), (3 * size, False))
 
     def test_a_block_waits_for_its_hash_where_holes_cannot_be_seen(self):
         self.write_blocks(2, [0])
@@ -1865,7 +1928,7 @@ class StreamingPaths(unittest.TestCase):
 
     def test_a_tracker_that_refuses_the_client_is_named_and_gets_another_chance(self):
         ledger, urls = self.eng.ledger, ['https://tracker.example.org/a']
-        self.eng._refused_by = set()
+        self.eng._refused_by, self.mt.private = set(), True
         alert = SimpleNamespace(tracker_url=lambda: urls[0], num_peers=1, failure_reason=lambda: 'Client not allowed')
         with patch.object(self.eng, '_find_by_alert', return_value=self.mt):
             self.eng._on_tracker_error(alert)
@@ -1887,6 +1950,68 @@ class StreamingPaths(unittest.TestCase):
             conn.execute('UPDATE lt_meta SET updated_at = updated_at - 86401')
         self.assertEqual([refusal['host'] for refusal in ledger.kill_switches()], [''])
 
+    def test_a_public_film_goes_on_without_a_tracker_that_refuses_the_client(self):
+        alert = SimpleNamespace(tracker_url=lambda: 'udp://one.example:80', failure_reason=lambda: 'Client not allowed')
+        self.eng._refused_by = set()
+        with patch.object(self.eng, '_find_by_alert', return_value=self.mt):
+            for dht, trackers in ((True, ['udp://one.example:80']), (False, ['udp://one.example:80', 'udp://two.example:80'])):
+                self.eng._dht, self.mt.tracker_urls = dht, trackers
+                self.eng._on_tracker_error(alert)
+                self.assertFalse(self.mt.error or self.eng._refused_by or self.eng.ledger.kill_switches())
+            # Nobody else would name a peer, or it is not known yet that the torrent is public.
+            for dht, ti in ((False, self.mt.ti), (True, None)):
+                self.eng._dht, self.mt.ti, self.mt.tracker_urls, self.mt.error = dht, ti, ['udp://one.example:80'], ''
+                self.eng._on_tracker_error(alert)
+                self.assertIn('Client not allowed', self.mt.error)
+
+    def test_only_public_torrents_ask_all_their_trackers_at_once(self):
+        said, handles = [], {}
+        self.eng.session.apply_settings.side_effect = lambda settings: said.append(
+            settings['announce_to_all_tiers'] and settings['announce_to_all_trackers'])
+
+        def enter(params):
+            said.append(params.name)
+            again = SimpleNamespace(force_reannounce=lambda *_: said.append(f'{params.name} again'))
+            return handles.setdefault(params.name, again)  # libtorrent takes one twice, and it is the same.
+
+        def add(name, *urls, private=None):
+            """None: a magnet link, that does not tell."""
+            said.clear()
+            ti = None if private is None else SimpleNamespace(priv=lambda: private, trackers=lambda: [SimpleNamespace(url=u) for u in urls])
+            self.eng._add_torrent(SimpleNamespace(name=name, ti=ti, trackers=list(urls) if ti is None else []))
+            return said
+
+        def leave(name, **how):
+            said.clear()
+            self.eng._leave_turn(handles[name], **how)
+            return said
+
+        self.eng.session.add_torrent.side_effect = enter
+        for one in (dict(private=False), dict(private=True), {}):
+            self.assertEqual(add('single', 'a', **one), ['single'])
+        # libtorrent asks a tracker for each time that a torrent file names it, but takes it only once from a magnet link.
+        self.assertEqual(add('twice', 'a', 'a', private=True), [False, 'twice'])
+        self.assertEqual(leave('twice'), [True])
+        self.assertEqual(add('twice in a link', 'a', 'a'), ['twice in a link'])
+        ti = SimpleNamespace(priv=lambda: True, trackers=lambda: [SimpleNamespace(url='a')])
+        self.assertIsNone(engine._asks_all(SimpleNamespace(ti=ti, trackers=['a'])))  # From resume data.
+        self.assertEqual(add('public', 'a', 'b', private=False), ['public'])  # The switch is on, and stays so.
+        for _ in range(2):
+            self.assertEqual(add('private', 'a', 'b', private=True), [False, 'private'])
+        for name in ('magnet', 'other magnet'):
+            self.assertEqual(add(name, 'a', 'b'), [False, name])
+        for name in ('late', 'gone'):
+            self.assertEqual(add(name, 'a', 'b', private=False), [name])
+        self.assertEqual(add('private with one', 'a', private=True), ['private with one'])
+        self.assertEqual(leave('public') + leave('gone') + leave('magnet', public=True) + leave('other magnet'), [])
+        # The last of them has gone. The public ones that came meanwhile ask the rest of their trackers.
+        self.assertEqual(leave('private'), [True, 'late again', 'magnet again'])
+        # One that does not get in leaves nothing behind.
+        said.clear()
+        with patch.object(self.eng.session, 'add_torrent', side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            self.eng._add_torrent(SimpleNamespace(name='x', ti=None, trackers=['a', 'b']))
+        self.assertEqual((said, self.eng._in_turn, self.eng._held_back), ([False, True], [], []))
+
     def test_fresh_magnet_clears_paused_and_disables_discovery_until_public(self):
         self.eng.torrents.clear()
         flags = SimpleNamespace(paused=1, auto_managed=2, sequential_download=4,
@@ -1905,6 +2030,30 @@ class StreamingPaths(unittest.TestCase):
             res = self.eng.claim(magnet='magnet:?xt=urn:btih:' + HASH + '&tr=udp://tracker.example.org:80')
         self.assertEqual(res['hash'], HASH)
         self.assertEqual(params.flags, 4 | 8 | 16 | 32)
+
+    def test_a_magnet_link_asks_all_its_trackers_once_it_is_known_to_be_public(self):
+        masks = SimpleNamespace(paused=1, auto_managed=2, sequential_download=4, disable_dht=8, disable_lsd=16, disable_pex=32)
+        fake = SimpleNamespace(torrent_flags=masks, create_torrent=Mock(), bencode=lambda _: b'torrent')
+        ti = self.mt.ti
+        for private in (True, False):
+            with self.subTest(private=private), patch.object(engine, 'lt', fake):
+                ti.priv = lambda private=private: private
+                said, handle = [], Mock(torrent_file=lambda: ti)
+                self.eng.session.apply_settings.side_effect = lambda settings, said=said: said.append(settings['announce_to_all_tiers'])
+                handle.force_reannounce.side_effect = lambda *how, said=said: said.append(how)
+                self.eng.session.add_torrent.side_effect = lambda _, handle=handle: handle
+                self.mt.ti, self.mt.handle = None, self.eng._add_torrent(SimpleNamespace(ti=None, trackers=['a', 'b']))
+                self.eng._request_resume_save = Mock()
+                self.eng._accept_metadata(self.mt)
+                self.assertIs(self.mt.ti, ti)
+                self.assertEqual(said, [False] if private else [False, True, (0, -1, 0)])
+                # Two threads may bring the metadata at once.
+                self.eng._in_turn.append('another')
+                self.eng._held_back.append(handle)
+                self.eng._leave_turn(handle, public=True)
+                self.assertIn(handle, self.eng._held_back)
+                self.eng._in_turn.clear()
+                self.eng._held_back.clear()
 
     def test_a_position_aimed_at_is_fetched_while_the_reader_goes_on(self):
         """Pointing at the timeline moves the requests, never the reading position."""

@@ -38,7 +38,7 @@ SUGGEST, HAVE_ALL, HAVE_NONE, REJECT, ALLOWED_FAST, EXTENDED = 13, 14, 15, 16, 1
 class Film:
     """A torrent with all its bytes."""
 
-    def __init__(self, root, name, files, width, *, hybrid=False, tracker=None):
+    def __init__(self, root, name, files, width, *, hybrid=False, trackers=(), private=False):
         alone = len(files) == 1
         folder = root / name
         folder.mkdir()
@@ -48,8 +48,9 @@ class Film:
             storage.add_file(path if alone else f'{name}/{path}', len(data))
         v1_only = 1 << 6  # Missing in the Python binding. Without it, padding goes between the files.
         torrent = lt.create_torrent(storage, width, 0 if hybrid else v1_only)
-        if tracker:
-            torrent.add_tracker(tracker)
+        for tier, tracker in enumerate(trackers):
+            torrent.add_tracker(tracker.url, tier)
+        torrent.set_priv(private)
         lt.set_piece_hashes(torrent, str(folder if alone else root))
         self.raw = lt.bencode(torrent.generate())
         self.info = lt.torrent_info(self.raw)
@@ -82,7 +83,7 @@ class Stranger:
     count = itertools.count(1)
 
     def __init__(self, test, film, answer=None, *, pace=0.0, has=None, unchokes=True, reqq=None, tells=True, fast=True,
-                 deaf=False, client=b'TS0001'):
+                 deaf=False, client=b'TS0001', at=None):
         self.film, self.pace, self.has, self.unchokes, self.reqq = film, pace, has, unchokes, reqq
         self.tells, self.fast, self.deaf, self.client = tells, fast, deaf, client
         self.answer = answer or Stranger.give
@@ -93,11 +94,11 @@ class Stranger:
         self.met = threading.Event()
         self.number = next(self.count)
         self.turn, self.line, self.free = threading.Condition(), collections.deque(), 0.0
-        self.server = socket.socket()
+        self.server = socket.socket(socket.AF_INET6 if at and ':' in at else socket.AF_INET)
         test.addCleanup(self.server.close)
-        self.server.bind((f'127.0.{2 + self.number // 250}.{1 + self.number % 250}', 0))
+        self.server.bind((at or f'127.0.{2 + self.number // 250}.{1 + self.number % 250}', 0))
         self.server.listen(8)
-        self.address = self.server.getsockname()
+        self.address = self.server.getsockname()[:2]
         threading.Thread(target=self._accept, daemon=True).start()
 
     def visit(self, port):
@@ -121,11 +122,11 @@ class Stranger:
     def tell_reqq(self):
         self.say(EXTENDED, b'\0d1:mde4:reqqi%dee' % self.reqq)
 
-    def give(self, piece, block, *, garbage=False):
+    def give(self, piece, block, *, garbage=False, only=None):
         data = self.film.block(piece, block)
         self.free = max(self.free, time.monotonic()) + self.pace
         self._put(struct.pack('>IBII', 9 + len(data), PIECE, piece, block * BLOCK)
-                  + (bytes(len(data)) if garbage else data), self.free, (piece, block))
+                  + (bytes(len(data)) if garbage else data)[:only], self.free, (piece, block))
 
     def refuse(self, piece, block):
         self.say(REJECT, struct.pack('>III', piece, block * BLOCK, len(self.film.block(piece, block))))
@@ -260,6 +261,12 @@ class NativeEngineTests(unittest.TestCase):
         cls.pack = Film(cls.root, 'pack', {f'e{n}.mkv': dice.randbytes(10 * MIB) for n in (1, 2)}, 64 * KIB)
         cls.pads = Film(cls.root, 'pads', {f'p{n}.mkv': dice.randbytes(3 * MIB + 12_345) for n in (1, 2)},
                         256 * KIB, hybrid=True)
+        # Like an image of a disk. A film has no such blocks.
+        blank = bytearray(dice.randbytes(4 * MIB))
+        for block in (1, 3, 70):
+            blank[block * BLOCK:(block + 1) * BLOCK] = bytes(BLOCK)
+        cls.blank = Film(cls.root, 'blank', {'blank.mkv': bytes(blank)}, MIB)
+        cls.empty = Film(cls.root, 'empty', {'empty.img': dice.randbytes(1_500_000) + bytes(6 * MIB) + dice.randbytes(MIB)}, MIB)
 
     def start(self, film, *peers, file_index=0, limits=False, native=True, before=lambda: None, home=None,
               on_complete=None, **settings):
@@ -280,7 +287,7 @@ class NativeEngineTests(unittest.TestCase):
 
         module = patch.object(engine, '_swarm', SimpleNamespace(
             attach=self.native.attach, read_order=read_order, failure=self.native.failure, give_up=self.native.give_up,
-            partial_pieces=self.native.partial_pieces))
+            partial_pieces=self.native.partial_pieces, agreed=self.native.agreed))
         module.start()
         self.addCleanup(module.stop)
         self.engine = engine.LtEngine(config, apply_loopback_rate_limit=limits, on_complete=on_complete, extra_settings={
@@ -688,6 +695,237 @@ class NativeEngineTests(unittest.TestCase):
         self.assertTrue(holes)
         self.assertTrue(viewer.early)
 
+    # ---- Blocks of nothing but zeros
+
+    def unhashed(self, *more, **how):
+        """Peers that all keep back the end of the first piece. So its hash has to wait, and blocks of zeros need two that agree."""
+        def answer(peer, piece, block):
+            if (piece, block) != (0, 63):
+                peer.give(piece, block)
+
+        return [Stranger(self, self.blank, answer, pace=0.001, **how), *more]
+
+    def waits_for_the_hash(self, viewer, block, seconds=1.2):
+        """This reader does not get this block of the first piece in that time, but the engine wants the whole piece by then."""
+        limit = time.monotonic() + seconds
+        with self.assertRaises(InterruptedError):
+            viewer.read(block * BLOCK, BLOCK, cancelled=lambda: time.monotonic() > limit)
+        self.assertIn(0, self.mt.proof_only)
+
+    def test_a_block_of_zeros_is_read_when_two_peers_send_it(self):
+        peers = self.unhashed() + self.unhashed() + self.unhashed()
+        self.start(self.blank, *peers)
+        self.read(self.viewer(verified=False), 0, 512 * KIB, 5)
+        self.assertFalse(self.mt.proof_only)
+        for block in (1, 3):
+            self.assertIn(sum(peer.requests().count((0, block)) for peer in peers), (2, 3))
+
+    def test_only_a_reader_who_is_stopped_at_a_block_of_zeros_has_it_asked_again(self):
+        peers = [Stranger(self, self.empty, pace=0.001) for _ in range(3)]
+        self.start(self.empty, *peers)
+        self.read(self.viewer(verified=False), 0, MIB, 5)  # It stays, and reads no further.
+        self.read(self.viewer(), MIB, 5 * MIB, 10)
+        self.assertLess(sum(1 for peer in peers for piece, _ in peer.requests() if 1 <= piece < 6), 5 * 64 * 1.1)
+
+    def test_many_blocks_of_zeros_are_not_asked_again(self):
+        peers = [Stranger(self, self.empty, pace=0.001) for _ in range(3)]
+        self.start(self.empty, *peers)
+        size = len(self.empty.data)
+        self.read(self.viewer(verified=False), 0, size, 15)
+        self.assertLess(sum(len(peer.requests()) for peer in peers), size / BLOCK * 1.1)
+
+    def test_a_block_of_zeros_that_nobody_else_can_confirm_waits_for_its_hash_at_once(self):
+        first, = self.unhashed()
+        for at in ((), (first.address[0],), ('::1',)):  # Nobody else, another client in the same home, or the same one by IPv6.
+            with self.subTest(at):
+                others = [peer for where in at for peer in self.unhashed(at=where)]
+                self.start(self.blank, first, *others)
+                viewer = self.viewer(verified=False)
+                self.read(viewer, 0, BLOCK, 5)
+                self.waits_for_the_hash(viewer, 1)
+                first.give(0, 63)
+                self.read(viewer, BLOCK, 4 * BLOCK, 5)
+                self.assertTrue(all(other.requests() for other in others))
+                self.engine.shutdown()
+
+    def fetched_by_nobody(self, *peers):
+        """The first piece is here except for its end, and came while nobody read. So the plugin did not see from whom."""
+        self.start(self.blank, *peers)
+        self.until(lambda: len({b for peer in peers for p, b in peer.requests() if not p}) == 64, 5)
+        self.until(lambda: sum(peer.sent for peer in peers) >= 63, 5)
+        time.sleep(0.2)
+
+    def test_two_peers_confirm_a_block_of_zeros_that_came_when_nobody_was_looking(self):
+        self.fetched_by_nobody(*self.unhashed())
+        others = self.unhashed() + self.unhashed()
+        self.meet(*others)
+        self.assertTrue(all(peer.met.wait(5) for peer in others))
+        time.sleep(0.2)
+        self.assertLess(self.read(self.viewer(verified=False), 0, 512 * KIB, 5), 2)
+        self.assertFalse(self.mt.proof_only)
+
+    def test_who_may_have_sent_the_zeros_does_not_confirm_them(self):
+        def lie(peer, piece, block):
+            if (piece, block) != (0, 63):
+                peer.give(piece, block, garbage=(piece, block) == (0, 5))
+
+        liar = Stranger(self, self.blank, lie, pace=0.001)
+        self.fetched_by_nobody(liar)
+        self.waits_for_the_hash(self.viewer(verified=False), 5)
+        self.assertEqual(liar.requests().count((0, 5)), 2)
+
+    def test_who_comes_back_to_a_block_of_zeros_waits_for_an_answer_again(self):
+        def silent(peer, piece, block):
+            if block not in (1, 3, 63):
+                peer.give(piece, block)
+
+        others = [Stranger(self, self.blank, silent, has={0}) for _ in range(2)]
+        self.start(self.blank, *self.unhashed(), *others)
+        viewer = self.viewer(verified=False)
+        self.read(viewer, 0, BLOCK, 5)
+        limit = time.monotonic() + 0.3
+        with self.assertRaises(InterruptedError):
+            viewer.read(BLOCK, BLOCK, cancelled=lambda: time.monotonic() > limit)
+        time.sleep(1.7)
+        self.assertNotIn(0, self.mt.proof_only)
+
+        def speak():
+            for other in others:
+                if (0, 1) in other.requests():
+                    other.give(0, 1)
+
+        later = threading.Timer(0.3, speak)
+        later.start()
+        self.addCleanup(later.join)
+        self.read(viewer, BLOCK, BLOCK, 3)
+        self.assertNotIn(0, self.mt.proof_only)
+
+    def test_readers_who_are_stopped_at_different_blocks_of_zeros_do_not_hold_each_other_up(self):
+        def silent(*blocks):
+            def answer(peer, piece, block):
+                if (piece, block) not in ((0, 63), (1, 63), *blocks):
+                    peer.give(piece, block)
+            return answer
+
+        # Nobody can tell about the hash of two pieces, and nobody else about their blocks of zeros.
+        first = Stranger(self, self.blank, silent(), pace=0.001)
+        others = [Stranger(self, self.blank, silent((0, 1), (0, 3), (1, 6)), pace=0.03) for _ in range(2)]
+        self.start(self.blank, first, *others)
+        viewers = self.viewer(verified=False), self.viewer(verified=False)
+        self.read(viewers[0], 0, BLOCK, 5)
+        self.read(viewers[1], MIB, 6 * BLOCK, 5)
+        began = time.monotonic()
+        for viewer, at in zip(viewers, (BLOCK, MIB + 6 * BLOCK)):
+            def read(viewer=viewer, at=at):
+                with contextlib.suppress(InterruptedError):
+                    viewer.read(at, BLOCK, cancelled=lambda: time.monotonic() > began + 5)
+            reader = threading.Thread(target=read)
+            reader.start()
+            self.addCleanup(reader.join)
+        self.until(lambda: {0, 1} <= self.mt.proof_only, 3.5)
+
+    def test_an_opinion_that_does_not_come_is_asked_of_another(self):
+        def refuse(peer, piece, block):
+            if (piece, block) in ((0, 1), (0, 3)):
+                peer.refuse(piece, block)
+            elif (piece, block) != (0, 63):
+                peer.give(piece, block)
+
+        def ignore(peer, piece, block):
+            if (piece, block) not in ((0, 1), (0, 3), (0, 63)):
+                peer.give(piece, block)
+
+        for reluctant in (refuse, ignore):
+            with self.subTest(reluctant=reluctant.__name__):
+                others = [Stranger(self, self.blank, reluctant, pace=0.001) for _ in range(2)]
+                slow = [Stranger(self, self.blank, peer.answer, pace=0.03) for peer in self.unhashed() + self.unhashed()]
+                self.start(self.blank, *others, *slow)
+                self.read(self.viewer(verified=False), 0, 512 * KIB, 8)
+                self.assertFalse(self.mt.proof_only)
+                self.engine.shutdown()
+
+    def test_zeros_of_an_attempt_that_failed_are_not_read_when_the_next_one_passes(self):
+        asked, silent = threading.Event(), []  # Another peer has been, but at first it keeps its opinion to itself.
+
+        def lie_once(peer, piece, block):
+            if (piece, block) != (0, 63) or asked.is_set():  # The hash has to wait until the reader does.
+                peer.give(piece, block, garbage=(piece, block) == (0, 5) and not asked.is_set())
+
+        def keep_silent(peer, piece, block):
+            if (piece, block) == (0, 63) and not asked.is_set():
+                return
+            if (piece, block) != (0, 5) or peer in silent:
+                peer.give(piece, block)
+                return
+            silent.append(peer)
+            if not asked.is_set():
+                asked.set()
+                for one in (first, *others):
+                    if (0, 63) in one.requests():
+                        one.give(0, 63)
+
+        def agreed(*stopped):
+            """The reader has the zeros in its hands. From now on the others can be asked."""
+            for other in others:
+                other.say(UNCHOKE)
+            time.sleep(0.2)
+            return plain(*stopped)
+
+        first = Stranger(self, self.blank, lie_once, pace=0.001)
+        others = [Stranger(self, self.blank, keep_silent, has={0}, unchokes=False) for _ in range(2)]
+        self.start(self.blank)
+        viewer, plain = self.viewer(verified=False), self.engine._agreed
+        self.until(lambda: any(ranges for ranges, _ in self.orders), 5)  # So that the plugin sees who sends what.
+        self.meet(first, *others)
+        self.assertTrue(all(other.met.wait(5) for other in others))
+        # The engine hears of the failure too, but that may take longer than the next attempt. Here it never does.
+        with patch.object(self.engine, '_agreed', agreed), patch.object(self.engine, '_on_hash_failed'):
+            self.read(viewer, 5 * BLOCK, 4 * BLOCK, 8)
+        self.assertEqual(len(silent), 2)
+        self.assertEqual(self.mt.handle.status().total_failed_bytes, MIB)
+
+    def test_an_opinion_may_come_after_the_piece_has_passed(self):
+        late = []
+
+        def answer(peer, piece, block):
+            if piece == 0 and block in (1, 3):
+                late.append((peer, block))
+            else:
+                peer.give(piece, block)
+
+        others = [Stranger(self, self.blank, answer, pace=0.02, deaf=True) for _ in range(2)]
+        self.start(self.blank, Stranger(self, self.blank, pace=0.001), *others)
+        viewer = self.viewer(verified=False)
+        self.assertLess(self.read(viewer, 0, MIB, 5), 2)
+        self.assertTrue(late)
+        for peer, block in late:
+            peer.give(0, block)
+        self.read(viewer, MIB, 3 * MIB, 10)
+        self.until(lambda: self.mt.handle.status().total_redundant_bytes >= len(late) * BLOCK, 5)
+        self.assertEqual(self.mt.handle.status().total_failed_bytes, 0)
+        self.assertLessEqual({peer.address for peer in others}, self.connected())
+        self.assertTrue(self.engine.direct)
+
+    def test_a_block_that_its_peer_breaks_off_is_not_read(self):
+        for native in (True, False):
+            with self.subTest(native=native):
+                broken = []
+
+                def lose_the_rest(peer, piece, block, broken=broken):
+                    if (piece, block) != (0, 20) or broken:
+                        peer.give(piece, block)
+                        return
+                    # And on with the next one. The engine takes that for the rest of this one, and then nothing makes sense.
+                    broken.append(peer)
+                    peer.give(piece, block, only=5000)
+                    self.meet(Stranger(self, self.big, pace=0.005))
+
+                self.start(self.big, Stranger(self, self.big, lose_the_rest, pace=0.001), native=native)
+                self.read(self.viewer(verified=False), 0, 2 * MIB, 20)
+                self.assertTrue(broken)
+                self.assertIn(0, self.mt.proof_only)
+                self.engine.shutdown()
+
     def test_a_good_peer_may_be_late_with_a_block_whatever_has_happened_since(self):
         # The piece has been spoilt by somebody else meanwhile. Whoever sends blocks of it uncalled for looks suspicious.
         def order(*pieces):
@@ -1083,7 +1321,7 @@ class NativeEngineTests(unittest.TestCase):
         for fast in (True, False):
             with self.subTest(fast=fast):
                 heard = self.tracker()
-                film = Film(self.root, f'one {fast}', {'one.mkv': random.Random(4).randbytes(800_000)}, MIB, tracker=heard.url)
+                film = Film(self.root, f'one {fast}', {'one.mkv': random.Random(4).randbytes(800_000)}, MIB, trackers=[heard])
                 # The second one has nothing to do. So libtorrent has it back, and is woken for it, at once.
                 self.start(film, Stranger(self, film, pace=0.05, fast=fast), idle := Stranger(self, film, unchokes=False))
                 self.assertTrue(idle.met.wait(10))
@@ -1102,6 +1340,43 @@ class NativeEngineTests(unittest.TestCase):
                 self.assertEqual([what for what in said if 'finished' in what and 'block' not in what and 'piece' not in what],
                                  ['state_changed_alert finished', 'torrent_finished_alert '])
                 self.assertEqual(heard.count('completed'), 1)
+
+    def test_only_a_public_film_asks_all_its_trackers_at_once(self):
+        def film(name, **how):
+            trackers = [self.tracker() for _ in range(3)]
+            return Film(self.root, name, {'one.mkv': random.Random(name).randbytes(100_000)}, 64 * KIB, trackers=trackers, **how), trackers
+
+        def all_asked(trackers):
+            self.until(lambda: trackers == [['started']] * 3, 5, trackers)
+
+        (public, first), (private, secret), (late, second), (last, third) = (
+            film('public'), film('private', private=True), film('late'), film('last'))
+        self.start(public)
+        all_asked(first)
+        # libtorrent has one switch for all torrents. It is off as long as the private one is there.
+        kept = self.engine.claim(private.raw, file_index=0)['hash']
+        self.engine.claim(late.raw, file_index=0)
+        self.until(lambda: secret[0] and second[0], 5)
+        time.sleep(1)
+        self.assertEqual((secret, second), ([['started'], [], []],) * 2)
+        self.engine.remove_torrent([kept])
+        self.until(lambda: secret == [['started', 'stopped'], [], []], 5, secret)
+        all_asked(second)  # Those that it has not asked yet.
+        self.engine.claim(last.raw, file_index=0)
+        all_asked(third)
+        self.engine.shutdown()
+        self.assertEqual((first, second, third), ([['started', 'stopped']] * 3,) * 3)
+
+    def test_a_private_film_that_names_its_tracker_twice_asks_it_once(self):
+        heard = self.tracker()
+        film = Film(self.root, 'twice', {'one.mkv': random.Random(2).randbytes(100_000)}, 64 * KIB, trackers=[heard], private=True)
+        torrent = lt.bdecode(film.raw)
+        torrent[b'announce-list'] = [[heard.url.encode()]] * 2  # libtorrent itself writes no such file.
+        film.raw = lt.bencode(torrent)
+        self.start(film)
+        self.until(lambda: heard, 5)
+        time.sleep(1)
+        self.assertEqual(heard, ['started'])
 
     def test_a_full_disk_does_not_keep_the_clock_busy(self):
         self.start(self.big, Stranger(self, self.big, pace=0.01))
@@ -1260,6 +1535,23 @@ class NativeEngineTests(unittest.TestCase):
                 self.assertFalse(self.engine.session.is_paused())
                 self.engine.shutdown()
         self.assertGreater(failed, 4 + len(self.moments) / 2)
+
+    def test_memory_that_runs_out_over_a_block_of_zeros(self):
+        """Then such a block waits for its hash, as without the module."""
+        self.with_faults()
+        failed = 0
+        for moment in (0, 3, 10, 25, 50, 100, 200, 300, 400, 600):
+            with self.subTest(moment):
+                self.native.start_over()
+                self.start(self.blank)
+                viewer = self.viewer(verified=False)
+                self.native.fail_after(moment, 0)
+                self.meet(*(Stranger(self, self.blank, pace=0.002) for _ in range(3)))
+                self.read(viewer, 0, 2 * MIB, 20)
+                failed += self.native.left() < 0
+                self.native.fail_after(-1, 0)
+                self.engine.shutdown()
+        self.assertGreater(failed, 5)
 
     def test_a_module_that_fails_while_the_engine_ends(self):
         self.addCleanup(self.native.start_over)

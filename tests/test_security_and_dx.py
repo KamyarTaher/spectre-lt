@@ -347,6 +347,7 @@ class TorrentAndEngineSecurityTests(unittest.TestCase):
         eng.lock = threading.RLock()
         eng._limits_lock = threading.Lock()
         eng._wireless = False
+        eng._turns, eng._in_turn, eng._held_back = threading.Lock(), [], []
         eng._background_dl_limit = 65536
         eng.torrents = {}
         eng.handle_map = {}
@@ -1001,6 +1002,7 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
         eng._wireless = False
         eng.boot_id = 'test-boot'
         eng._dht = False
+        eng._turns, eng._in_turn, eng._held_back = threading.Lock(), [], []
         eng._checked_early = set()
         eng.torrents = {}
         eng.handle_map = {}

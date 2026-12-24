@@ -336,6 +336,75 @@ class NativeTests(unittest.TestCase):
         self.session.apply_settings({'upload_rate_limit': 500})  # Its requests alone are three times that.
         self.assertTrue(self.until(lambda: set(range(12)) <= self.finished.keys(), 5), self.finished)
 
+    def test_a_new_peer_is_greeted_and_asked_at_once(self):
+        self.client(plain=True)
+        everyone = lt.ip_filter()
+        everyone.add_rule('0.0.0.0', '255.255.255.255', 1 << self.session.global_peer_class_id)
+        self.session.set_peer_class_filter(everyone)
+        # Whatever has to wait for the upload limit does so until the next tick.
+        self.session.apply_settings({'upload_rate_limit': 100_000, 'tick_interval': 500})
+        self.order(*self.whole(0, 4))
+        waited = []
+
+        def meet(server):
+            connection = server.accept()[0]
+            with connection, connection.makefile('rb') as line:
+                began = time.monotonic()
+                self.assertEqual(line.read(68)[:20], b'\x13BitTorrent protocol')
+                waited.append(time.monotonic() - began)
+                connection.sendall(b'\x13BitTorrent protocol' + bytes(7) + b'\x04' + bytes.fromhex(str(self.info.info_hash()))
+                                   + b'-TS0001-%012d' % len(waited) + b'\0\0\0\1\x0e\0\0\0\1\x01')  # has all, unchoke
+                began = time.monotonic()
+                while line.read(int.from_bytes(line.read(4), 'big'))[:1] != b'\x06':
+                    pass
+                waited.append(time.monotonic() - began)
+
+        for number in range(1, 6):
+            with socket.create_server((f'127.0.2.{number}', 0)) as server:
+                thread = threading.Thread(target=meet, args=(server,), daemon=True)
+                thread.start()
+                self.handle.connect_peer(server.getsockname())
+                thread.join(10)
+        self.assertEqual(len(waited), 10)
+        self.assertLess(sorted(waited)[7], 0.1, waited)
+
+    def test_whom_a_tracker_names_is_dialled_at_once(self):
+        # libtorrent does so up to an allowance. Once somebody has refused, it wastes the rest, and all others wait for its next second.
+        named, answered = [], []
+
+        class Tracker(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                peers = b''.join(socket.inet_aton(ip) + struct.pack('>H', port) for ip, port in named)
+                answered.append(time.monotonic())
+                with contextlib.suppress(ConnectionError):
+                    self.wfile.write(b'd8:intervali1800e5:peers%d:%be' % (len(peers), peers))
+
+            def log_message(self, *args):
+                pass
+
+        tracker = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Tracker)
+        self.addCleanup(tracker.server_close)
+        self.addCleanup(tracker.shutdown)
+        threading.Thread(target=tracker.serve_forever, daemon=True).start()
+        with socket.create_server(('127.0.2.100', 0)) as server:
+            named.append(server.getsockname())  # Nobody is there any more.
+        self.client()
+        self.order(*self.whole(0, 4))
+        self.handle.add_tracker({'url': f'http://127.0.0.1:{tracker.server_port}/announce'})
+        self.assertTrue(self.until(lambda: answered, 5))
+        waited = []
+        for number in range(1, 9):
+            self.until(lambda: False, 0.3)  # Somewhere in its second.
+            with socket.create_server((f'127.0.2.{number}', 0)) as server:
+                server.settimeout(5)
+                named[1:] = [server.getsockname()]
+                self.handle.force_reannounce(0, -1, 1)
+                self.addCleanup(server.accept()[0].close)
+                waited.append(time.monotonic() - answered[-1])
+        self.assertLess(sorted(waited)[4], 0.1, waited)
+
     def test_a_download_limit_is_used_up(self):
         received = []
         for native in (False, True):
@@ -419,7 +488,7 @@ class NativeTests(unittest.TestCase):
         """Jumps about among unfinished pieces, and compares each block that is said to be written with the film.
 
         libtorrent keeps the blocks of all pieces in one buffer, which the module fills anew at each jump. With the
-        binding's get_download_queue() instead, more than 20 blocks were wrong in each of three runs."""
+        binding's get_download_queue() instead, some 1,500 blocks are wrong in each run."""
         # Every eighth block, others in each piece than in the next: so no piece is ever finished, and it shows when one
         # is given the blocks of another.
         ranges = {p: [(p, b, b + 1) for b in range(p % 8, 60, 8)] for p in range(PIECES - 1)}
@@ -436,6 +505,8 @@ class NativeTests(unittest.TestCase):
                     # module looks at all pieces that were not in the order before.
                     self.handle.prioritize_pieces([dice.randrange(2) for _ in range(PIECES)])
                     self.native.read_order(self.handle, [r for p in range(n % 2, PIECES - 1, 2) for r in ranges[p]], 1)
+                    if not n % 4:
+                        self.native.look(self.handle)  # Waits for libtorrent's thread. Or its work piles up for seconds.
             except Exception as exc:
                 errors.append(exc)
 
@@ -482,7 +553,7 @@ class NativeTests(unittest.TestCase):
         config = Config(*(self.root / 'engine' / name for name in ('state', 'data', 'tmp', 'sock')),
                         listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False)
         for module, missing in ((Mock(attach=refuse), None), (None, ImportError('built for libtorrent 1.0')),
-                                (Mock(spec=['attach', 'read_order', 'failure', 'give_up']), None)):  # That of 0.5.0.
+                                (Mock(spec=['attach', 'read_order', 'failure', 'give_up', 'partial_pieces']), None)):  # Of 0.5.1.
             with (patch.object(engine, '_swarm', module), patch.object(engine, '_swarm_missing', missing, create=True),
                   self.assertLogs('spectre_lt.engine', 'WARNING') as logs):
                 eng = engine.LtEngine(config)

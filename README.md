@@ -8,6 +8,18 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 
 [Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
 
+## 0.5.2
+
+**A film with real peers starts sooner**, with the [native scheduler](#native-scheduler-recommended). In turns with 0.5.1 the first MiB of the Ubuntu image came after 0.90 s instead of 1.19 s, and in the slowest tenth of the starts after 1.30 s instead of 1.98 s (152 starts per version, with default settings). Jumps take about as long as before. On a simulated home line, where every peer is known from the beginning, nothing changed.
+
+- Every address that a tracker or the DHT names is dialled at once. libtorrent stopped when one of them had refused, and went on up to a second later.
+- The first messages to a new peer leave at once. Before, they waited twice for the next tick of the upload limit.
+- A public torrent asks [all the trackers it names](#which-trackers-are-asked) at once, no longer one after the other. With seven trackers the first MiB came after 0.67 s instead of 1.16 s (48 starts each). Private torrents announce as before.
+- In [unverified reads](#4-unverified-reads-opt-in-faster-seeks), a block of zeros no longer waits for its hash when a second peer sends the same. The Linux Mint image begins with such blocks: its first MiB came after 0.68 s instead of 1.47 s (48 starts each).
+- Unverified reads no longer return a block that its peer has broken off in the middle. Before, about one read of 4 MiB in 1,700 did so with the Linux Mint image, now none of 8,775.
+
+After the update, run `python3 -m spectre_lt.build_native` again. Until then the daemon works without the native scheduler, and says so in its log.
+
 ## 0.5.1
 
 For [unverified reads](#4-unverified-reads-opt-in-faster-seeks) and the native scheduler:
@@ -75,10 +87,10 @@ libtorrent's picker decides which peer is asked for which block, and Python has 
 - When everything a reader waits for is under way, a peer with nothing else to do takes over a block that it would have clearly sooner. That is not free: a cancel seldom reaches the other peer in time, and then the block comes twice. A peer that pauses for a moment is not late: that takes half a second of silence.
 - A peer that refuses a request, chokes us, or answers later ones in its place, gets none for a second, then for 2, 4 and up to 16. The block goes to somebody else.
 - A peer never has more requests in its queue than it takes. Those that were cancelled count until it has answered them, and for three seconds if it does not.
-- After a jump it cancels what nobody wants any more and asks for the new position in the same moment. These messages leave at once. libtorrent's wait until the peer has confirmed the one before, up to a tenth of a second on a busy line, and for their share of the upload limit.
-- An unverified reader starts in the middle of a piece. The part before it follows once the picture is there.
+- After a jump it cancels what nobody wants any more and asks for the new position in the same moment. These messages leave at once. libtorrent's wait until the peer has confirmed the one before, up to a tenth of a second on a busy line, and for their share of the upload limit. What a new peer is told before the first request leaves at once too.
+- An unverified reader starts in the middle of a piece. The part before it follows once the picture is there. Where it is stopped at a block that holds nothing but zeros, a second peer is asked, see [unverified reads](#4-unverified-reads-opt-in-faster-seeks).
 
-Everything else stays with libtorrent: connections, choking, uploads, writing, hashing, and finding out who sent bad data. For that, a piece with a wrong hash is fetched again from one peer alone, while everything else goes on: from the fastest, where every failed attempt a peer had a part in counts as if it were four times slower. A peer that got blocks into two failed attempts without having been asked for them is disconnected when it sends the next one. The plugin also corrects a fault there: libtorrent counts up to 8 good pieces per peer in a field that ends at 7, and so banned its best peers after the next bad piece. A torrent that nobody reads behaves exactly as without it. When its last viewer leaves, libtorrent has each peer back as soon as nothing of ours is left in its queue. There are no deadlines, no landing windows and no recovery loop in this mode.
+Everything else stays with libtorrent: connections, choking, uploads, writing, hashing, and finding out who sent bad data. For that, a piece with a wrong hash is fetched again from one peer alone, while everything else goes on: from the fastest, where every failed attempt a peer had a part in counts as if it were four times slower. A peer that got blocks into two failed attempts without having been asked for them is disconnected when it sends the next one. The plugin also corrects two faults there. libtorrent counts up to 8 good pieces per peer in a field that ends at 7, and so banned its best peers after the next bad piece. And it dials the addresses it learns at once, up to an allowance, but as soon as one of them has refused, it wastes what is left of that: at a start hundreds of known addresses then waited up to a second. With the plugin each new address brings its own allowance while somebody reads. How many connections there may be stays the same, but while a film opens, other torrents may wait some seconds longer for new ones. A torrent that nobody reads behaves exactly as without it. When its last viewer leaves, libtorrent has each peer back as soon as nothing of ours is left in its queue. There are no deadlines, no landing windows and no recovery loop in this mode.
 
 [Build it once](#native-scheduler-recommended). `health` says `"native_scheduler": true` when it is in use. Without it, everything in the next section applies.
 
@@ -261,7 +273,8 @@ You can also pass `verified=False` for one `read()` or `chunks()` call. If playb
 
 **What still holds.**
 - The file on disk ends up right: libtorrent rejects a piece that fails its hash and downloads it again, and the independent check runs as before.
-- A block of 16 KiB that holds nothing but zeros waits for its hash. We met a peer that sends them instead of the data, and films have practically none.
+- A block of 16 KiB that holds nothing but zeros is not returned on the word of a single peer. We met one that sends them instead of the data, and films have practically none. When a reader is stopped at such a block, the native scheduler asks two other peers for it at once, and the block is returned when one of them sends the same. It waits for its hash when that one sends something else, when nobody can be asked or answers within 1.5 seconds, and when its piece holds more than four such blocks or begins with one after a piece like that. (A read beside the picture, of subtitles for example, asks anew every half second until the hash is there.) Without the native scheduler it always does. A peer at the same address does not count, nor one by IPv6 when the first came by IPv4: that may be the same one.
+- A block that its peer has broken off is not returned either. Some lose the rest of a block and go on with the next one, whose header then stands in the middle of it. Its piece waits for the hash.
 - A piece that failed its hash once is only served verified afterwards. So are pieces left half done by an earlier run, whose blocks may never have reached the disk.
 - Bytes that are not written yet are never returned: the engine reads only blocks whose write libtorrent reported as complete, and refuses a range where the file has a hole.
 - Pieces shared with a neighbouring file always wait for their hash, because part of them may live in libtorrent's part file. `read_verified()` stays verified too.
@@ -290,9 +303,15 @@ Every request and response is a single newline-delimited JSON object over `AF_UN
 {"cmd": "remove_torrent", "hashes": ["<40-hex>"], "delete_files": false}
 ```
 
+### Which trackers are asked
+
+Of a public torrent, all the trackers it names are asked at once. Of a private one, the next is asked only when the one before has failed, and so it is with a magnet link until it is known what it leads to. libtorrent has one switch for all torrents: as long as there is a private torrent or such a magnet link with several trackers, public ones ask only one of theirs too. Those that came in that time ask the others once it is gone, those that were there before at their next announce. A public torrent that is removed in that time tells only one of its trackers, and the others keep it on their lists until its entry expires. No tracker is ever added.
+
 ### When a tracker refuses this client
 
 Some trackers accept only certain BitTorrent clients. After such a refusal the daemon takes no new torrent of that tracker for a day, or until the tracker accepts another one, so that it does not ask again and again. The others go on. `health` shows the refusal under `kill_switch`, with the tracker and its reason, and `{"cmd": "clear_kill_switch", "host": "tracker.example.org"}` ends it at once.
+
+A public torrent with other trackers, or with the DHT, simply goes on without the one that refuses. That is only written to the log, and the next torrent asks this tracker again. A magnet link is treated like a private torrent until it is known what it leads to.
 
 ## Configuration
 

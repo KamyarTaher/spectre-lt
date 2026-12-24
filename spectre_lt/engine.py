@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import queue
 import socket
+import struct
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -103,6 +104,7 @@ TAIL_WARM_DEADLINE_MS = 350
 TAIL_GUARD_SECONDS = 0.050
 SHORT_SLICE = 256 * 1024
 BLOCK = 16 * 1024               # what libtorrent asks a peer for, and writes, at once
+OPINION_SECONDS = 0.5           # how long one request for a block of zeros waits for a second peer to say the same
 BLOCK_LINGER = 2.0              # block alerts stay on this long after the last unverified wait
 BLOCK_ALERT_QUEUE = 20_000      # libtorrent drops alerts, piece_finished included, beyond its default 2,000
 LATE_POLL_SECONDS = 0.05        # how often a wait is checked for blocks held up by slow peers
@@ -201,6 +203,43 @@ def _discovery_mask():
             | getattr(lt.torrent_flags, 'disable_pex', 0))
 
 
+def _asks_all(params):
+    """Whether a torrent may ask all its trackers at once: when it is public. A magnet link does not tell. None if it has but one.
+
+    One that a torrent file names twice counts twice: libtorrent would ask it twice. What the resume data say again it leaves out.
+    """
+    ti = getattr(params, 'ti', None)
+    named = [t.url for t in ti.trackers()] if ti is not None else []
+    named += {*(getattr(params, 'trackers', None) or ())}.difference(named)
+    return None if len(named) < 2 else ti is not None and not ti.priv()
+
+
+def _every_tracker(at_once):
+    """All trackers of a torrent, or one after the other. Up to 2.0.12 libtorrent has the names of the two exchanged."""
+    return {'announce_to_all_tiers': at_once, 'announce_to_all_trackers': at_once}
+
+
+def _broken_off(data, size, width, pieces):
+    """Where the first of these blocks begins that its peer has broken off, or None.
+
+    Some peers lose the rest of a block and go on with the next one. Whoever counts the bytes takes that for more of this one, so
+    the header of the next stands in the middle: the length of the message, its number 7, a piece, and where the block begins
+    in it.
+    """
+    header = struct.pack('>IB', 9 + size, 7)
+    at = data.find(header)
+    while at >= 0:
+        block = at // size * size
+        rest = data[at + len(header):block + size]
+        if len(rest) < 8:  # The end of the block cuts it off.
+            return block
+        piece, begin = struct.unpack_from('>II', rest)
+        if piece < pieces and begin < width and not begin % size:
+            return block
+        at = data.find(header, at + 1)
+    return None
+
+
 def _network_settings(wireless):
     return {
         'connections_limit': 180 if wireless else 240,
@@ -269,6 +308,7 @@ def build_settings(
         **_network_settings(wireless),
         'listen_interfaces': listen_interfaces,
         'stop_tracker_timeout': int(STOP_ANNOUNCE_TIMEOUT),
+        **_every_tracker(not cfg_obj.private_only),  # Only for public torrents, see _add_torrent.
         'tracker_completion_timeout': 12,
         'tracker_receive_timeout': 8,
         'piece_timeout': 3,
@@ -1381,7 +1421,7 @@ class LtEngine:
             try:
                 if _swarm is None:
                     raise _swarm_missing
-                if not hasattr(_swarm, 'partial_pieces'):
+                if not hasattr(_swarm, 'agreed'):
                     raise RuntimeError('built for an older spectre-lt, run build_native again')
                 _swarm.attach(self.session)
                 settings = self.session.get_settings()
@@ -1432,6 +1472,9 @@ class LtEngine:
         self._alerts_lost = False
         self._checked_early = set()  # handles whose check was over before anybody could find them by an alert
         self._refused_by = {refusal['host'] for refusal in self.ledger.kill_switches()}  # trackers
+        self._turns = threading.Lock()
+        self._in_turn = []  # handles of torrents whose trackers are asked one after the other,
+        self._held_back = []  # and of public ones that so have asked only their first
 
         self._pump_thread = threading.Thread(target=self._pump_loop, name='lt-pump', daemon=True)
         self._verify_thread = threading.Thread(target=self._verify_loop, name='lt-verify', daemon=True)
@@ -1642,7 +1685,7 @@ class LtEngine:
                                 & ~lt.torrent_flags.auto_managed)
                 params.download_limit = user_limit or -1
                 params.max_connections = MAX_CONNS_SEED if row['state'] == 'LT_SEEDING' else self._download_connections
-                handle = self.session.add_torrent(params)
+                handle = self._add_torrent(params)
                 live_ti = handle.torrent_file() or params.ti
                 st = handle.status(lt.torrent_handle.query_pieces)
                 actual_save = st.save_path or params.save_path or row['save_path']
@@ -2387,6 +2430,7 @@ class LtEngine:
                     self._check_trackers(raw_trackers)
             if not live_ti.priv() and not self.config.private_only and _discovery_mask():
                 handle.unset_flags(_discovery_mask())
+                self._leave_turn(handle, public=True)
             if mt.intent != 'manual':
                 # Validate file selection for both single-file and multi-file magnets before
                 # accepting metadata or scheduling persistence.
@@ -2613,7 +2657,8 @@ class LtEngine:
         """Read blocks reported as written, or None if the file does not hold them after all.
 
         Only up to a block of nothing but zeros. Films have practically none, but a peer sends one when its own file
-        lacks the block, and then the piece fails its hash. So such a piece waits for it.
+        lacks the block, and then the piece fails its hash. So another peer has to say the same, or the piece waits
+        for its hash. It waits too when a peer has broken off a block of it.
         """
         size = min(BLOCK, mt.piece_length)
         with mt.cond:
@@ -2622,7 +2667,7 @@ class LtEngine:
         # Whole blocks: a few zeros are nothing special.
         skip = (start - begin) % size
         first, last = start - skip, min(end, stop + -(stop - begin) % size)
-        data, zeros = None, False
+        data, doubtful, whole = None, True, False  # as long as nothing else is known
         try:
             resolved = file_path.resolve(strict=True)
             if file_path.is_symlink() or save_path.resolve(strict=True) not in resolved.parents:
@@ -2643,12 +2688,22 @@ class LtEngine:
         if data is not None and len(data) != last - first:
             data = None
         if data is not None:
-            empty = next((at for at in range(0, len(data), size) if not data[at:at + size].strip(b'\0')), None)
-            zeros = empty is not None
-            data = data[skip:min(stop - first, empty) if zeros else stop - first] or None
+            broken = _broken_off(data, size, mt.piece_length, mt.num_pieces)
+            doubtful = whole = broken is not None
+            data = data[:broken]
+            for at in range(0, len(data), size):
+                if data[at:at + size].strip(b'\0'):
+                    continue
+                # What comes before it does not wait for the answer.
+                agreed = self._agreed(mt, idx, (first - begin + at) // size, 0 if at else OPINION_SECONDS)
+                if not agreed:
+                    doubtful = whole = agreed is False
+                    data = data[:at]
+                    break
+            data = data[skip:stop - first] or None
         with mt.cond:
             refused = data is None or idx in mt.proof_only
-            if data is None or zeros:
+            if doubtful:
                 mt.proof_only.add(idx)
             if not refused:
                 target.early_pieces.add(idx)
@@ -2659,9 +2714,18 @@ class LtEngine:
                 hinted = target.cues_hint is not None
         if landed:
             self._report_landings(mt)
-        if hinted or zeros:
+        if hinted or whole:
             self._apply_window(mt)  # For its hash the piece is needed whole.
         return None if refused else data
+
+    def _agreed(self, mt, idx, block, seconds):
+        """Whether another peer has sent the same zeros. None as long as there may still be an answer.
+
+        Only the native scheduler asks one, and only where a reader is stopped: with some seconds to wait. When the piece
+        passes its hash meanwhile, that decides: what was read before may be of an attempt that failed.
+        """
+        handle = mt.handle
+        return self.direct and handle is not None and _swarm.agreed(handle, idx, block, seconds)
 
     def _on_piece_finished(self, alert):
         mt = self._find_by_alert(alert)
@@ -2896,6 +2960,9 @@ class LtEngine:
         url = _tracker_url(alert) or 'default'
 
         client_rej = bool(failure_reason) and is_client_rejection(failure_reason)
+        if client_rej and mt.ti is not None and not mt.private and (self._dht or len(set(mt.tracker_urls)) > 1):
+            log.info('Tracker %s refuses this client, %s goes on without it', tracker_host(url), mt.hash[:8])
+            client_rej = False
         all_failed = False
         with mt.cond:
             if mt.stopping:
@@ -3071,6 +3138,50 @@ class LtEngine:
             except Exception:
                 log.exception('Lifecycle transition failed for %s (%s)', mt.hash[:8], reason)
 
+    def _add_torrent(self, params):
+        """Every torrent enters the session here.
+
+        A public one asks all the trackers it names at once. A private one asks the next only when the one before has failed,
+        and so does a magnet link until it is known what it leads to. The session has a single switch for that, so it is off
+        as long as there is one of those with several trackers.
+        """
+        asks_all = _asks_all(params)
+        with self._turns:
+            if asks_all is False:
+                self.session.apply_settings(_every_tracker(False))
+            try:
+                handle = self.session.add_torrent(params)
+                # libtorrent takes a torrent that it has already, and gives the same handle.
+                if asks_all is False and handle not in self._in_turn:
+                    self._in_turn.append(handle)
+                elif asks_all and self._in_turn and handle not in self._held_back:
+                    self._held_back.append(handle)
+                return handle
+            finally:
+                if asks_all is False:
+                    self._all_at_once()
+
+    def _all_at_once(self):
+        """With self._turns held. Nothing happens as long as somebody's trackers are asked one after the other."""
+        if self._in_turn or self.config.private_only:
+            return
+        self.session.apply_settings(_every_tracker(True))
+        for handle in self._held_back:
+            with contextlib.suppress(RuntimeError):
+                handle.force_reannounce(0, -1, 0)  # Not sooner than a tracker allows, and at once where it was not asked.
+        self._held_back.clear()
+
+    def _leave_turn(self, handle, public=False):
+        """This torrent is gone, or it has turned out to be public."""
+        with self._turns:
+            if not public and handle in self._held_back:
+                self._held_back.remove(handle)
+            if handle in self._in_turn:
+                self._in_turn.remove(handle)
+                if public:
+                    self._held_back.append(handle)
+                self._all_at_once()
+
     def _register(self, mt):
         """From here on its alerts find it. Those before are lost, the end of its check would be missed."""
         key = str(mt.handle.info_hash()).lower()
@@ -3091,6 +3202,8 @@ class LtEngine:
             for k in list(self.handle_map):
                 if self.handle_map[k] is mt:
                     del self.handle_map[k]
+        if mt.handle is not None:
+            self._leave_turn(mt.handle)
         with mt.cond:
             mt.removed = True
             mt.handle = None
@@ -3478,7 +3591,7 @@ class LtEngine:
         params.piece_priorities = init_prios
 
         try:
-            handle = self.session.add_torrent(params)
+            handle = self._add_torrent(params)
         except Exception:
             self.ledger.delete_owner(h, allowed_states=('CLAIMED', 'LT_ACTIVE'))
             raise
@@ -3552,7 +3665,7 @@ class LtEngine:
             if intent == 'play':
                 self._boost_throttle_if_idle()
             try:
-                handle = self.session.add_torrent(params)
+                handle = self._add_torrent(params)
             except Exception:
                 self.ledger.delete_owner(h, allowed_states=('CLAIMED', 'LT_ACTIVE'))
                 raise
@@ -4626,7 +4739,7 @@ class LtEngine:
                 flags |= _discovery_mask()
             flags = (flags | lt.torrent_flags.paused) if paused else (flags & ~lt.torrent_flags.paused)
             params.flags = flags
-            handle = self.session.add_torrent(params)
+            handle = self._add_torrent(params)
             video_count = sum(1 for i in range(fs.num_files()) if torrent_id.is_video_name(fs.file_path(i)))
             self.ledger.register_permanent(
                 h,
@@ -4661,7 +4774,7 @@ class LtEngine:
             flags = (params.flags | lt.torrent_flags.sequential_download) & ~lt.torrent_flags.auto_managed
             flags = (flags | lt.torrent_flags.paused) if paused else (flags & ~lt.torrent_flags.paused)
             params.flags = flags
-            handle = self.session.add_torrent(params)
+            handle = self._add_torrent(params)
             self.ledger.register_permanent(
                 h,
                 ids,
@@ -4754,7 +4867,7 @@ class LtEngine:
         params.flags = flags | lt.torrent_flags.paused  # Until its alerts find it, like a new one.
         params.download_limit = -1
         params.max_connections = MAX_CONNS_SEED if state == 'LT_SEEDING' else self._download_connections
-        handle = self.session.add_torrent(params)
+        handle = self._add_torrent(params)
         chk_state = lt.torrent_status.states.checking_resume_data
         st = handle.status(lt.torrent_handle.query_pieces)
         chk_deadline = time.monotonic() + 3.0
