@@ -1,5 +1,5 @@
 #!/bin/bash
-# install.sh [TOOL...]: the programs of tools.py, each in the newest release of 2026-12-23, into $TOOLS. All of them without a name.
+# install.sh [TOOL...]: the programs of tools.py, each in the newest release of 2026-12-24, into $TOOLS. All of them without a name.
 set -euo pipefail
 T=${TOOLS:-$HOME/tools}; mkdir -p "$T"; cd "$T"
 ONLY="$*"
@@ -20,13 +20,13 @@ one() {
     distribyted) get https://github.com/distribyted/distribyted/releases/download/v0.15.0/distribyted-v0.15.0-linux-amd64 distribyted; chmod +x distribyted ;;
     bitplay) git clone -q --depth 1 --branch v1.1.0 https://github.com/aculix/bitplay bitplay; (cd bitplay && go build -o bitplay .) ;;
     torrest) get https://github.com/i96751414/torrest-cpp/releases/download/v0.0.8/torrest.0.0.8.linux_x64.zip torrest.zip; mkdir -p torrest; unzip -qo torrest.zip -d torrest; chmod +x torrest/torrest ;;
-    elementum) get https://github.com/elgatito/plugin.video.elementum/releases/download/v0.1.120/plugin.video.elementum-0.1.120.linux_x64.zip elementum.zip
+    elementum) get https://github.com/elgatito/plugin.video.elementum/releases/download/v0.1.121/plugin.video.elementum-0.1.121.linux_x64.zip elementum.zip
       unzip -qo elementum.zip -d elementum-addon; cp "$(find elementum-addon -type f -name elementum | head -1)" elementum; chmod +x elementum ;;
     tribler) git clone -q --depth 1 --branch v8.4.3 --recurse-submodules --shallow-submodules https://github.com/Tribler/tribler tribler
       python=$(ls -d /opt/hostedtoolcache/Python/3.1[23].*/x64/bin/python3 | tail -1)  # Its libtorrent has no wheel for Python 3.14.
       "$python" -m venv tribler/venv; sed -i 's/^ipv8-rust-tunnels$/ipv8-rust-tunnels==0.1.51/' tribler/requirements.txt  # The newest when this Tribler came out. Later ones lack a name it imports.
       tribler/venv/bin/pip install -q -r tribler/requirements.txt ;;
-    webtor) sudo podman pull -q ghcr.io/webtor-io/self-hosted:2.2.3; echo "webtor $(sudo podman image inspect -f '{{.Digest}}' ghcr.io/webtor-io/self-hosted:2.2.3)" >> versions.txt ;;
+    webtor) sudo podman pull -q ghcr.io/webtor-io/self-hosted:2.2.4; echo "webtor $(sudo podman image inspect -f '{{.Digest}}' ghcr.io/webtor-io/self-hosted:2.2.4)" >> versions.txt ;;
     *) echo "unknown: $1" >&2; return 1 ;;
   esac
 }

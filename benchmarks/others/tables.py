@@ -10,8 +10,8 @@ import sys
 
 # version, date, licence, checks a piece before it hands it over, what one has to know
 ABOUT = {
-    'spectre-lt': ('0.5.0', '2026-12-23', 'MIT', 'yes', 'default settings'),
-    'spectre-lt unverified': ('0.5.0', '2026-12-23', 'MIT', 'no', '`--unverified`'),
+    'spectre-lt': ('0.5.2', '2026-12-24', 'MIT', 'yes', 'default settings'),
+    'spectre-lt unverified': ('0.5.2', '2026-12-24', 'MIT', 'no', '`--unverified`'),
     'TorrServer': ('MatriX.152', '2026-11-27', 'GPL-3.0', 'no', ''),
     'TorrServer streaming': ('MatriX.152', '2026-11-27', 'GPL-3.0', 'no', 'the preset "streaming" of its makers'),
     'Stremio': ('server 4.24.0', '2026-12-17', 'closed', 'no', 'the server of the desktop app and of the Docker image, with the Node.js of that image'),
@@ -26,9 +26,9 @@ ABOUT = {
     'distribyted': ('0.15.0', '2026-01-17', 'GPL-3.0', 'yes', 'takes magnet links only while it runs, so it first asks the peers for the metadata'),
     'BitPlay': ('1.1.0', '2026-08-14', 'MIT', 'yes', 'takes magnet links only, as above'),
     'Torrest': ('0.0.8', '2025-05-07', 'MIT', 'yes', 'read at once. Its Kodi add-on waits for 20 MiB first'),
-    'Elementum': ('0.1.120', '2026-12-13', 'MIT', 'yes', 'gives out the address only after it has buffered'),
+    'Elementum': ('0.1.121', '2026-12-23', 'MIT', 'yes', 'gives out the address only after it has buffered'),
     'Tribler': ('8.4.3', '2026-06-18', 'GPL-3.0', 'yes', 'without its anonymous network, which it uses by default'),
-    'webtor': ('self-hosted 2.2.3', '2026-11-26', 'MIT', 'yes', 'the address that its add-on for Stremio gives to the player'),
+    'webtor': ('self-hosted 2.2.4', '2026-12-23', 'MIT', 'yes', 'the address that its add-on for Stremio gives to the player'),
 }
 CELLS = {
     'public': 'Real peers: the Ubuntu 26.04 desktop image, 256 KiB pieces, a line of 40 Mbit/s',
