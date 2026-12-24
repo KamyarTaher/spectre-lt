@@ -5,6 +5,7 @@ FileTarget/ManagedTorrent data structures, and mocked handle interactions.
 """
 import contextlib
 import datetime
+import io
 import os
 from pathlib import Path
 import shutil
@@ -86,6 +87,9 @@ class _FakeTorrentInfo:
         return (self._total + self._plen - 1) // self._plen
 
     def trackers(self):
+        return []
+
+    def web_seeds(self):
         return []
 
 
@@ -533,6 +537,25 @@ class NativeModuleTests(unittest.TestCase):
     def test_a_libtorrent_without_headers_is_named(self):
         self.refused('has the library inside, like the packages of PyPI', {}, library='', boost='')
 
+    def test_it_is_built_for_the_installed_package_as_well(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            for name in ('checkout', 'site-packages', 'old'):
+                (root / name / 'spectre_lt').mkdir(parents=True)
+                (root / name / 'spectre_lt/build_native.py').touch()
+            for name in ('checkout', 'site-packages'):  # The old one had no native scheduler yet.
+                (root / name / 'spectre_lt/_swarm.cpp').touch()
+            here = root / 'checkout/spectre_lt'
+            path = [str(root / 'checkout'), str(root / 'nothing'), str(root / 'site-packages'), str(root / 'old'), str(root / 'site-packages')]
+            with patch.object(build_native, 'PACKAGE', here), patch.object(build_native.sys, 'path', path):
+                self.assertEqual(build_native.copies(), [here, root / 'site-packages/spectre_lt'])
+                with patch.object(build_native, 'build', side_effect=lambda folder: folder / 'module') as build, \
+                        contextlib.redirect_stdout(io.StringIO()) as said:
+                    build_native.main([])
+            both = [here, root / 'site-packages/spectre_lt']
+            self.assertEqual([call.args[0] for call in build.call_args_list], both)
+            self.assertEqual(said.getvalue().splitlines(), [f'Built {package / "module"}' for package in both])
+
     def test_it_is_only_built_from_one_set_of_packages(self):
         # What Python loads, what tells the compiler how that was built, and the headers.
         versions = dict.fromkeys((self.LIBRARY, self.CONFIG, self.HEADER), '2.1.3-1')
@@ -546,7 +569,7 @@ class NativeModuleTests(unittest.TestCase):
     def test_without_packages_everything_has_to_come_from_one_place(self):
         for packages in (None, {}):  # A machine without dpkg, and a library that is not from one of its packages.
             with self.subTest(packages=packages), self.machine(packages):
-                self.assertEqual(build_native.library(), ('12ab', '-ltorrent-rasterbar -DCHECK_FLAGS'))
+                self.assertEqual(build_native.library(), ('12ab', '-ltorrent-rasterbar'))
         another = 'another libtorrent .* than the one there are headers for'
         self.refused(another, {}, library='/usr/local/lib/libtorrent-rasterbar.so.2.1.3')
         self.refused(another, {}, variables={'prefix': '/usr/local'})

@@ -25,6 +25,8 @@ for name in 'libtorrent-rasterbar', 'libboost_python':
 TRY = """
 import os, tempfile, time
 import libtorrent as lt, _swarm
+if os.path.dirname(os.path.realpath(_swarm.__file__)) != os.getcwd():
+    raise SystemExit(f'Python has loaded another module: {_swarm.__file__}')
 quiet = {'listen_interfaces': '127.0.0.1:0', 'enable_dht': False, 'enable_lsd': False, 'enable_upnp': False, 'enable_natpmp': False}
 with tempfile.TemporaryDirectory() as folder:
     with open(os.path.join(folder, 'trial'), 'wb') as file:
@@ -51,7 +53,7 @@ with tempfile.TemporaryDirectory() as folder:
     # The other one calls. libtorrent shows a plugin such a connection before it belongs to a torrent.
     seed.connect_peer(('127.0.0.1', here.listen_port()))
     fetch(len(pieces) - 1)  # With the last one libtorrent forgets the seed.
-    if hasattr(_swarm, 'fits') and not _swarm.fits(handle, 77, len(pieces) - 1):
+    if not _swarm.fits(handle, 77, len(pieces) - 1):
         raise SystemExit('This libtorrent was not built with the flags that its .pc file names')
     fetch(len(pieces))
 """
@@ -86,8 +88,8 @@ def library():
     """The build id of the libtorrent that Python loads, and the flags for it.
 
     The plugin reaches into the objects of libtorrent. Where things are in them depends on the version and on how the
-    library was built. The headers and the flags of a package tell it right, for the library of the same package. Where
-    no package of Debian vouches for them, the trial looks whether they do.
+    library was built. So all three have to come from one package or one installation. Whether they fit indeed, the trial
+    finds out.
     """
     loaded, path, boost = (said(sys.executable, '-c', LOADED) + '\n\n').split('\n')[:3]
     if not loaded.startswith(('2.0.', '2.1.')):
@@ -105,7 +107,6 @@ def library():
     if not any(packages.values()):
         if not one_installation(path, config, header, loaded):
             raise SystemExit(f'Python loads another libtorrent ({loaded}) than the one there are headers for: {list(packages)}')
-        flags += ' -DCHECK_FLAGS'
     elif None in packages.values() or len({version for _, version in packages.values()}) != 1:
         raise SystemExit(f'Python loads another libtorrent than the one there are headers for: {packages}')
     # libtorrent and this module also share objects of Boost. Its libraries have the version in their name.
@@ -124,10 +125,20 @@ def compiler():
     return shlex.split(os.environ.get('CXX', 'c++'))
 
 
-def command(output, build_id, flags):
+def copies():
+    """Every spectre-lt that this Python finds.
+
+    After pip install, python3 -m in the folder of the source code finds the package there, but the command spectre-lt starts the
+    installed one. Both need the module.
+    """
+    found = [Path(entry or '.', 'spectre_lt').resolve() for entry in sys.path]
+    return list(dict.fromkeys([PACKAGE, *(folder for folder in found if (folder / 'build_native.py').is_file() and (folder / '_swarm.cpp').is_file())]))
+
+
+def command(output, build_id, flags, source=PACKAGE):
     major, minor = sys.version_info[:2]
     return [
-        *compiler(), '-O2', '-shared', '-fPIC', '-o', str(output), str(PACKAGE / '_swarm.cpp'),
+        *compiler(), '-O2', '-shared', '-fPIC', '-o', str(output), str(source / '_swarm.cpp'),
         f"-I{sysconfig.get_path('include')}", *shlex.split(flags), f'-DLIBRARY="{build_id}"',
         f'-lboost_python{major}{minor}', '-std=c++17',
     ]
@@ -135,7 +146,7 @@ def command(output, build_id, flags):
 
 def build(folder=PACKAGE):
     """Compile into folder and return the path. The old file stays in place until the new one has loaded."""
-    folder = Path(folder)
+    folder = Path(folder).resolve()
     if not sys.platform.startswith('linux'):
         raise SystemExit('The native scheduler is only available on Linux. spectre-lt works without it.')
     build_id, flags = library()
@@ -143,11 +154,13 @@ def build(folder=PACKAGE):
     trial = folder / '_swarm_build' / 'spectre_lt'
     trial.mkdir(parents=True, exist_ok=True)
     try:
-        subprocess.run(command(trial / name, build_id, flags), check=True)
+        source = folder if (folder / '_swarm.cpp').is_file() else PACKAGE
+        subprocess.run(command(trial / name, build_id, flags, source), check=True)
         # A process of its own: a module that does not fit could take this one down with it.
-        path = os.pathsep.join(filter(None, (str(trial), os.environ.get('PYTHONPATH'))))
+        # It runs in the folder of the new module, because Python looks there first.
+        path = os.pathsep.join(os.path.abspath(p) for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p)
         trial_run = [sys.executable, '-W', 'ignore::DeprecationWarning', '-c', TRY]
-        subprocess.run(trial_run, check=True, env={**os.environ, 'PYTHONPATH': path}, timeout=60)
+        subprocess.run(trial_run, check=True, cwd=trial, env={**os.environ, 'PYTHONPATH': path}, timeout=60)
         os.replace(trial / name, folder / name)
     finally:
         shutil.rmtree(trial.parent)
@@ -157,7 +170,8 @@ def build(folder=PACKAGE):
 def main(argv=None):
     argparse.ArgumentParser(prog='python3 -m spectre_lt.build_native', description=__doc__.partition(':')[0]).parse_args(argv)
     try:
-        print('Built', build())
+        for folder in copies():
+            print('Built', build(folder), flush=True)
     except (OSError, subprocess.SubprocessError) as exc:
         if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
             print(exc.stderr.strip(), file=sys.stderr)

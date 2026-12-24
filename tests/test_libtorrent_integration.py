@@ -15,6 +15,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import urlencode
 
 try:
     import libtorrent as lt
@@ -274,7 +275,8 @@ class RestartTests(unittest.TestCase):
             self.until(lambda: mt.dl.get('peers') == 1 and mt.dl['speed'] > 0 and 0 < mt.dl['progress'] < 1)
             self.assertEqual(mt.dl['state'], 'downloading')
             before = save.call_count
-            self.until(lambda: save.call_count > before)
+            self.until(lambda: any(not call.kwargs.get('flush') for call in save.call_args_list[before:]))
+            self.assertFalse(mt.primary.complete)  # So it was not the end that saved.
 
     def test_a_paused_film_goes_on_when_somebody_wants_to_watch_it(self):
         for name, watch in (('select_file', lambda eng: eng.select_file(self.hash, file_index=0, intent='play')),
@@ -291,6 +293,24 @@ class RestartTests(unittest.TestCase):
                 mt.handle.connect_peer(('127.0.0.1', self.seeds.listen_port()))
                 self.until(lambda: mt.primary.complete)
                 eng.remove_torrent([self.hash], delete_files=True)
+
+    def test_a_magnet_link_keeps_its_trackers_and_web_seeds(self):
+        trackers, seed = ['http://127.0.0.1:1/one', 'http://127.0.0.1:2/two'], 'http://127.0.0.1:3/film'
+        link = f'magnet:?xt=urn:btih:{self.hash}&' + urlencode([*(('tr', url) for url in trackers), ('ws', seed)])
+        with self.engine() as eng:
+            eng.add_manual(magnet=link, paused=True)
+            mt = eng._lookup_mt(self.hash)
+            mt.handle.set_metadata(lt.bencode(lt.bdecode(self.raw)[b'info']))
+            self.until(lambda: mt.ti)
+            self.assertEqual((mt.tracker_urls, mt.web_seeded), (trackers, True))
+            self.until(lambda: eng.ledger.get_torrent_blob(self.hash))
+            # One of two trackers may refuse the client. Only the last one is reason to stop.
+            eng._on_tracker_error(SimpleNamespace(handle=mt.handle, tracker_url=lambda: trackers[0], failure_reason=lambda: 'Client not allowed'))
+            self.assertFalse(mt.error)
+        with patch.object(Ledger, 'read_resume', return_value=None), self.engine() as eng:
+            mt = eng._lookup_mt(self.hash)
+            self.assertEqual((mt.tracker_urls, mt.web_seeded), (trackers, True))
+            self.assertEqual([t['url'] for t in mt.handle.trackers()], trackers)
 
     def test_an_import_goes_on_with_the_rest(self):
         for had in (0, 16, 31):

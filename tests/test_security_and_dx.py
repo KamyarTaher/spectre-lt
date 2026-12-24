@@ -1032,8 +1032,10 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
                 def has_v1(self): return True
                 def priv(self): return False
                 def trackers(self): return []
+                def web_seeds(self): return []
 
-            fake_handle = SimpleNamespace(torrent_file=lambda: _FakeTI(), unset_flags=lambda f: None)
+            fake_handle = SimpleNamespace(torrent_file=lambda: _FakeTI(), unset_flags=lambda f: None,
+                                          trackers=lambda: [], url_seeds=lambda: [])
             fake_mt = SimpleNamespace(
                 hash='a' * 40,
                 ti=None,

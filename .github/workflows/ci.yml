@@ -71,7 +71,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev
           python3 -m spectre_lt.build_native
-          python3 -c 'import libtorrent; from spectre_lt import _swarm'
+          python3 -m tests.in_use
 
       - name: Fail-closed gate with libtorrent and the native scheduler (zero skips)
         run: |
@@ -129,12 +129,19 @@ jobs:
           cmake --build build
           DESTDIR="$HOME/libtorrent" cmake --install build
 
-      - name: Install it and build the native scheduler
+      - name: Install it
         run: |
           sudo cp -r ~/libtorrent/. /
           sudo ldconfig
+          python3 -c 'import libtorrent, os; assert libtorrent.__version__.startswith(os.environ["VERSION"])'
+
+      - name: Run the integration tests without the native scheduler
+        run: python3 -W ignore::DeprecationWarning -m unittest tests.test_libtorrent_integration
+
+      - name: Build the native scheduler
+        run: |
           python3 -m spectre_lt.build_native
-          python3 -c 'import libtorrent, os; from spectre_lt import _swarm; assert libtorrent.__version__.startswith(os.environ["VERSION"])'
+          python3 -m tests.in_use
 
       - name: Fail-closed gate with libtorrent 2.1 and the native scheduler (zero skips)
         run: |
@@ -145,6 +152,15 @@ jobs:
           if not result.wasSuccessful() or result.testsRun == 0 or result.skipped:
               sys.exit(f"Integration gate failed: run={result.testsRun} skipped={len(result.skipped)}")
           '
+
+      - name: Run P2P seek benchmark smoke test
+        run: |
+          python3 -W ignore::DeprecationWarning benchmarks/bench_seek.py \
+            --no-ffmpeg \
+            --size-mib 16 \
+            --piece-kib 256 \
+            --runs 1 \
+            --slow-kibps 0
 
   docker:
     name: Docker build & non-root runtime verification
@@ -165,7 +181,7 @@ jobs:
           test "$uid" = "10001"
 
       - name: Verify that the container has the native scheduler
-        run: docker run --rm spectre-lt:ci python3 -c 'import libtorrent; from spectre_lt import _swarm'
+        run: docker run --rm spectre-lt:ci python3 -m tests.in_use
 
       - name: Run libtorrent integration tests inside container (zero skips)
         run: |

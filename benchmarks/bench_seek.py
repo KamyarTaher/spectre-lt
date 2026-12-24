@@ -290,6 +290,13 @@ class LocalTracker:
             self._srv.server_close()
 
 
+def _limit_loopback_too(session):
+    """libtorrent by default does not limit peers of this machine."""
+    everyone = lt.ip_filter()
+    everyone.add_rule('0.0.0.0', '255.255.255.255', 1 << session.global_peer_class_id)
+    session.set_peer_class_filter(everyone)
+
+
 class LocalSeeder:
     """Real libtorrent 2.0 loopback seeder capped to an exact upload rate."""
 
@@ -306,7 +313,6 @@ class LocalSeeder:
             'enable_upnp': False,
             'enable_natpmp': False,
             'allow_multiple_connections_per_ip': True,
-            'ignore_limits_on_local_network': False,
             'ssrf_mitigation': False,
             'upload_rate_limit': self.upload_bps,
             'rate_limit_ip_overhead': False,
@@ -325,6 +331,7 @@ class LocalSeeder:
         if 'local_upload_rate_limit' in defaults:
             cfg['local_upload_rate_limit'] = self.upload_bps
         self.sess = lt.session(cfg)
+        _limit_loopback_too(self.sess)
         ti = lt.torrent_info(raw_torrent)
         params = lt.add_torrent_params()
         params.ti = ti
@@ -596,10 +603,10 @@ class SequentialBaselineServer:
             'enable_upnp': False,
             'enable_natpmp': False,
             'allow_multiple_connections_per_ip': True,
-            'ignore_limits_on_local_network': False,
             'ssrf_mitigation': False,
             'mixed_mode_algorithm': 0,
         })
+        _limit_loopback_too(self.sess)
         params = lt.add_torrent_params()
         params.ti = self.ti
         params.save_path = str(tmp_dir)
@@ -724,10 +731,10 @@ def run_spectre_lt_trial(
         engine_kwargs={
             'extra_settings': {
                 'allow_multiple_connections_per_ip': True,
-                'ignore_limits_on_local_network': False,
                 'ssrf_mitigation': False,
             },
             'load_persistent': False,
+            'apply_loopback_rate_limit': True,
         },
     )
     daemon.start()
