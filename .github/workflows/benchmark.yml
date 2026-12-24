@@ -14,7 +14,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  FILM_URL: https://download.blender.org/demo/movies/Sintel.2010.1080p.mkv.zip
+  # Mirrors of download.blender.org, which refuses GitHub's machines. The checksum is that of its own file.
+  MIRRORS: https://mirrors.dotsrc.org/blender https://mirror.clarkson.edu/blender https://ftp.halifax.rwth-aachen.de/blender
   FILM_SHA256: fae11ed41b2c99dfbeabce7ea5458446e21e7b840a982f510f2341919c3d9920
 
 defaults:
@@ -42,7 +43,9 @@ jobs:
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/film
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/film.zip" "$FILM_URL"
+          for m in $MIRRORS; do
+            curl -fsSL --retry 2 -o "$RUNNER_TEMP/film.zip" "$m/demo/movies/Sintel.2010.1080p.mkv.zip" && break
+          done
           unzip -jq "$RUNNER_TEMP/film.zip" -d ~/film
           echo "$FILM_SHA256  $HOME/film/Sintel.2010.1080p.mkv" | sha256sum -c -
 
