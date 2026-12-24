@@ -74,11 +74,14 @@ def open_peer(address, transport, raw, path, partial=None):
         'enable_incoming_utp': transport == 'both', 'enable_outgoing_utp': transport == 'both',
     }
     if partial in real.CHOKE:
-        settings.update(ignore_limits_on_local_network=False, unchoke_interval=1)
+        settings.update(unchoke_interval=1)
     if partial in real.JOIN:
-        settings.update(ignore_limits_on_local_network=False, tick_interval=50, rate_limit_ip_overhead=False,
-                        download_rate_limit=1)
+        settings.update(tick_interval=50, rate_limit_ip_overhead=False, download_rate_limit=1)
     session = lt.session(settings)
+    if partial in real.CHOKE or partial in real.JOIN:  # The limits and slots are for peers of this network too.
+        everyone = lt.ip_filter()
+        everyone.add_rule('0.0.0.0', '255.255.255.255', 1 << session.global_peer_class_id)
+        session.set_peer_class_filter(everyone)
     # Never announce the shared fixture or download into it.
     info = lt.bdecode(raw)[b'info']
     p = lt.add_torrent_params()
