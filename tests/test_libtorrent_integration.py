@@ -264,6 +264,34 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.done, [self.hash])
         self.assertEqual(self.film.read_bytes(), self.payload)
 
+    def test_the_engine_looks_after_a_film_while_it_loads(self):
+        self.seeds.get_torrents()[0].set_upload_limit(200_000)  # Ten seconds for the film.
+        with patch('spectre_lt.engine.RESUME_SAVE_INTERVAL', 0.1), self.engine() as eng, \
+                patch.object(eng, '_request_resume_save', wraps=eng._request_resume_save) as save:
+            eng.claim(self.raw)
+            mt = eng._lookup_mt(self.hash)
+            mt.handle.connect_peer(('127.0.0.1', self.seeds.listen_port()))
+            self.until(lambda: mt.dl.get('peers') == 1 and mt.dl['speed'] > 0 and 0 < mt.dl['progress'] < 1)
+            self.assertEqual(mt.dl['state'], 'downloading')
+            before = save.call_count
+            self.until(lambda: save.call_count > before)
+
+    def test_a_paused_film_goes_on_when_somebody_wants_to_watch_it(self):
+        for name, watch in (('select_file', lambda eng: eng.select_file(self.hash, file_index=0, intent='play')),
+                            ('promote', lambda eng: eng.promote(self.hash))):
+            with self.subTest(name), self.engine() as eng:
+                eng.claim(self.raw)
+                mt = eng._lookup_mt(self.hash)
+                paused = lambda: bool(mt.handle.status().flags & lt.torrent_flags.paused)
+                mt.handle.pause()  # Not by the engine, which has to notice.
+                self.until(lambda: paused() and mt.paused)
+                self.assertTrue(watch(eng))
+                self.until(lambda: not paused())
+                self.assertFalse(mt.paused)
+                mt.handle.connect_peer(('127.0.0.1', self.seeds.listen_port()))
+                self.until(lambda: mt.primary.complete)
+                eng.remove_torrent([self.hash], delete_files=True)
+
     def test_an_import_goes_on_with_the_rest(self):
         for had in (0, 16, 31):
             with self.subTest(had=had), self.engine() as eng:

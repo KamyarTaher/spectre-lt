@@ -19,8 +19,8 @@ LOADED = """
 import libtorrent
 print(libtorrent.__version__)
 files = {line.split()[-1] for line in open('/proc/self/maps') if '/' in line}
-print(next((file for file in files if 'libtorrent-rasterbar' in file), ''))
-print(next((file for file in files if 'libboost_python' in file), ''))
+for name in 'libtorrent-rasterbar', 'libboost_python':
+    print(next((file for file in files if file.rpartition('/')[2].startswith(name)), ''))
 """
 TRY = """
 import os, tempfile, time
