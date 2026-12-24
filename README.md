@@ -180,7 +180,7 @@ sudo apt-get install -y g++ pkg-config python3-dev libtorrent-rasterbar-dev libb
 python3 -m spectre_lt.build_native
 ```
 
-It works on Linux with libtorrent 2.0 and 2.1, and is part of the Docker image. libtorrent has to come with its headers:
+It works on Linux with libtorrent 2.0 and 2.1, [equally fast](benchmarks/RESULTS.md#libtorrent-21-beside-20), and is part of the Docker image. libtorrent has to come with its headers:
 
 | libtorrent from | Version in December 2026 | What to install |
 | --- | --- | --- |
