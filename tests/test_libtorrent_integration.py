@@ -294,6 +294,19 @@ class RestartTests(unittest.TestCase):
                 self.until(lambda: mt.primary.complete)
                 eng.remove_torrent([self.hash], delete_files=True)
 
+    def test_a_magnet_link_whose_peers_answer_to_utp_alone(self):
+        seed = lt.session({**QUIET, 'enable_incoming_tcp': False})
+        seed.add_torrent({'ti': lt.torrent_info(self.raw), 'save_path': str(self.root / 'seed'), 'flags': lt.torrent_flags.seed_mode})
+        self.until(seed.listen_port)
+        with self.engine() as eng:
+            told = []
+            claim = threading.Thread(target=lambda: told.append(eng.claim(magnet=f'magnet:?xt=urn:btih:{self.hash}', metadata_timeout=15)))
+            claim.start()
+            self.until(lambda: eng._lookup_mt(self.hash))
+            eng._lookup_mt(self.hash).handle.connect_peer(('127.0.0.1', seed.listen_port()))
+            claim.join(20)
+            self.assertEqual([row['hash'] for row in told], [self.hash])
+
     def test_a_magnet_link_keeps_its_trackers_and_web_seeds(self):
         trackers, seed = ['http://127.0.0.1:1/one', 'http://127.0.0.1:2/two'], 'http://127.0.0.1:3/film'
         link = f'magnet:?xt=urn:btih:{self.hash}&' + urlencode([*(('tr', url) for url in trackers), ('ws', seed)])

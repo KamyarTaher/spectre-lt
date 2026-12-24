@@ -96,6 +96,7 @@ ORDER_STEP = 256 * 1024         # how far a reader moves within a piece before t
 INDEX_BYTES = 1024**2           # of an index whose size is not known yet
 AIM_SECONDS = 2.5               # how long an aimed position stays wanted without a new sign
 ALONE_SECONDS = 2.0             # without a single peer before uTP is tried as well
+MAGNET_SECONDS = 60.0           # a new magnet link may try uTP that long, whoever else reads
 # Where the DHT is entered. libtorrent itself knows only the last one, which tells whoever asks again three nodes.
 DHT_SERVERS = 'router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881,dht.libtorrent.org:25401'
 DHT_LOOKUP_SECONDS = 0.5
@@ -1474,6 +1475,8 @@ class LtEngine:
         self._wireless = self.config.is_wireless()
         self._plain = {}  # what the native scheduler has changed in the session settings
         self._utp_out = False
+        self._utp_lock = threading.Lock()
+        self._magnet_at = -MAGNET_SECONDS  # when the last one came
         self._failcount = 3     # libtorrent's own default
         cfg = build_settings(
             self.config,
@@ -1673,10 +1676,12 @@ class LtEngine:
         self._reconcile_download_limits()
 
     def _allow_utp(self, needed):
-        """TCP reaches any normal swarm. A file left without a single peer may also try uTP."""
-        if needed != self._utp_out:
-            self.session.apply_settings({'enable_outgoing_utp': needed})
-            self._utp_out = needed
+        """TCP reaches any normal swarm. A file left without a single peer may also try uTP, and so may a magnet link, from the
+        beginning: in some swarms hardly anybody answers to TCP, and each try holds its place for seconds."""
+        with self._utp_lock:
+            if needed != self._utp_out:
+                self.session.apply_settings({'enable_outgoing_utp': needed})
+                self._utp_out = needed
 
     def _call_peers(self, mt, handle):
         """A torrent with nothing left to fetch strikes every seed off its list, and libtorrent does not put them
@@ -3229,6 +3234,9 @@ class LtEngine:
         as long as there is one of those with several trackers.
         """
         asks_all = _asks_all(params)
+        if getattr(params, 'ti', None) is None:
+            self._magnet_at = time.monotonic()  # First, so that the supervisor does not take it back.
+            self._allow_utp(True)
         with self._turns:
             if asks_all is False:
                 self.session.apply_settings(_every_tracker(False))
@@ -3361,7 +3369,7 @@ class LtEngine:
                 self._complain('network update', exc)
             now = time.monotonic()
             items = self._iter_mts()
-            alone = False
+            alone = reading = waits = False
             if any(mt.reader_file for mt in items):
                 try:
                     self.session.post_session_stats()
@@ -3401,6 +3409,8 @@ class LtEngine:
                         if mt.seeding or mt.paused or not readers_live or dl['peers']:
                             mt.alone_at = now
                         alone = alone or now - mt.alone_at >= ALONE_SECONDS
+                        reading = reading or readers_live and dl['peers'] > 0
+                        waits = waits or mt.ti is None and not mt.paused
                         mt.dry_looks = mt.dry_looks + 1 if mt.waits and not mt.paused and not dl['speed'] else 0
                         dry = mt.dry_looks
                         need_window = mt.expire_aims_locked(now) or mt.window_dirty
@@ -3459,7 +3469,9 @@ class LtEngine:
                     if not mt.removed and not mt.stopping:
                         self._complain(f'look at {mt.hash[:8]}', exc)
 
-            self._allow_utp(alone)
+            # A link that nobody answers may wait for days. Then it is not to slow down who reads something else.
+            link_age = now - self._magnet_at  # Under a second it may not be among these torrents yet.
+            self._allow_utp(alone or link_age < 1 or waits and (link_age < MAGNET_SECONDS or not reading))
             self._reconcile_download_limits()
             if now - self._last_ledger_retry >= self.ledger_retry_interval:
                 self._last_ledger_retry = now
@@ -3794,7 +3806,7 @@ class LtEngine:
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     break
-                mt.cond.wait(rem)
+                mt.cond.wait(min(rem, 0.5))  # Nobody calls when the daemon stops.
             has_ti = mt.ti is not None
             err = mt.error
         if not has_ti:
