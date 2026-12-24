@@ -250,7 +250,7 @@ Without its native scheduler, spectre-lt asks for the urgent pieces with `set_pi
 | Real peers, Ubuntu image | plugin, unverified | 120 | 0.82 / 1.22 | 1.65 / 2.09 | 0.56 / 0.77 | 1.25 / 1.43 |
 | Real peers, Ubuntu image | deadlines, unverified | 120 | 1.71 / 3.24 | 3.21 / 5.90 | 0.73 / 1.20 | 2.11 / 3.40 |
 
-**The native scheduler was faster in 88 of 96 comparisons, level in 5 and slower in 3.** We compared the medians and the slowest tenths of starts and jumps for 64 KiB, 1 MiB and 4 MiB. Level means that the range of the difference holds zero (95 % of the draws: first machines, then rounds) or that the difference is under 0.03 s. The three are the first 64 KiB of an unverified start on the home line: 0.20 s instead of 0.12 s, because a peer that it does not know yet gets one block at a time. No read of 6,475 had a wrong byte.
+**The native scheduler was faster in 88 of 96 comparisons, level in 5 and slower in 3.** We compared the medians and the slowest tenths of starts and jumps for 64 KiB, 1 MiB and 4 MiB. Level means that the range of the difference holds zero (95 % of the draws: first machines, then rounds) or that the difference is under 0.03 s. The three are the first 64 KiB of an unverified start on the home line: 0.20 s instead of 0.12 s, because a peer that it does not know yet gets one block at a time. No read of 6,474 had a wrong byte. One start with real peers and the native scheduler got no data within a minute.
 
 With real peers, part of the gain at the start comes from more connections. Only with the native scheduler does the engine dial up to 100 addresses at once and give up on a dead one after four seconds. The simulated networks have 14 peers, and the tracker names all of them at once. There this makes no difference.
 
