@@ -252,7 +252,9 @@ Without its native scheduler, spectre-lt asks for the urgent pieces with `set_pi
 
 **The native scheduler was faster in 88 of 96 comparisons, level in 5 and slower in 3.** We compared the medians and the slowest tenths of starts and jumps for 64 KiB, 1 MiB and 4 MiB. Level means that the range of the difference holds zero (95 % of the draws: first machines, then rounds) or that the difference is under 0.03 s. The three are the first 64 KiB of an unverified start on the home line: 0.20 s instead of 0.12 s, because a peer that it does not know yet gets one block at a time. No read of 6,474 had a wrong byte. One start with real peers and the native scheduler got no data within a minute.
 
-With real peers, part of the gain at the start comes from more connections. Only with the native scheduler does the engine dial up to 100 addresses at once and give up on a dead one after four seconds. The simulated networks have 14 peers, and the tracker names all of them at once. There this makes no difference.
+With real peers we cannot say how much of the gain at the start comes from the scheduling alone. Only with the native scheduler does the engine also dial up to 100 addresses at once, give up on a dead one after four seconds and ask more of the DHT at a time. The simulated networks have 14 peers, and the tracker names all of them at once. There this makes no difference.
+
+The native scheduler does not pay for this with traffic. For the 24 MiB of a viewing with verified reads, 35 MiB arrived with real peers, with it and with the deadlines. At home it was 37 MiB instead of 43 with 1 MiB pieces, 117 instead of 166 with 16 MiB pieces, and 33 instead of 37 with peers that come and go (medians, with what is read ahead).
 
 The raw data is in `others/runs-plugin`, from the run 51626585946 on GitHub (tag `benchmark-deadlines`), and this prints all tables and ranges:
 
