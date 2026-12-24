@@ -7,7 +7,7 @@ import sys
 
 from tools import ALL
 
-INSTALL = {'spectre-lt': '', 'spectre-lt unverified': '', 'TorrServer streaming': 'torrserver', 'Stremio ultra fast': 'stremio', 'rivulet-engine': 'rivulet', 'webtorrent-cli': 'webtorrent'}  # The others: in small letters.
+INSTALL = {'spectre-lt': '', 'spectre-lt unverified': '', 'TorrServer streaming': 'torrserver', 'TorrServer performance': 'torrserver', 'Stremio fast': 'stremio', 'Stremio ultra fast': 'stremio', 'rivulet-engine': 'rivulet', 'webtorrent-cli': 'webtorrent'}  # The others: in small letters.
 SCENES = ('public', .25), ('real', .25), ('home', 1), ('home', 4), ('home', 16)
 PAUSE = ', 1 s pause'
 
