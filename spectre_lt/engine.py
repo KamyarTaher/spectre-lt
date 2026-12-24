@@ -104,7 +104,6 @@ TAIL_GUARD_SECONDS = 0.050
 SHORT_SLICE = 256 * 1024
 BLOCK = 16 * 1024               # what libtorrent asks a peer for, and writes, at once
 OPINION_SECONDS = 0.5           # how long one request for a block of zeros waits for a second peer to say the same
-OPINION_PATIENCE = 1.5          # and all of them together, before its piece is fetched for the hash
 BLOCK_LINGER = 2.0              # block alerts stay on this long after the last unverified wait
 BLOCK_ALERT_QUEUE = 20_000      # libtorrent drops alerts, piece_finished included, beyond its default 2,000
 LATE_POLL_SECONDS = 0.05        # how often a wait is checked for blocks held up by slow peers
@@ -812,7 +811,6 @@ class ManagedTorrent:
         self.waits = {}  # waiter -> (piece, block) a reader is stopped at, block None when it needs them all
         self.quiet_waits = {}  # Wake these readers too, but never cancel peer requests on their behalf.
         self.proof_only = set()  # failed a hash or left half done by an earlier run: never served unverified
-        self.doubt = None, None, 0.0  # the last block of zeros a reader was stopped at, and since when
         self.guard_timer = None
         self.last_prios = None
         self.last_order = None
@@ -1951,8 +1949,7 @@ class LtEngine:
             if not mt.all_readers and not mt.last_order:
                 return False  # Nobody reads, and there is nothing to hand back.
             prios, _ = compute_window_locked(mt, file_prios)
-            early = any(t.readers & t.early_readers for t in mt.targets.values())
-            order = *reading_order_locked(mt, prios), early
+            order = reading_order_locked(mt, prios)
             if not order[0]:
                 return False
             if mt.web_seeded:
@@ -2696,19 +2693,11 @@ class LtEngine:
     def _agreed(self, mt, idx, block, seconds):
         """Whether another peer has sent the same zeros. None as long as there may still be an answer.
 
-        Only the native scheduler asks one. When the piece passes its hash meanwhile, that decides: what was read before may
-        be of an attempt that failed.
+        Only the native scheduler asks one, and only where a reader is stopped: with some seconds to wait. When the piece
+        passes its hash meanwhile, that decides: what was read before may be of an attempt that failed.
         """
         handle = mt.handle
-        if not self.direct or handle is None:
-            return False
-        now = time.monotonic()
-        with mt.cond:
-            if seconds and mt.doubt[:2] != (idx, block):
-                mt.doubt = idx, block, now
-            since = mt.doubt[2]
-        agreed = _swarm.agreed(handle, idx, block, seconds)
-        return False if agreed is None and seconds and now - since >= OPINION_PATIENCE else agreed
+        return self.direct and handle is not None and _swarm.agreed(handle, idx, block, seconds)
 
     def _on_piece_finished(self, alert):
         mt = self._find_by_alert(alert)
