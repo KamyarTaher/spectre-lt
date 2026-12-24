@@ -19,7 +19,9 @@ A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, bu
 - [Unverified reads](#4-unverified-reads-opt-in-faster-seeks) waited for whole pieces.
 - The state of the trackers and the seeding time were empty.
 
-With 2.0 films play as with 0.5.3. With both, a tracker that answers at one of your addresses no longer counts as broken because another address cannot reach it. The daemon now says in its log when it cannot look after a torrent. Before, it kept that to itself.
+**Magnet links open that failed before**, with both versions. In some swarms hardly anybody answers to TCP, and the engine did not try uTP while it waited for the metadata. The link then failed after 30 seconds.
+
+With 2.0 films otherwise play as with 0.5.3. With both, a tracker that answers at one of your addresses no longer counts as broken because another address cannot reach it. The daemon now says in its log when it cannot look after a torrent. Before, it kept that to itself.
 
 After the update, run `python3 -m spectre_lt.build_native` again.
 
