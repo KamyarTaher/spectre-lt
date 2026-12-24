@@ -8,6 +8,17 @@ A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for ins
 
 [Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
 
+## 0.5.2
+
+**A film with real peers starts sooner**, with the [native scheduler](#native-scheduler-recommended). In turns with 0.5.1 the first MiB of the Ubuntu image came after 1.01 s instead of 1.41 s, and in the slowest tenth of the starts after 1.53 s instead of 1.90 s (144 starts per version, unverified). Jumps are as fast as before. On a simulated home line, where every peer is known from the beginning, nothing changed.
+
+- Every address that a tracker or the DHT names is dialled at once. libtorrent stopped when one of them had refused, and went on up to a second later.
+- The first messages to a new peer leave at once. Before, they waited twice for the next tick of the upload limit.
+- A public torrent asks [all the trackers it names](#which-trackers-are-asked) at once, no longer one after the other. With seven trackers the first MiB came after 0.76 s instead of 1.13 s (96 starts each). Private torrents announce as before.
+- In [unverified reads](#4-unverified-reads-opt-in-faster-seeks), a block of zeros no longer waits for its hash when a second peer sends the same. The Linux Mint image begins with such blocks: its first MiB came after 0.68 s instead of 1.48 s (108 starts each).
+
+After the update, run `python3 -m spectre_lt.build_native` again. Until then the daemon works without the native scheduler, and says so in its log.
+
 ## 0.5.1
 
 For [unverified reads](#4-unverified-reads-opt-in-faster-seeks) and the native scheduler:
