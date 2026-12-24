@@ -71,7 +71,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev
           python3 -m spectre_lt.build_native
-          python3 -c 'import libtorrent; from spectre_lt import _swarm'
+          python3 -m tests.in_use
 
       - name: Fail-closed gate with libtorrent and the native scheduler (zero skips)
         run: |
@@ -86,6 +86,76 @@ jobs:
       - name: Run P2P seek benchmark smoke test
         run: |
           python3 benchmarks/bench_seek.py \
+            --no-ffmpeg \
+            --size-mib 16 \
+            --piece-kib 256 \
+            --runs 1 \
+            --slow-kibps 0
+
+  libtorrent-2-1:
+    name: Integration (libtorrent 2.1.3 from source)
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: 2.1.3
+      SHA256: de05681acc564651211b4351af7d633a7a225587f0604611d657729dec299ae6
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install what the build needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ pkg-config python3-dev libboost-python-dev libssl-dev
+
+      - name: Look for libtorrent from an earlier run
+        id: built
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/libtorrent
+          key: libtorrent-${{ env.VERSION }}-ubuntu-24.04-${{ hashFiles('.github/workflows/ci.yml') }}
+
+      - name: Build libtorrent
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL "https://github.com/arvidn/libtorrent/releases/download/v$VERSION/libtorrent-rasterbar-$VERSION.tar.gz" -o "$RUNNER_TEMP/source"
+          echo "$SHA256  $RUNNER_TEMP/source" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/source" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/libtorrent-rasterbar-$VERSION"
+          cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -Dwebtorrent=OFF \
+            -Dpython-bindings=ON -Dpython-install-system-dir=ON
+          cmake --build build
+          DESTDIR="$HOME/libtorrent" cmake --install build
+
+      - name: Install it
+        run: |
+          sudo cp -r ~/libtorrent/. /
+          sudo ldconfig
+          python3 -c 'import libtorrent, os; assert libtorrent.__version__.startswith(os.environ["VERSION"])'
+
+      - name: Run the integration tests without the native scheduler
+        run: python3 -W ignore::DeprecationWarning -m unittest tests.test_libtorrent_integration
+
+      - name: Build the native scheduler
+        run: |
+          python3 -m spectre_lt.build_native
+          python3 -m tests.in_use
+
+      - name: Fail-closed gate with libtorrent 2.1 and the native scheduler (zero skips)
+        run: |
+          python3 -W ignore::DeprecationWarning -c '
+          import sys, unittest
+          suite = unittest.defaultTestLoader.discover("tests")
+          result = unittest.TextTestRunner(verbosity=2, warnings="ignore").run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or result.skipped:
+              sys.exit(f"Integration gate failed: run={result.testsRun} skipped={len(result.skipped)}")
+          '
+
+      - name: Run P2P seek benchmark smoke test
+        run: |
+          python3 -W ignore::DeprecationWarning benchmarks/bench_seek.py \
             --no-ffmpeg \
             --size-mib 16 \
             --piece-kib 256 \
@@ -111,7 +181,7 @@ jobs:
           test "$uid" = "10001"
 
       - name: Verify that the container has the native scheduler
-        run: docker run --rm spectre-lt:ci python3 -c 'import libtorrent; from spectre_lt import _swarm'
+        run: docker run --rm spectre-lt:ci python3 -m tests.in_use
 
       - name: Run libtorrent integration tests inside container (zero skips)
         run: |

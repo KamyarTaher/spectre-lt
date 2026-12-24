@@ -3,8 +3,9 @@
 Runs completely without python3-libtorrent installed by testing the pure scheduler,
 FileTarget/ManagedTorrent data structures, and mocked handle interactions.
 """
-import io
 import contextlib
+import datetime
+import io
 import os
 from pathlib import Path
 import shutil
@@ -18,7 +19,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from spectre_lt import build_native
+from spectre_lt import build_native, engine
 from spectre_lt.config import WIFI_IDLE_DL_LIMIT, Config
 from spectre_lt.engine import (
     BACKGROUND_DL_LIMIT,
@@ -35,6 +36,7 @@ from spectre_lt.engine import (
     ManagedTorrent,
     _deadline_count,
     _encode_ranges,
+    _seeding_time,
     build_settings,
     compute_window_locked,
 )
@@ -85,6 +87,9 @@ class _FakeTorrentInfo:
         return (self._total + self._plen - 1) // self._plen
 
     def trackers(self):
+        return []
+
+    def web_seeds(self):
         return []
 
 
@@ -446,6 +451,93 @@ class EngineUnitTests(unittest.TestCase):
         self.assertEqual(h1.max_connections_applied, MAX_CONNS_WIFI)
 
 
+class Libtorrent21Tests(unittest.TestCase):
+    """What Python learns from libtorrent 2.1 in another way than from 2.0."""
+
+    def engine(self, handle):
+        eng = LtEngine.__new__(LtEngine)
+        eng._lookup_mt = lambda h: SimpleNamespace(removed=False, handle=handle)
+        return eng
+
+    def test_trackers(self):
+        # Both have been captured from the bindings. 2.0 says everything twice.
+        state = {'message': '', 'last_error': {'value': 0}, 'fails': 0, 'updating': False, 'scrape_complete': -1}
+        of_v2 = {**state, 'scrape_complete': 99}
+        works, fails = {**state, 'scrape_complete': 7}, {**state, 'message': 'no', 'last_error': {'value': 201}, 'fails': 1}
+        rows = []
+        for outside in (False, True):
+            told = [{'url': url, 'verified': verified, 'endpoints': endpoints and [{'info_hashes': [endpoints, of_v2]}],
+                     **(endpoints or state if outside else {})}
+                    for url, verified, endpoints in (('a', True, works), ('b', False, fails), ('c', False, None))]
+            rows.append(self.engine(SimpleNamespace(trackers=lambda told=told: told)).torrent_trackers('00'))
+        self.assertEqual(rows[0], rows[1])
+        self.assertEqual([(row['status'], row['num_seeds'], row['msg']) for row in rows[0]], [(2, 7, ''), (4, 0, 'no'), (1, 0, '')])
+
+    def test_a_tracker_is_what_it_is_to_the_address_that_reaches_it(self):
+        # As both versions tell it with an address of IPv6 that has no way to the tracker. 2.0 also says outside what the first one met.
+        never = {'message': '', 'last_error': {'value': 0}, 'fails': 0, 'updating': False, 'scrape_complete': -1, 'start_sent': False}
+        no_way, works = {**never, 'last_error': {'value': 180}, 'fails': 1}, {**never, 'scrape_complete': 7, 'start_sent': True}
+        for outside in {}, no_way:
+            for states in (no_way, works), (works, no_way), (never, works):
+                told = [{'url': 'a', 'verified': True, **outside, 'endpoints': [{'info_hashes': [state, never]} for state in states]}]
+                row, = self.engine(SimpleNamespace(trackers=lambda told=told: told)).torrent_trackers('00')
+                self.assertEqual((row['status'], row['num_seeds']), (2, 7))
+            for states, status in ((no_way, no_way), 4), ((no_way, {**never, 'updating': True}), 3), ((never, no_way), 4):
+                told = [{'url': 'a', 'verified': False, **outside, 'endpoints': [{'info_hashes': [state, never]} for state in states]}]
+                row, = self.engine(SimpleNamespace(trackers=lambda told=told: told)).torrent_trackers('00')
+                self.assertEqual(row['status'], status)
+
+    def test_the_libraries_that_the_builder_finds(self):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, 'libtorrent.py').write_text('__version__ = "2.1.3.0"')
+            maps = Path(folder, 'maps')
+            maps.write_text('7f0-7f1 r-xp 0 08:01 11    /opt/my libs/libtorrent-rasterbar.so.2.1.3\n7f1-7f2 r-xp 0 08:01 12  /usr/lib/libboost_python314.so.1.92.0\n'
+                            '7f2-7f3 r--p 0 08:01 13  /usr/share/libtorrent-rasterbar-notes\n7f3-7f4 rw-p 0 00:00 0\n')
+            look = build_native.LOADED.replace('/proc/self/maps', str(maps))
+            self.assertIn(str(maps), look)
+            out = subprocess.run([sys.executable, '-c', look], cwd=folder, capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out.split('\n')[:3], ['2.1.3.0', '/opt/my libs/libtorrent-rasterbar.so.2.1.3', '/usr/lib/libboost_python314.so.1.92.0'])
+
+    def test_the_disk_of_a_session(self):
+        for bits, name in (64, 'mmap'), (32, 'posix'):
+            params = SimpleNamespace(disk_io_constructor='')
+            with patch.object(engine, 'lt', SimpleNamespace(session_params=type('P', (), {'disk_io_constructor': '', '__new__': lambda _: params}),
+                                                            session=lambda told: told)), \
+                    patch.object(engine.sys, 'maxsize', 2 ** (bits - 1) - 1):
+                self.assertIs(engine.open_session({'a': 1}), params)
+            self.assertEqual((params.disk_io_constructor, params.settings), (f'{name}_disk_io_constructor', {'a': 1}))
+
+    def test_the_library_is_found_whatever_the_other_names_are(self):
+        lines = (b'7f0000-7f1000 r-xp 00000000 08:01 11 /usr/lib/libtorrent-rasterbar.so.2.1.3\n'
+                 b'7f1000-7f2000 r--p 00001000 08:01 11 /usr/lib/libtorrent-rasterbar.so.2.1.3\n'
+                 b'7f2000-7f3000 r-xp 00000000 08:01 12 /opt/Cellar/libtorrent-rasterbar/2.1.3/python/libtorrent/__init__.so\n'
+                 b'7f3000-7f4000 r--p 00000000 08:01 13 /home/caf\xe9/film\n'
+                 b'7f4000-7f5000 rw-p 00000000 00:00 0\n')
+        with tempfile.TemporaryDirectory() as folder:
+            maps = Path(folder, 'maps')
+            maps.write_bytes(lines)
+            with patch.object(engine, 'open', lambda _, *how: maps.open(*how), create=True):
+                self.assertEqual(engine._libraries(), {(b'08:01', b'11')})
+            with patch.object(engine, 'open', side_effect=PermissionError, create=True):
+                self.assertIsNone(engine._libraries())
+
+    def test_every_fault_is_told_once_a_minute(self):
+        eng = self.engine(None)
+        with self.assertLogs('spectre_lt.engine', 'WARNING') as said, patch.object(engine.time, 'monotonic', side_effect=lambda: now):
+            for now in 1000, 1000.5, 1059:
+                for number in range(150):
+                    eng._complain('look at film', ValueError(number))
+            self.assertEqual(len(said.output), 100)  # So many kinds at most, and no kind twice.
+            now = 1061
+            eng._complain('look at film', ValueError(149))
+            self.assertEqual(len(said.output), 101)
+
+    def test_seeding_time(self):
+        second = datetime.timedelta(seconds=1)
+        self.assertEqual(_seeding_time(SimpleNamespace(finished_time=9, seeding_time=5)), 9)
+        self.assertEqual(_seeding_time(SimpleNamespace(finished_duration=9 * second, seeding_duration=5 * second)), 9)
+
+
 class NativeModuleTests(unittest.TestCase):
     def test_a_missing_module_is_told_from_one_that_does_not_load(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -462,6 +554,47 @@ class NativeModuleTests(unittest.TestCase):
             self.assertEqual(missing(), 'ModuleNotFoundError')
             (package / ('_swarm' + sysconfig.get_config_var('EXT_SUFFIX'))).write_bytes(b'no library')
             self.assertEqual(missing(), 'ImportError')
+
+    LIBRARY, CONFIG, HEADER = ('/usr/lib/libtorrent-rasterbar.so.2.1.3', '/usr/lib/pkgconfig/libtorrent-rasterbar.pc',
+                               '/usr/include/libtorrent/version.hpp')
+
+    @contextlib.contextmanager
+    def machine(self, packages, *, loaded='2.1.3.0', library=LIBRARY, boost='/usr/lib/libboost_python314.so.1.92.0', variables=()):
+        """What the commands of a machine say. packages: the version of the package that each file comes from."""
+        variables = {'pcfiledir': '/usr/lib/pkgconfig', 'prefix': '/usr', 'libdir': '/usr/lib', **dict(variables)}
+
+        def said(*command):
+            if command[0] == 'dpkg-query' and packages is None:
+                raise FileNotFoundError(command[0])
+            if command[:2] == ('dpkg-query', '-S'):
+                if command[2] not in packages:
+                    raise subprocess.CalledProcessError(1, command, stderr=f'no path found matching pattern {command[2]}')
+                return f'{command[2]}-package:amd64: {command[2]}'
+            if command[0] == 'dpkg-query':
+                return packages[command[-1].removesuffix('-package:amd64')]
+            what = ' '.join(command)
+            for name, value in variables.items():
+                if f'--variable={name} ' in what:
+                    return value
+            return next(answer for part, answer in (
+                (build_native.LOADED, f'{loaded}\n{library}\n{boost}'.strip()), ('--libs', '-ltorrent-rasterbar'),
+                ('-dM', '#define BOOST_LIB_VERSION "1_92"'), ('-M', f'null.o: /dev/null {self.HEADER}'),
+                ('readelf', '  Build ID: 12ab')) if part in what)
+
+        with patch.object(build_native, 'said', said), \
+                patch.object(build_native.Path, 'read_text', lambda path: '#define LIBTORRENT_VERSION "2.1.3.0"'):
+            yield
+
+    def refused(self, why, *args, **kw):
+        with self.machine(*args, **kw), self.assertRaisesRegex(SystemExit, why):
+            build_native.library()
+
+    def test_it_is_only_built_for_the_versions_it_knows(self):
+        for version in ('1.2.19.0', '2.2.0.0'):
+            self.refused(f'not available for libtorrent {version}', {}, loaded=version)
+
+    def test_a_libtorrent_without_headers_is_named(self):
+        self.refused('has the library inside, like the packages of PyPI', {}, library='', boost='')
 
     def test_it_is_built_for_the_installed_package_as_well(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -482,38 +615,32 @@ class NativeModuleTests(unittest.TestCase):
             self.assertEqual([call.args[0] for call in build.call_args_list], both)
             self.assertEqual(said.getvalue().splitlines(), [f'Built {package / "module"}' for package in both])
 
-    def test_it_is_not_built_for_libtorrent_2_1(self):
-        with patch.object(build_native.subprocess, 'run', return_value=SimpleNamespace(stdout='2.1.3\n')) as run, \
-                self.assertRaisesRegex(SystemExit, 'not available for libtorrent 2.1.3'):
-            build_native.build(Path('/nowhere'))
-        run.assert_called_once()
-
     def test_it_is_only_built_from_one_set_of_packages(self):
         # What Python loads, what tells the compiler how that was built, and the headers.
-        library, flags, header = '/usr/lib/libtorrent-rasterbar.so.2.0.10', '/usr/lib/pkgconfig', '/usr/include/libtorrent/version.hpp'
-        versions = {}
-
-        def said(*command):
-            what = ' '.join(command)
-            for part, answer in ((build_native.LOADED, library), ('pcfiledir', flags), ('--libs', '-ltorrent-rasterbar'),
-                                 ('-M', f'null.o: /dev/null {header}'), ('readelf', '  Build ID: 12ab')):
-                if part in what:
-                    return answer
-            if command[:2] == ('dpkg-query', '-S'):
-                if command[2] not in versions:
-                    raise subprocess.CalledProcessError(1, command, stderr=f'no path found matching pattern {command[2]}')
-                return f'{command[2]}-package:amd64: {command[2]}'
-            return versions[command[-1].removesuffix('-package:amd64')]
-
-        with patch.object(build_native, 'said', said):
-            versions.update({library: '2.0.10-1', flags + '/libtorrent-rasterbar.pc': '2.0.10-1', header: '2.0.10-1'})
+        versions = dict.fromkeys((self.LIBRARY, self.CONFIG, self.HEADER), '2.1.3-1')
+        with self.machine(versions):
             self.assertEqual(build_native.library(), ('12ab', '-ltorrent-rasterbar'))
-            versions[library] = '2.0.10-2'
-            with self.assertRaisesRegex(SystemExit, 'another libtorrent than the one there are headers for'):
-                build_native.library()
-            del versions[library]  # Somebody has built it on their own.
-            with self.assertRaises(subprocess.CalledProcessError):
-                build_native.library()
+        another = 'another libtorrent than the one there are headers for'
+        self.refused(another, {**versions, self.LIBRARY: '2.1.3-2'})
+        del versions[self.LIBRARY]  # Somebody has built it on their own, beside the headers of the packages.
+        self.refused(another, versions)
+
+    def test_without_packages_everything_has_to_come_from_one_place(self):
+        for packages in (None, {}):  # A machine without dpkg, and a library that is not from one of its packages.
+            with self.subTest(packages=packages), self.machine(packages):
+                self.assertEqual(build_native.library(), ('12ab', '-ltorrent-rasterbar'))
+        another = 'another libtorrent .* than the one there are headers for'
+        self.refused(another, {}, library='/usr/local/lib/libtorrent-rasterbar.so.2.1.3')
+        self.refused(another, {}, variables={'prefix': '/usr/local'})
+        self.refused(another, {}, loaded='2.1.2.0')
+
+    def test_the_headers_of_another_boost_are_refused(self):
+        self.refused('was built with Boost 1.84, and the headers here are of Boost 1.92', {},
+                     boost='/usr/lib/libboost_python314.so.1.84.0')
+
+    def test_it_is_only_built_on_linux(self):
+        with patch.object(build_native.sys, 'platform', 'darwin'), self.assertRaisesRegex(SystemExit, 'only available on Linux'):
+            build_native.build(Path('/nowhere'))
 
     def test_the_flags_of_libtorrent_do_not_choose_the_language(self):
         command = build_native.command(Path('out'), 'id', '-std=c++14 -DTORRENT_LINKING_SHARED -ltorrent-rasterbar')

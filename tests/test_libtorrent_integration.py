@@ -15,6 +15,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import urlencode
 
 try:
     import libtorrent as lt
@@ -69,7 +70,7 @@ class LibtorrentIntegrationTests(unittest.TestCase):
                 with self.subTest(resume=resume), patch.object(Ledger, 'read_resume', return_value=resume):
                     eng = LtEngine(config=cfg)
                     try:
-                        self.assertFalse(eng.torrents[h].handle.status().paused)
+                        self.assertFalse(eng.torrents[h].handle.status().flags & lt.torrent_flags.paused)
                     finally:
                         eng.shutdown()
 
@@ -178,8 +179,6 @@ class LibtorrentIntegrationTests(unittest.TestCase):
 BLOCK = 16 * 1024
 QUIET = {'listen_interfaces': '127.0.0.1:0', 'enable_dht': False, 'enable_lsd': False,
          'enable_upnp': False, 'enable_natpmp': False}
-# libtorrent 2.1 keeps a piece in memory until it is complete, so none of its blocks is announced earlier.
-writes_blocks = unittest.skipUnless(lt is not None and lt.__version__.startswith('2.0.'), 'needs libtorrent 2.0')
 
 
 @unittest.skipUnless(lt is not None, 'python3-libtorrent is not installed')
@@ -265,6 +264,53 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(sorted(self.read), list(range(had, 32)))
         self.assertEqual(self.done, [self.hash])
         self.assertEqual(self.film.read_bytes(), self.payload)
+
+    def test_the_engine_looks_after_a_film_while_it_loads(self):
+        self.seeds.get_torrents()[0].set_upload_limit(200_000)  # Ten seconds for the film.
+        with patch('spectre_lt.engine.RESUME_SAVE_INTERVAL', 0.1), self.engine() as eng, \
+                patch.object(eng, '_request_resume_save', wraps=eng._request_resume_save) as save:
+            eng.claim(self.raw)
+            mt = eng._lookup_mt(self.hash)
+            mt.handle.connect_peer(('127.0.0.1', self.seeds.listen_port()))
+            self.until(lambda: mt.dl.get('peers') == 1 and mt.dl['speed'] > 0 and 0 < mt.dl['progress'] < 1)
+            self.assertEqual(mt.dl['state'], 'downloading')
+            before = save.call_count
+            self.until(lambda: any(not call.kwargs.get('flush') for call in save.call_args_list[before:]))
+            self.assertFalse(mt.primary.complete)  # So it was not the end that saved.
+
+    def test_a_paused_film_goes_on_when_somebody_wants_to_watch_it(self):
+        for name, watch in (('select_file', lambda eng: eng.select_file(self.hash, file_index=0, intent='play')),
+                            ('promote', lambda eng: eng.promote(self.hash))):
+            with self.subTest(name), self.engine() as eng:
+                eng.claim(self.raw)
+                mt = eng._lookup_mt(self.hash)
+                paused = lambda: bool(mt.handle.status().flags & lt.torrent_flags.paused)
+                mt.handle.pause()  # Not by the engine, which has to notice.
+                self.until(lambda: paused() and mt.paused)
+                self.assertTrue(watch(eng))
+                self.until(lambda: not paused())
+                self.assertFalse(mt.paused)
+                mt.handle.connect_peer(('127.0.0.1', self.seeds.listen_port()))
+                self.until(lambda: mt.primary.complete)
+                eng.remove_torrent([self.hash], delete_files=True)
+
+    def test_a_magnet_link_keeps_its_trackers_and_web_seeds(self):
+        trackers, seed = ['http://127.0.0.1:1/one', 'http://127.0.0.1:2/two'], 'http://127.0.0.1:3/film'
+        link = f'magnet:?xt=urn:btih:{self.hash}&' + urlencode([*(('tr', url) for url in trackers), ('ws', seed)])
+        with self.engine() as eng:
+            eng.add_manual(magnet=link, paused=True)
+            mt = eng._lookup_mt(self.hash)
+            mt.handle.set_metadata(lt.bencode(lt.bdecode(self.raw)[b'info']))
+            self.until(lambda: mt.ti)
+            self.assertEqual((mt.tracker_urls, mt.web_seeded), (trackers, True))
+            self.until(lambda: eng.ledger.get_torrent_blob(self.hash))
+            # One of two trackers may refuse the client. Only the last one is reason to stop.
+            eng._on_tracker_error(SimpleNamespace(handle=mt.handle, tracker_url=lambda: trackers[0], failure_reason=lambda: 'Client not allowed'))
+            self.assertFalse(mt.error)
+        with patch.object(Ledger, 'read_resume', return_value=None), self.engine() as eng:
+            mt = eng._lookup_mt(self.hash)
+            self.assertEqual((mt.tracker_urls, mt.web_seeded), (trackers, True))
+            self.assertEqual([t['url'] for t in mt.handle.trackers()], trackers)
 
     def test_an_import_goes_on_with_the_rest(self):
         for had in (0, 16, 31):
@@ -456,7 +502,6 @@ class UnverifiedReadTests(unittest.TestCase):
         self.assertTrue(mt.primary.complete)
         self.assertEqual(mt.primary.file_path.read_bytes(), self.payload)
 
-    @writes_blocks
     def test_blocks_arrive_before_their_piece_and_never_as_a_hole(self):
         seed = self.seed(self.good, self.PIECE // 2)
         with self.daemon() as (eng, client):
@@ -516,7 +561,6 @@ class UnverifiedReadTests(unittest.TestCase):
             else:
                 self.assertTrue(any('asked again' in line for line in logs.output), logs.output)
 
-    @writes_blocks
     def test_corrupt_block_may_be_read_once_and_the_file_ends_up_right(self):
         bad = bytearray(self.payload)
         bad[BLOCK:2 * BLOCK] = b'\xee' * BLOCK
@@ -540,7 +584,6 @@ class UnverifiedReadTests(unittest.TestCase):
             pf.close()
             self.assertComplete(mt)
 
-    @writes_blocks
     def test_half_piece_from_an_earlier_run_waits_for_its_hash(self):
         seed = self.seed(self.good, self.PIECE // 4)
         with self.daemon() as (eng, client):

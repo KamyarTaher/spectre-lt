@@ -191,6 +191,42 @@ One thing does take longer. With 16 MiB pieces and local peers, the first 64 KiB
 
 On ARM the memory held rose to 193 MiB in the five hours, with 25 MiB in use: glibc keeps what was freed.
 
+## libtorrent 2.1 beside 2.0
+
+The same spectre-lt with its native scheduler, on libtorrent 2.0.16 and 2.1.3, both built from source in the same way, in turns on 20 machines for real peers and 6 for each other network (2026-12-24). Seconds until so much is here, **median / 90th percentile**. Each viewing is a start and five jumps. "Unverified" is `--unverified`.
+
+| Network | libtorrent | Viewings | Start, 1 MiB | Start, 4 MiB | Jump, 1 MiB | Jump, 4 MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Home line, 1 MiB pieces | 2.0 | 60 | 0.37 / 0.42 | 1.04 / 1.09 | 0.70 / 0.82 | 1.40 / 1.54 |
+| Home line, 1 MiB pieces | 2.1 | 60 | 0.37 / 0.43 | 1.04 / 1.09 | 0.71 / 0.82 | 1.40 / 1.52 |
+| Home line, 1 MiB pieces | 2.1 default writes | 60 | 0.37 / 0.43 | 1.05 / 1.10 | 0.71 / 0.83 | 1.40 / 1.52 |
+| Home line, 1 MiB pieces | 2.0 unverified | 60 | 0.39 / 0.46 | 1.06 / 1.10 | 0.48 / 0.53 | 1.16 / 1.22 |
+| Home line, 1 MiB pieces | 2.1 unverified | 60 | 0.39 / 0.45 | 1.06 / 1.09 | 0.48 / 0.52 | 1.15 / 1.21 |
+| Home line, 16 MiB pieces | 2.0 | 60 | 3.69 / 3.73 | 3.69 / 3.73 | 3.59 / 3.63 | 3.60 / 7.12 |
+| Home line, 16 MiB pieces | 2.1 | 60 | 3.68 / 3.72 | 3.69 / 3.72 | 3.59 / 3.62 | 3.60 / 7.12 |
+| Home line, 16 MiB pieces | 2.1 default writes | 60 | 3.67 / 3.70 | 3.68 / 3.71 | 3.59 / 3.62 | 3.59 / 7.11 |
+| Home line, 16 MiB pieces | 2.0 unverified | 60 | 0.39 / 0.47 | 1.05 / 1.10 | 0.44 / 0.49 | 1.12 / 1.18 |
+| Home line, 16 MiB pieces | 2.1 unverified | 60 | 0.39 / 0.44 | 1.06 / 1.10 | 0.44 / 0.49 | 1.12 / 1.18 |
+| Peers that come and go | 2.0 | 60 | 0.54 / 0.59 | 1.15 / 1.28 | 0.53 / 0.60 | 1.19 / 1.29 |
+| Peers that come and go | 2.1 | 60 | 0.54 / 0.60 | 1.16 / 1.27 | 0.53 / 0.61 | 1.20 / 1.28 |
+| Peers that come and go | 2.1 default writes | 60 | 0.53 / 0.58 | 1.16 / 1.23 | 0.53 / 0.60 | 1.19 / 1.26 |
+| Peers that come and go | 2.0 unverified | 60 | 0.55 / 0.58 | 1.12 / 1.17 | 0.48 / 0.55 | 1.15 / 1.22 |
+| Peers that come and go | 2.1 unverified | 60 | 0.53 / 0.57 | 1.12 / 1.21 | 0.48 / 0.55 | 1.15 / 1.22 |
+| Real peers, Ubuntu image | 2.0 | 240 | 0.86 / 1.38 | 1.68 / 2.22 | 0.62 / 0.82 | 1.30 / 1.48 |
+| Real peers, Ubuntu image | 2.1 | 240 | 0.82 / 1.34 | 1.65 / 2.21 | 0.60 / 0.80 | 1.29 / 1.47 |
+| Real peers, Ubuntu image | 2.0 unverified | 240 | 0.84 / 1.32 | 1.69 / 2.23 | 0.57 / 0.80 | 1.27 / 1.44 |
+| Real peers, Ubuntu image | 2.1 unverified | 240 | 0.81 / 1.33 | 1.66 / 2.18 | 0.56 / 0.78 | 1.25 / 1.44 |
+
+**We measured no difference that a viewer would notice.** We compared the medians and the slowest tenths of starts and jumps for 64 KiB, 1 MiB and 4 MiB. In 95 of these 96 comparisons the range of the difference holds zero (95 % of the draws: first machines, then rounds). In the last one, 2.1 was 0.04 s slower. Among so many, about five would do that by chance. With real peers the ranges are wide at the start: the median of the first MiB came between 0.11 s sooner and 0.03 s later with 2.1, unverified between 0.14 s sooner and 0.05 s later, and its slowest tenth within 0.3 s either way. No read had a wrong byte, in 6,390 with 2.1 and 5,022 with 2.0. Of the starts with real peers, 3 of 480 with each version got no data within a minute. They count as 60 s.
+
+The engine tells 2.1 to write each block at once, as 2.0 does. "Default writes" is the way that 2.1 has by default, which keeps a piece in memory until it is complete. For verified reads that made hardly any difference. Unverified ones waited for whole pieces: the first MiB after a jump took 1.74 s instead of 0.45 s with 1 MiB pieces and 3.73 s instead of 0.45 s with 16 MiB pieces (six viewings on one more machine each).
+
+The raw data is in `others/runs-lt2.1`, from the run 51616419212 on GitHub, and this prints all tables and ranges:
+
+```bash
+python3 benchmarks/others/versions.py benchmarks/others/runs-lt2.1/*/others.json    # needs numpy
+```
+
 ## How it is measured
 
 - Every profile and piece size runs on its own GitHub machine (Ubuntu 26.04, 4 threads, libtorrent 2.0.12). CPU wait inside the benchmark stayed below 4 % and the hypervisor took nothing.

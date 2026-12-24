@@ -26,6 +26,7 @@ from pathlib import Path
 import queue
 import socket
 import struct
+import sys
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -34,6 +35,19 @@ try:
     import libtorrent as lt
 except ImportError:  # pragma: no cover - guarded for environments without python3-libtorrent
     lt = None
+
+
+def _libraries():
+    """The files of libtorrent's library that this process has loaded, by device and number. None if the system does not say."""
+    try:
+        with open('/proc/self/maps', 'rb') as maps:  # As bytes: a name may be in any encoding.
+            # By the name of the file: Homebrew keeps Python's part in a folder called libtorrent-rasterbar.
+            return {tuple(line.split()[3:5]) for line in maps if line.rpartition(b'/')[2].startswith(b'libtorrent-rasterbar.so')}
+    except OSError:
+        return None
+
+
+_of_python = _libraries()  # Before the module below, which would load the one it was built for.
 
 try:
     import spectre_lt._swarm as _swarm  # In this form a missing file is a ModuleNotFoundError.
@@ -356,6 +370,58 @@ def build_settings(
     if extra:
         settings.update(extra)
     return settings
+
+
+def open_session(settings):
+    """A session of libtorrent that writes each block as it comes.
+
+    2.1 by default keeps the blocks of a piece in memory until it has all of them. A reader who does not wait for the hash
+    would get none before. The way of 2.0 is still there.
+    """
+    if not hasattr(getattr(lt, 'session_params', None), 'disk_io_constructor'):
+        return lt.session(settings)
+    params = lt.session_params()
+    params.settings = settings
+    # As 2.0 chooses. Both write at once. A name that it does not know, libtorrent takes for its default without a word.
+    params.disk_io_constructor = f"{'mmap' if sys.maxsize > 2 ** 32 else 'posix'}_disk_io_constructor"
+    return lt.session(params)
+
+
+def _trackers(handle):
+    """What libtorrent knows of each tracker of a torrent.
+
+    Each address of ours asks for itself, and one without a way to the tracker fails. So this is how it goes for the one that fares
+    best. 2.0 also tells it for the first, whatever that one says.
+    """
+    def fares(state):
+        failed = state.get('fails') or (state.get('last_error') or {}).get('value')
+        return 3 if state.get('start_sent') and not failed else 2 if state.get('updating') else 1 if failed else 0
+
+    return [{**t, **max((state for address in t.get('endpoints') or () for state in address.get('info_hashes') or ()), key=fares, default={})}
+            for t in handle.trackers() if isinstance(t, dict)]
+
+
+def _with_sources(ti, handle):
+    """The torrent with the trackers and web seeds of its magnet link. 2.1 makes a new one from the metadata, which has none."""
+    trackers = [(t['url'], int(t.get('tier') or 0)) for t in handle.trackers() if isinstance(t, dict) and t.get('url')]
+    seeds = [str(url) for url in handle.url_seeds()]
+    known, web = {t.url for t in ti.trackers()}, {w['url'] for w in ti.web_seeds()}
+    if known.issuperset(url for url, _ in trackers) and web.issuperset(seeds):
+        return ti
+    ti = lt.torrent_info(ti)  # The other one is libtorrent's own.
+    for url, tier in trackers:
+        if url not in known:
+            ti.add_tracker(url, tier)
+    for url in seeds:
+        if url not in web:
+            ti.add_url_seed(url)
+    return ti
+
+
+def _seeding_time(st):
+    if hasattr(st, 'finished_duration') and not hasattr(st, 'finished_time'):  # libtorrent 2.1
+        return int(max(st.finished_duration, st.seeding_duration).total_seconds())
+    return max(int(getattr(st, 'finished_time', 0) or 0), int(getattr(st, 'seeding_time', 0) or 0))
 
 
 _looking_up = set()  # Servers whose lookup is still running. A resolver that hangs is not asked again meanwhile.
@@ -1022,12 +1088,19 @@ class ManagedTorrent:
         return self.target_for(file_index=file_index).metadata_dict(self, compact=compact)
 
 
+def _is_paused(st, mod=None):
+    """libtorrent 2.1 has no status.paused any more. The flag says the same in both."""
+    if hasattr(st, 'flags'):
+        return bool(st.flags and st.flags & (mod or lt).torrent_flags.paused)
+    return bool(getattr(st, 'paused', False))
+
+
 def _torrent_state(st, total_wanted=None, *, lt_module=None):
     """Map libtorrent torrent_status to a concise operational state string."""
     mod = _require_lt(lt_module)
     s = st.state
     states = mod.torrent_status.states
-    paused = bool(getattr(st, 'paused', False) or (getattr(st, 'flags', 0) & mod.torrent_flags.paused))
+    paused = _is_paused(st, mod)
     wanted_done = (total_wanted == 0) or (
         total_wanted is not None and int(st.total_wanted_done) >= total_wanted
     )
@@ -1411,7 +1484,7 @@ class LtEngine:
         self._dht_family = socket.AF_UNSPEC if '[' in cfg['listen_interfaces'] else socket.AF_INET
         if cfg['enable_dht']:
             cfg['dht_bootstrap_nodes'] = _dht_addresses(cfg['dht_bootstrap_nodes'], self._dht_family)
-        self.session = lt.session(cfg)
+        self.session = open_session(cfg)
         if not self.config.native_scheduler:
             log.info('Native scheduler switched off')
         elif _swarm is None and isinstance(_swarm_missing, ModuleNotFoundError):
@@ -1423,7 +1496,15 @@ class LtEngine:
                     raise _swarm_missing
                 if not hasattr(_swarm, 'agreed'):
                     raise RuntimeError('built for an older spectre-lt, run build_native again')
-                _swarm.attach(self.session)
+                # A module that was built for 2.0 brings that along when Python has 2.1, and only knows its own. So there has to
+                # be one library, the same before and after the module came. There were two before when somebody else had
+                # loaded the module, and none when Python's libtorrent has its library inside.
+                if not _of_python or len(_of_python) != 1 or _libraries() != _of_python:
+                    raise RuntimeError('built for another libtorrent, run build_native again')
+                try:
+                    _swarm.attach(self.session)
+                except TypeError as exc:  # Python's libtorrent has its library inside, and Boost knows the session as a stranger.
+                    raise RuntimeError('built for another libtorrent, run build_native again') from exc
                 settings = self.session.get_settings()
                 self._plain = {name: settings[name] for name in MANY_PEERS}
                 self.session.apply_settings(MANY_PEERS)
@@ -2228,7 +2309,7 @@ class LtEngine:
                 or st.num_pieces != mt.num_pieces
             ):
                 return
-            trackers = handle.trackers()
+            trackers = _trackers(handle)
             if (
                 any(t.get('start_sent') and not t.get('fails') for t in trackers)
                 and not any(t.get('updating') or t.get('complete_sent') for t in trackers)
@@ -2416,6 +2497,7 @@ class LtEngine:
             live_ti = handle.torrent_file()
             if live_ti is None:
                 return
+            live_ti = _with_sources(live_ti, handle)
             _validate_torrent_info(live_ti, save_path, private_only=self.config.private_only)
             live_trackers = [t.url for t in live_ti.trackers() if getattr(t, 'url', '')]
             if live_trackers:
@@ -3255,6 +3337,18 @@ class LtEngine:
         self._unregister(mt)
         self.abandon_fn(row)
 
+    def _complain(self, what, exc):
+        """At most once a minute for each kind of fault. This runs twice a second."""
+        kind, now = (what.partition(' ')[0], type(exc).__name__, str(exc)[:100]), time.monotonic()
+        said = self.__dict__.setdefault('_said', {})
+        if now < said.get(kind, 0):
+            return
+        for old in [old for old, until in said.items() if until <= now]:
+            del said[old]
+        if len(said) < 100:
+            said[kind] = now + 60
+            log.warning('LT %s skipped: %s: %s', what, type(exc).__name__, exc)
+
     def _supervise_loop(self):
         while not self.shutdown_ev.wait(0.5):
             try:
@@ -3264,7 +3358,7 @@ class LtEngine:
                 self._expire_boost()
                 self._unwatch_blocks()
             except Exception as exc:
-                log.warning('LT network update skipped: %s', exc)
+                self._complain('network update', exc)
             now = time.monotonic()
             items = self._iter_mts()
             alone = False
@@ -3303,7 +3397,7 @@ class LtEngine:
                     with mt.cond:
                         mt.last_status_poll = now
                         if mt.paused == was_paused:
-                            mt.paused = bool(st.paused)
+                            mt.paused = _is_paused(st)
                         if mt.seeding or mt.paused or not readers_live or dl['peers']:
                             mt.alone_at = now
                         alone = alone or now - mt.alone_at >= ALONE_SECONDS
@@ -3360,8 +3454,10 @@ class LtEngine:
                         if self._dht_nodes == 0:
                             self._spawn_bg(self._enter_dht, name='lt-dht-enter')
                         handle.force_dht_announce()
-                except Exception:
-                    continue
+                except Exception as exc:
+                    # A torrent may go away meanwhile. Anything else would stop the care for all of them without a word.
+                    if not mt.removed and not mt.stopping:
+                        self._complain(f'look at {mt.hash[:8]}', exc)
 
             self._allow_utp(alone)
             self._reconcile_download_limits()
@@ -3377,8 +3473,8 @@ class LtEngine:
                             self.abandon_fn(row)
                         except Exception as exc:
                             log.warning('Retry ABANDONING failed for %s: %s', row['hash'][:8], exc)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._complain('retry of removals', exc)
 
     def _enter_dht(self):
         """Try the DHT's servers again. Without a network when the engine started, it knows nobody and stays so."""
@@ -3795,7 +3891,7 @@ class LtEngine:
         self._apply_window(mt)
         try:
             st = handle.status()
-            if getattr(st, 'paused', False) and intent == 'play':
+            if intent == 'play' and _is_paused(st):
                 handle.resume()
                 with mt.cond:
                     mt.paused = False
@@ -3875,7 +3971,7 @@ class LtEngine:
             except Exception:
                 pass
         try:
-            if getattr(handle.status(), 'paused', False):
+            if _is_paused(handle.status()):
                 handle.resume()
                 with mt.cond:
                     mt.paused = False
@@ -4392,7 +4488,7 @@ class LtEngine:
             if downloaded > 0
             else (round(uploaded / total_size, 4) if total_size > 0 else 0.0)
         )
-        seeding_time = max(int(getattr(st, 'finished_time', 0) or 0), int(getattr(st, 'seeding_time', 0) or 0))
+        seeding_time = _seeding_time(st)
         dlspeed = int(st.download_payload_rate)
         eta = int(amount_left / dlspeed) if (amount_left > 0 and dlspeed > 0) else 8640000
         dl_lim = int(handle.download_limit())
@@ -4481,9 +4577,7 @@ class LtEngine:
         if not mt or mt.removed or mt.handle is None:
             return []
         out = []
-        for tr in mt.handle.trackers():
-            if not isinstance(tr, dict):
-                continue
+        for tr in _trackers(mt.handle):
             err_val = int((tr.get('last_error') or {}).get('value') or 0)
             msg = str(tr.get('message') or '')
             if tr.get('verified') and err_val == 0 and int(tr.get('fails') or 0) == 0:
@@ -4543,7 +4637,7 @@ class LtEngine:
             already_paused = False
             try:
                 st = handle.status()
-                already_paused = bool(getattr(st, 'paused', False) or (getattr(st, 'flags', 0) & lt.torrent_flags.paused))
+                already_paused = _is_paused(st)
             except Exception:
                 pass
             if not already_paused:

@@ -190,7 +190,7 @@ class NativeTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         config = Config(*(self.root / name for name in ('state', 'data', 'tmp', 'sock')), network_mode='ethernet')
         category = lt.alert.category_t
-        self.session = lt.session(build_settings(config, listen_interfaces='127.0.0.1:0', extra={
+        self.session = engine.open_session(build_settings(config, listen_interfaces='127.0.0.1:0', extra={
             'enable_dht': False, 'allow_multiple_connections_per_ip': True, 'alert_queue_size': 100_000,
             'out_enc_policy': 2 if plain else 1,  # Encryption takes a second connection to a peer without.
             'alert_mask': category.piece_progress_notification | category.block_progress_notification
@@ -249,12 +249,24 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(native_module.left, ['_swarm' + sysconfig.get_config_var('EXT_SUFFIX')])
 
     def test_a_module_that_does_not_fit_is_not_installed(self):
-        # The headers were told of other features than the library has. Then its functions are elsewhere.
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, CXX='c++ -DTORRENT_DISABLE_LOGGING'):
-            with self.assertRaises(subprocess.CalledProcessError) as raised:
+        # The headers were told of other features than the library has. Then its functions are elsewhere, or with the second
+        # one everything works, but one member of a torrent is not where the module looks for it.
+        for lie in 'LOGGING', 'STREAMING':
+            with self.subTest(lie), tempfile.TemporaryDirectory() as folder, \
+                    patch.dict(os.environ, CXX=f'c++ -DTORRENT_DISABLE_{lie}'):
+                with self.assertRaises(subprocess.CalledProcessError) as raised:
+                    build_native.build(Path(folder))
+                self.assertEqual(raised.exception.cmd[0], sys.executable)  # It was compiled. The trial refused it.
+                self.assertEqual(os.listdir(folder), [])
+
+    def test_the_trial_takes_the_new_module(self):
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as here:
+            Path(here, '_swarm.py').write_text('raise SystemExit("the wrong one")')
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(here)
+            build_native.build(Path(folder))
+            with patch.dict(os.environ, PYTHONPATH=here, PYTHONSAFEPATH='1'):  # Python then does not look in the current folder.
                 build_native.build(Path(folder))
-            self.assertEqual(raised.exception.cmd[0], sys.executable)  # It was compiled. The trial refused it.
-            self.assertEqual(os.listdir(folder), [])
 
     def test_a_module_built_for_another_library_is_not_used(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -595,11 +607,31 @@ class NativeTests(unittest.TestCase):
             finally:
                 eng.shutdown()
 
+    def test_an_engine_does_without_a_module_for_another_libtorrent(self):
+        # Of the first kind is one that was built for 2.0 when Python has 2.1 by now: both libraries are loaded, and the module
+        # finds the one it knows. It would take a session of the other for one of its own.
+        config = Config(*(self.root / 'engine' / name for name in ('state', 'data', 'tmp', 'sock')),
+                        listen_interfaces='127.0.0.1:0', network_mode='ethernet', enable_dht=False)
+        self.assertEqual(len(engine._libraries()), 1)
+        stranger = Mock(**{'attach.side_effect': TypeError('Python argument types in')})
+        own, both = engine._libraries(), {(b'8:1', b'1'), (b'8:1', b'2')}
+        # The first came with the module, the second was there before (somebody else had loaded it), the third has the library inside,
+        # and of the fourth the system says nothing.
+        for module, before, now in ((self.native, own, both), (self.native, both, both), (self.native, set(), set()),
+                                    (self.native, None, None), (stranger, own, own)):
+            with self.subTest(before=before, now=now), patch.object(engine, '_swarm', module), patch.object(engine, '_of_python', before), \
+                    patch.object(engine, '_libraries', return_value=now), self.assertLogs('spectre_lt.engine', 'WARNING') as said:
+                eng = engine.LtEngine(config)
+            try:
+                self.assertFalse(eng.direct)
+                self.assertIn('built for another libtorrent, run build_native again', said.output[0])
+            finally:
+                eng.shutdown()
+
     def test_a_piece_that_is_gone_is_fetched_again(self):
         self.client(self.seed())
         self.order(*self.whole(2, 4))
         self.assertTrue(self.until(lambda: {2, 3} <= self.finished.keys(), 8))
-        self.until(lambda: not self.handle.status().queued_for_checking, 0.3)
         with (self.folder / 'film.mkv').open('r+b') as file:
             file.seek(3 * MIB)
             file.write(bytes(MIB))

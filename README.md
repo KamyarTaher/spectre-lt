@@ -1,12 +1,27 @@
 # spectre-lt
 
-A standalone `libtorrent 2.0` BitTorrent daemon and Python library built for instant-start, random-seek streaming. Feed it a `.torrent` file or magnet URI and read a SHA-1-verified seekable byte stream over a Unix domain socket or local `127.0.0.1` HTTP Range bridge.
+A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, built for instant-start, random-seek streaming. Feed it a `.torrent` file or magnet URI and read a SHA-1-verified seekable byte stream over a Unix domain socket or local `127.0.0.1` HTTP Range bridge.
 
-**Requirements:** Python >= 3.10. Client modules (`spectre_lt.config`, `spectre_lt.ledger`, `spectre_lt.stream`, `spectre_lt.torrent_id`) use only the Python standard library; `python3-libtorrent` (>= 2.0) is required only by the daemon process (`spectre-lt`).
+**Requirements:** Python >= 3.10. Client modules (`spectre_lt.config`, `spectre_lt.ledger`, `spectre_lt.stream`, `spectre_lt.torrent_id`) use only the Python standard library; libtorrent 2.0 or 2.1 with its Python bindings is required only by the daemon process (`spectre-lt`).
 
 `spectre-lt` contains no media catalog, no metadata scraper, and no indexer integration.
 
 [Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
+
+## 0.6.0
+
+**The [native scheduler](#native-scheduler-recommended) works with libtorrent 2.1**, so also on Arch, Alpine 3.25 and with Homebrew on Linux. [Installation](#linux) names the packages for each system. Between 2.0 and 2.1 we [measured no difference](benchmarks/RESULTS.md#libtorrent-21-beside-20) that a viewer would notice.
+
+**`pip install libtorrent` gives 2.1 by now**, and the engine did not get along with it before, with or without the scheduler. If you use that one, update:
+
+- A film that was paused stayed paused when somebody opened it.
+- A magnet link lost its trackers and web seeds, and did not find them again after a restart.
+- [Unverified reads](#4-unverified-reads-opt-in-faster-seeks) waited for whole pieces.
+- The state of the trackers and the seeding time were empty.
+
+With 2.0 films play as with 0.5.3. With both, a tracker that answers at one of your addresses no longer counts as broken because another address cannot reach it. The daemon now says in its log when it cannot look after a torrent. Before, it kept that to itself.
+
+After the update, run `python3 -m spectre_lt.build_native` again.
 
 ## 0.5.3
 
@@ -68,7 +83,7 @@ Enabling `sequential_download` in libtorrent gets linear playback from byte 0 wo
 4. **Silent priority resets.** [Libtorrent's deadline implementation](https://github.com/arvidn/libtorrent/blob/RC_2_0/src/torrent.cpp#L4928-L5096) promotes deadline pieces to top priority and resets cancelled pieces to priority 1. The engine restores the intended lookahead priority after setting a deadline and reapplies priorities after a forced clear.
 5. **Unverified sparse reads.** Reading the download file directly after a `piece_finished_alert` or partial write can return zero-filled sparse holes or stale bytes on multi-file boundary pieces shared between adjacent files.
 
-## Real libtorrent 2.0 engineering findings built into `spectre-lt`
+## Real libtorrent engineering findings built into `spectre-lt`
 
 ### 1. Avoiding the `libtorrent 2.0` `mmap` RAM trap
 `libtorrent 2.0` switched its default disk I/O backend to memory-mapped files (`mmap`). Streaming a 20 to 60 GiB file causes resident memory and OS page cache to balloon unboundedly on small Linux hosts, and prevents `posix_fadvise(POSIX_FADV_DONTNEED)` from reclaiming read pages.
@@ -166,33 +181,67 @@ Everything else stays with libtorrent: connections, choking, uploads, writing, h
 
 `spectre-lt` requires **Python 3.10 or newer**.
 
-### Ubuntu / Debian (PEP 668 compliant)
-Install the system `libtorrent 2.0` Python bindings and create a virtual environment with `--system-site-packages` so `pip` does not modify system Python packages:
+### Linux
+
+Install libtorrent 2.0 or 2.1 with its Python bindings, and what the [native scheduler](#native-scheduler-recommended) needs to be compiled:
+
+| System | libtorrent in December 2026 | Packages |
+| --- | --- | --- |
+| Debian, Ubuntu | 2.0 | `sudo apt-get install -y git python3-libtorrent python3-venv g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev` |
+| Arch | 2.1 | `sudo pacman -S git python gcc pkgconf boost libtorrent-rasterbar` |
+| Fedora | 2.0 | `sudo dnf install git python3-pip gcc-c++ pkgconf python3-devel boost-devel rb_libtorrent-devel rb_libtorrent-python3` |
+| Alpine 3.25 | 2.1 | `sudo apk add git python3 py3-pip g++ pkgconf python3-dev boost-dev py3-libtorrent-rasterbar libtorrent-rasterbar-dev` |
+| Homebrew on Linux | 2.1 | `brew install libtorrent-rasterbar pkgconf`, and a C++ compiler |
+
+Then install `spectre-lt` into a virtual environment that sees the libtorrent of the system. With Homebrew, make it with Homebrew's Python (`$(brew --prefix)/bin/python3`):
 
 ```bash
-sudo apt-get update
-sudo apt-get install -y python3-libtorrent python3-venv
-
+git clone https://github.com/KamyarTaher/spectre-lt && cd spectre-lt
 python3 -m venv --system-site-packages .venv
 . .venv/bin/activate
 python -m pip install .
 ```
 
 ### Native scheduler (recommended)
-Starts and jumps are faster with it, most of all with large pieces and on a line that the swarm can fill, and hardly anything arrives twice. It is compiled for the libtorrent on your machine:
+Starts and jumps are faster with it, most of all with large pieces and on a line that the swarm can fill, and hardly anything arrives twice. Compile it in the same environment:
 
 ```bash
-sudo apt-get install -y g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev
-python3 -m spectre_lt.build_native
+python -m spectre_lt.build_native
 ```
 
-The log of the daemon then says `Native scheduler in use`.
+With Homebrew, first tell the compiler where to look:
 
-It works with the libtorrent 2.0 packages of Debian and Ubuntu, and is part of the Docker image. The plugin reaches into libtorrent's own objects, and where things are in them depends on how the library was built. So it only runs with the very library it was built for and tried with. Run the command again after an upgrade of libtorrent or Python: until then the daemon works without it, and says so in its log. The same if it should ever fail while in use.
+```bash
+export CPATH="$(brew --prefix)/include" LIBRARY_PATH="$(brew --prefix)/lib" PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig"
+```
+
+The log of the daemon then says `Native scheduler in use`. The Docker image has it built in. It works on Linux with libtorrent 2.0 and 2.1, and we [measured no difference](benchmarks/RESULTS.md#libtorrent-21-beside-20) between the two that a viewer would notice.
+
+The plugin reaches into libtorrent's own objects, and where things are in them depends on how the library was built. So it only runs with the very library it was built for and tried with. Run the command again after an upgrade of libtorrent or Python: until then the daemon works without it, and says so in its log. The same if it should ever fail while in use.
+
+**Without it**, `python -m pip install libtorrent .` in a virtual environment is enough on any system for which PyPI has a libtorrent. The scheduler cannot be compiled for that one: it has the library inside and brings no headers.
+
+<details><summary>libtorrent 2.1 on Debian and Ubuntu, from source</summary>
+
+Do this in place of the packages `python3-libtorrent` and `libtorrent-rasterbar-dev`, not beside them, and outside of a virtual environment. It takes a few minutes:
+
+```bash
+sudo apt-get install -y curl cmake ninja-build g++ pkg-config python3-dev python3-venv libboost-python-dev libssl-dev
+curl -fL https://github.com/arvidn/libtorrent/releases/download/v2.1.3/libtorrent-rasterbar-2.1.3.tar.gz | tar xz
+cd libtorrent-rasterbar-2.1.3
+cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -Dwebtorrent=OFF -Dpython-bindings=ON -Dpython-install-system-dir=ON
+cmake --build build && sudo cmake --install build && sudo ldconfig
+```
+
+Leave `deprecated-functions` and `mmap-disk-io` on, as they are by default. `spectre-lt` uses some of the first, and without the second [unverified reads](#4-unverified-reads-opt-in-faster-seeks) wait for whole pieces.
+
+</details>
+
+libtorrent 2.1 no longer reads web seeds of the old kind (`httpseeds`, BEP 17). Those of `url-list` (BEP 19) work with both.
 
 ### macOS
 - **Client-only native install (no libtorrent needed):** `LtPieceFile`, `RpcClient`, `HttpRangeBridge`, `Ledger`, and `torrent_id` are 100% Python stdlib and install natively into any Python >= 3.10 venv (`python3 -m venv .venv && . .venv/bin/activate && python -m pip install .`).
-- **Running the daemon (`spectre-lt`):** On macOS, either run the provided Ubuntu 24.04 `Dockerfile` (`docker build -t spectre-lt .`) or install prebuilt `libtorrent` >= 2.0 wheels (`pip install libtorrent`) in your virtual environment when available for your Python version and architecture.
+- **Running the daemon (`spectre-lt`):** The native scheduler is for Linux only. To have it, run the provided `Dockerfile` (`docker build -t spectre-lt .`). Without it, `python -m pip install libtorrent .` in your virtual environment is enough, when PyPI has libtorrent for your Python.
 
 Client-only environments on any POSIX host require no third-party packages.
 
@@ -289,7 +338,7 @@ You can also pass `verified=False` for one `read()` or `chunks()` call. If playb
 - Bytes that are not written yet are never returned: the engine reads only blocks whose write libtorrent reported as complete, and refuses a range where the file has a hole.
 - Pieces shared with a neighbouring file always wait for their hash, because part of them may live in libtorrent's part file. `read_verified()` stays verified too.
 
-**Limits.** Without the [native scheduler](#native-scheduler-recommended), libtorrent requests the blocks of a piece from the first one. A seek that lands in the middle of a 16 MiB piece then still waits for the half before it. The gain also needs libtorrent 2.0: version 2.1 keeps a piece in memory until it is complete, so an unverified reader waits about as long as a verified one there.
+**Limits.** Without the [native scheduler](#native-scheduler-recommended), libtorrent requests the blocks of a piece from the first one. A seek that lands in the middle of a 16 MiB piece then still waits for the half before it.
 
 Block alerts are switched on only while an unverified reader waits, and for two seconds after.
 
