@@ -1,121 +1,121 @@
 name: Benchmark
 
-# Every job gets its own machine, so that no other work competes with the engines.
+# spectre-lt with libtorrent 2.0.16 and 2.1.3 in turns. Every job gets its own machine.
 on:
-  workflow_dispatch:
   push:
-    branches: ["bench/**"]
+    branches: ["bench/lt21-measure"]
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  TORRSERVER_URL: https://github.com/YouROK/TorrServer/releases/download/MatriX.152/TorrServer-linux-amd64
-  TORRSERVER_SHA256: 0bb8209079ce8a4babe0ff07f3b92cea01bfe93c8741ecdc1b62d6e250e457bb
-
 defaults:
   run:
-    shell: bash  # with pipefail, so that tee does not hide a failure
+    shell: bash
 
 jobs:
-  first-frame:
-    name: First frame (${{ matrix.profile }}, ${{ matrix.pieces }} MiB pieces)
+  libraries:
     runs-on: ubuntu-26.04
-    timeout-minutes: 55
+    timeout-minutes: 40
+    steps:
+      - name: Look for an earlier build
+        id: built
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: libraries.tar
+          key: libraries-2.0.16-2.1.3-ubuntu-26.04-1
+      - name: Build both the same way
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ pkg-config python3-dev libboost-python-dev libssl-dev
+          for v in 2.0.16 2.1.3; do
+            curl -fsSL "https://github.com/arvidn/libtorrent/releases/download/v$v/libtorrent-rasterbar-$v.tar.gz" | tar xz
+            cmake -G Ninja -S libtorrent-rasterbar-$v -B build-$v -DCMAKE_BUILD_TYPE=Release -Dwebtorrent=OFF -Dpython-bindings=ON \
+              -DCMAKE_INSTALL_PREFIX=/opt/$v -DCMAKE_INSTALL_RPATH=/opt/$v/lib -DCMAKE_INSTALL_LIBDIR=lib
+            cmake --build build-$v
+            sudo cmake --install build-$v > /dev/null
+            find /opt/$v -name '*.so*' -o -name '*.pc'
+          done
+          tar cf libraries.tar -C /opt 2.0.16 2.1.3
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: libraries
+          path: libraries.tar
+
+  measure:
+    name: ${{ matrix.profile }}, ${{ matrix.pieces }} MiB pieces, part ${{ matrix.part }}
+    needs: libraries
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        profile: [thin, busy, home]
-        pieces: [1, 4, 16]
         include:
-          - {profile: real, pieces: 0.25}
+          - {profile: home, pieces: 16, part: 1, rounds: 1}
+          - {profile: real, pieces: 0.25, part: 1, rounds: 1}
+          - {profile: public, pieces: 0.25, part: 1, rounds: 1}
+    env:
+      PROFILE: ${{ matrix.profile }}
+      SIZES: ${{ matrix.pieces }}
+      PART: ${{ matrix.part }}
+      ROUNDS: ${{ matrix.rounds }}
+      OTHERS: 2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes 2.1_default_writes_unverified
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: libraries
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg \
-            g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev
-          # Part of the base kernel package or of a separate one, depending on the image.
+          sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev libssl-dev
           sudo modprobe sch_netem || {
             sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
             sudo modprobe sch_netem
           }
-          curl -fsSL "$TORRSERVER_URL" -o "$RUNNER_TEMP/TorrServer"
-          echo "$TORRSERVER_SHA256  $RUNNER_TEMP/TorrServer" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/TorrServer"
-
-      - name: Measure
-        env:
-          SIZES: ${{ matrix.pieces }}
-          ENGINES: 0.2.0 verified unverified
-          ROUNDS: 5  # as many as there are targets, so that each comes first once
+          sudo tar xf libraries.tar -C /opt
+          rm libraries.tar
+          mkdir -p ~/tools/trees
+          for tree in 2.0:2.0.16 2.1:2.1.3 2.1_default_writes:2.1.3; do
+            v=${tree#*:} to=~/tools/trees/${tree%:*}
+            mkdir "$to"
+            cp -r spectre_lt "$to/"
+            dirname "$(find /opt/$v -name 'libtorrent*.so' -path '*python*')" > "$to/python"
+            (cd "$to" && PKG_CONFIG_PATH=/opt/$v/lib/pkgconfig PYTHONPATH=$(cat python) python3 -m spectre_lt.build_native)
+          done
+          sed -i "s/'mmap_disk_io_constructor'/'default_disk_io_constructor'/" ~/tools/trees/2.1_default_writes/spectre_lt/engine.py
+          ! cmp ~/tools/trees/2.1/spectre_lt/engine.py ~/tools/trees/2.1_default_writes/spectre_lt/engine.py
+          python3 -m spectre_lt.build_native  # run.sh builds it too, for the libtorrent of the seeds
+          git rev-parse HEAD > ~/tools/versions.txt
+          sha256sum /opt/2.*/lib/libtorrent-rasterbar.so.2.?.* >> ~/tools/versions.txt
+      - name: Wait until the machine is quiet
+        run: for _ in $(seq 90); do awk '{exit !($1 < 1)}' /proc/loadavg && break; sleep 2; done; cat /proc/loadavg; grep -m1 'model name' /proc/cpuinfo
+      - name: Simulated home line
+        if: matrix.profile != 'public'
         run: |
           mkdir "$RUNNER_TEMP/work"
-          for _ in $(seq 60); do
-            awk -v n="$(nproc)" '{exit !($1 < n / 2)}' /proc/loadavg && break
-            sleep 2
-          done
-          TMPDIR="$RUNNER_TEMP/work" TORRSERVER="$RUNNER_TEMP/TorrServer" \
-            OUT="$GITHUB_WORKSPACE/frames-${{ matrix.profile }}-${{ matrix.pieces }}.json" \
-            bash benchmarks/swarm/run.sh ${{ matrix.profile }} | tee run.log
-          { echo '```'; tail -8 run.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
+          TMPDIR="$RUNNER_TEMP/work" OUT="$GITHUB_WORKSPACE/out" bash benchmarks/swarm/run.sh "$PROFILE" 2>&1 | tee run.log
+      - name: Real peers
+        if: matrix.profile == 'public'
+        run: |
+          t=https://releases.ubuntu.com/26.04/ubuntu-26.04.1-desktop-amd64.iso
+          export OFFSETS='3241204736 1620602368 4861807104 648240947 5834168524'
+          curl -fsSL "$t.torrent" -o ../image.torrent
+          mkdir ../reference; for at in 0 $OFFSETS; do curl -fsSL --retry 3 -r $at-$((at + 4194303)) "$t" -o ../reference/$at; done; ls -l ../reference
+          mkdir -p out/others-public-0.25-$PART
+          bash benchmarks/others/line.sh env IFACE=eth0 WARM=30 OFFSETS="$OFFSETS" python3 benchmarks/others/rounds.py public \
+            ../image.torrent ../reference out/others-public-0.25-$PART/others.json $ROUNDS $PART $OTHERS 2>&1 | tee run.log
+      - name: Keep the versions
+        if: always()
+        run: for d in out/others-*; do cp ~/tools/versions.txt "$d/"; done
       - name: Keep the raw data
         if: always()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         with:
-          name: frames-${{ matrix.profile }}-${{ matrix.pieces }}
+          name: others-${{ matrix.profile }}-${{ matrix.pieces }}-${{ matrix.part }}
           path: |
-            frames-*.json
-            run.log
-
-  loopback:
-    name: Loopback, slow seed on ${{ matrix.slow_ip }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        slow_ip: [127.0.0.1, 127.0.0.2]
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg \
-            g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev
-          curl -fsSL "$TORRSERVER_URL" -o "$RUNNER_TEMP/TorrServer"
-          echo "$TORRSERVER_SHA256  $RUNNER_TEMP/TorrServer" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/TorrServer"
-
-      - name: Measure
-        run: |
-          if [[ -f spectre_lt/build_native.py ]]; then python3 -m spectre_lt.build_native; fi
-          python3 benchmarks/bench_seek.py --runs 3 --fast-mibps 8 --slow-kibps 150 \
-            --slow-ip ${{ matrix.slow_ip }} --torrserver-bin "$RUNNER_TEMP/TorrServer" \
-            --engines 'spectre-lt,spectre-lt (unverified),TorrServer (Responsive),TorrServer (SHA-1 verified)' \
-            --out-json loopback.json | tee run.log
-          { echo '```'; tail -20 run.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Keep the raw data
-        if: always()
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
-        with:
-          name: loopback-${{ matrix.slow_ip }}
-          path: |
-            loopback.json
+            out/
             run.log

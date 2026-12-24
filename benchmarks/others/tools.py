@@ -137,10 +137,14 @@ def multipart(name, data):
 
 
 class Spectre(Tool):
-    options = ()
+    options, tree, library = (), '', ''
+
+    def path_of(self):
+        """Of the trees in TOOLS/trees, each with the module for its own libtorrent."""
+        return f"{TOOLS}/trees/{self.tree}:{(TOOLS / 'trees' / self.tree / 'python').read_text().strip()}" if self.tree else SPECTRE
 
     def start(self):
-        env = dict(SPECTRE_LT_STATE_DIR=self.here / 'state', SPECTRE_LT_DATA_DIR=self.here / 'data', PYTHONPATH=SPECTRE)
+        env = dict(SPECTRE_LT_STATE_DIR=self.here / 'state', SPECTRE_LT_DATA_DIR=self.here / 'data', PYTHONPATH=self.path_of())
         self.run(sys.executable, '-m', 'spectre_lt.daemon', **env)
         sys.path.insert(0, str(SPECTRE))
         from spectre_lt import RpcClient
@@ -149,7 +153,9 @@ class Spectre(Tool):
         while True:
             self.alive()
             try:
-                assert self.rpc.call('health', timeout=2)['native_scheduler'], 'without its native scheduler'
+                health = self.rpc.call('health', timeout=2)
+                assert health['native_scheduler'], 'without its native scheduler'
+                assert not self.library or health['libtorrent'].startswith(self.library), health['libtorrent']
                 break
             except OSError:
                 if time.monotonic() > end:
@@ -436,6 +442,11 @@ ALL = {'spectre-lt': Spectre, 'spectre-lt unverified': SpectreUnverified, 'spect
        'rivulet-engine': Rivulet, 'seedpipe': Seedpipe,
        'webtorrent-cli': WebTorrent, 'peerflix': Peerflix, 'rqbit': Rqbit, 'confluence': Confluence, 'distribyted': Distribyted, 'distribyted, 1 s pause': DistribytedPause, 'BitPlay': BitPlay, 'Torrest': Torrest,
        'Elementum': Elementum, 'Tribler': Tribler, 'webtor': Webtor}
+
+
+for tree, library in (('2.0', '2.0.16'), ('2.1', '2.1.3'), ('2.1 default writes', '2.1.3')):
+    for more, base in (('', Spectre), (' unverified', SpectreUnverified)):
+        ALL[tree + more] = type(tree + more, (base,), dict(tree=tree.replace(' ', '_'), library=library))
 
 
 def received():
