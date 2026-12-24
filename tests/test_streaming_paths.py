@@ -2071,7 +2071,14 @@ class StreamingPaths(unittest.TestCase):
         self.assertEqual((said, self.eng._in_turn, self.eng._held_back), ([False, True], [], []))
 
     def test_fresh_magnet_clears_paused_and_disables_discovery_until_public(self):
+        for tracker, held_back in ('https://tracker.example.org/0123456789abcdef/announce', 8 | 16 | 32), ('udp://tracker.example.org:80', 0):
+            with self.subTest(tracker):
+                self.fresh_magnet(tracker, held_back)
+            self.eng.ledger.delete_owner(HASH)
+
+    def fresh_magnet(self, tracker, held_back):
         self.eng.torrents.clear()
+        self.mt.ti.priv, self.handle.set_flags = lambda: True, Mock()
         flags = SimpleNamespace(paused=1, auto_managed=2, sequential_download=4,
                                 disable_dht=8, disable_lsd=16, disable_pex=32)
         params = SimpleNamespace(flags=3, name='movie')
@@ -2080,15 +2087,16 @@ class StreamingPaths(unittest.TestCase):
         self.eng.session.add_torrent.return_value = self.handle
         self.handle.torrent_file = lambda: self.mt.ti
         self.handle.trackers = self.handle.url_seeds = lambda: []
-        self.mt.ti.priv = lambda: True
         self.eng.select_file = Mock(return_value={'hash': HASH})
         self.eng._request_resume_save = Mock()
         fake.create_torrent = Mock()
         fake.bencode = lambda data: b'torrent'
         with patch.object(engine, 'lt', fake):
-            res = self.eng.claim(magnet='magnet:?xt=urn:btih:' + HASH + '&tr=udp://tracker.example.org:80')
+            params.trackers = [tracker]
+            res = self.eng.claim(magnet=f'magnet:?xt=urn:btih:{HASH}&tr={tracker}')
         self.assertEqual(res['hash'], HASH)
-        self.assertEqual(params.flags, 4 | 8 | 16 | 32)
+        self.assertEqual(params.flags, 4 | held_back)
+        self.handle.set_flags.assert_called_once_with(8 | 16 | 32)  # It has turned out to be private.
 
     def test_a_magnet_link_asks_all_its_trackers_once_it_is_known_to_be_public(self):
         masks = SimpleNamespace(paused=1, auto_managed=2, sequential_download=4, disable_dht=8, disable_lsd=16, disable_pex=32)

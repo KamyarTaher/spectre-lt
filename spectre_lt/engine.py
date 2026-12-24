@@ -174,7 +174,7 @@ def _encode_ranges(pieces):
 
 def _resolve_file_index(ti, file_index=None, file_name=''):
     """The file with this name. Where the name does not settle it, because it occurs twice or libtorrent has
-    changed it, the number does, if there is one."""
+    changed it, the number does, if there is one. Without both it is the film."""
     if ti is None:
         raise ValueError('Torrent metadata not yet available')
     fs = ti.files()
@@ -199,7 +199,7 @@ def _resolve_file_index(ti, file_index=None, file_name=''):
             raise ValueError(f'Ambiguous file_name {file_name!r}; matched: {matches}')
         if number is None:
             raise ValueError(f'File not found in torrent: {file_name!r}')
-    resolved = number or 0
+    resolved = torrent_id.main_file((fs.file_path(i), fs.file_size(i)) for i in range(fs.num_files())) if number is None else number
     if not 0 <= resolved < fs.num_files():
         raise ValueError(f'File index out of range: {resolved}')
     return resolved
@@ -212,8 +212,14 @@ def _tracker_url(alert):
         return str(getattr(alert, 'url', '') or '')
 
 
-def _discovery_mask():
-    """Keep unknown magnet metadata off discovery until confirmed public."""
+def _discovery_mask(trackers=None):
+    """What keeps a private torrent off the DHT and away from everybody who asks there.
+
+    A magnet link does not tell whether its torrent is private. With its trackers, this holds it back when one of their addresses
+    holds a key, by which a private tracker knows its members.
+    """
+    if trackers is not None and not any(map(torrent_id.names_a_key, trackers)):
+        return 0
     return (getattr(lt.torrent_flags, 'disable_dht', 0) | getattr(lt.torrent_flags, 'disable_lsd', 0)
             | getattr(lt.torrent_flags, 'disable_pex', 0))
 
@@ -2513,14 +2519,19 @@ class LtEngine:
                 raw_trackers = torrent_id.trackers(raw)
                 if raw_trackers:
                     self._check_trackers(raw_trackers)
-            if not live_ti.priv() and not self.config.private_only and _discovery_mask():
+            if live_ti.priv():
+                handle.set_flags(_discovery_mask())
+            elif not self.config.private_only and _discovery_mask():
                 handle.unset_flags(_discovery_mask())
                 self._leave_turn(handle, public=True)
             if mt.intent != 'manual':
                 # Validate file selection for both single-file and multi-file magnets before
                 # accepting metadata or scheduling persistence.
                 name = mt.requested_file_name
-                idx = _resolve_file_index(live_ti, mt.requested_file_index if name else mt.primary_file_index, name)
+                number = mt.requested_file_index
+                if number is None and not name:
+                    number = mt.primary_file_index or None  # Of the last run, which asked for it.
+                idx = _resolve_file_index(live_ti, number, name)
                 if live_ti.files().num_files() > 1:
                     selected = [0] * live_ti.files().num_files()
                     selected[idx] = 1
@@ -3713,6 +3724,9 @@ class LtEngine:
         with mt.cond:
             return mt.metadata_dict(file_index=file_index)
 
+    def _magnet_mask(self, trackers):
+        return _discovery_mask() if self.config.private_only else _discovery_mask(trackers)
+
     def _claim_magnet(
         self,
         magnet,
@@ -3765,7 +3779,7 @@ class LtEngine:
             self.ledger.transition(h, ('CLAIMED',), 'LT_ACTIVE')
             params.save_path = str(save_path)
             params.storage_mode = lt.storage_mode_t.storage_mode_sparse
-            params.flags = ((params.flags | lt.torrent_flags.sequential_download | _discovery_mask())
+            params.flags = ((params.flags | lt.torrent_flags.sequential_download | self._magnet_mask(native_trackers))
                             & ~lt.torrent_flags.auto_managed & ~lt.torrent_flags.paused)
             if intent == 'play':
                 self._boost_throttle_if_idle()
@@ -4871,7 +4885,7 @@ class LtEngine:
             if native_trackers:
                 self._check_trackers(native_trackers)
             sp.mkdir(parents=True, exist_ok=True)
-            params.flags |= _discovery_mask()
+            params.flags |= self._magnet_mask(native_trackers)
             params.save_path = str(sp)
             params.storage_mode = lt.storage_mode_t.storage_mode_sparse
             flags = (params.flags | lt.torrent_flags.sequential_download) & ~lt.torrent_flags.auto_managed

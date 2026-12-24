@@ -294,6 +294,38 @@ class RestartTests(unittest.TestCase):
                 self.until(lambda: mt.primary.complete)
                 eng.remove_torrent([self.hash], delete_files=True)
 
+    def test_who_names_no_file_gets_the_film(self):
+        for name, size in ('film.de.srt', 100), ('trailer.mkv', 300_000):  # Both come before it.
+            (self.root / 'seed' / name).write_bytes(b'x' * size)
+        fs = lt.file_storage()
+        lt.add_files(fs, str(self.root / 'seed'))
+        made = lt.create_torrent(fs, piece_size=self.WIDTH)
+        lt.set_piece_hashes(made, str(self.root))
+        raw = lt.bencode(made.generate())
+        names = [fs.file_path(i).rpartition('/')[2] for i in range(fs.num_files())]
+        with self.engine() as eng:
+            told = eng.claim(raw)
+            self.assertEqual(names[told['file_index']], 'film.mkv')
+            self.assertEqual(names[eng.claim(raw, file_index=0)['file_index']], names[0])  # Zero is a number like any other.
+            h = told['hash']
+        for tracker, held_back in ('http://127.0.0.1:1/announce', False), ('http://127.0.0.1:1/0123456789abcdef/announce', True):
+            with self.subTest(tracker), tempfile.TemporaryDirectory() as other:
+                other = Path(other)
+                self.cfg = Config(*(other / name for name in ('state', 'data', 'tmp', 'sock')), port=0, listen_interfaces='127.0.0.1:0',
+                                  network_mode='ethernet', enable_dht=False)
+                with self.engine() as eng:
+                    told = []
+                    claim = threading.Thread(target=lambda eng=eng, told=told, tracker=tracker: told.append(
+                        eng.claim(magnet=f'magnet:?xt=urn:btih:{h}&' + urlencode({'tr': tracker}), metadata_timeout=15)))
+                    claim.start()
+                    self.until(lambda eng=eng: eng._lookup_mt(h))
+                    handle = eng._lookup_mt(h).handle
+                    self.assertEqual(bool(handle.flags() & lt.torrent_flags.disable_dht), held_back)
+                    handle.set_metadata(lt.bencode(lt.bdecode(raw)[b'info']))
+                    claim.join(20)
+                    self.assertEqual([names[row['file_index']] for row in told], ['film.mkv'])
+                    self.assertFalse(handle.flags() & lt.torrent_flags.disable_dht)
+
     def test_a_magnet_link_whose_peers_answer_to_utp_alone(self):
         seed = lt.session({**QUIET, 'enable_incoming_tcp': False})
         seed.add_torrent({'ti': lt.torrent_info(self.raw), 'save_path': str(self.root / 'seed'), 'flags': lt.torrent_flags.seed_mode})

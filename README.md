@@ -280,9 +280,9 @@ vlc "$STREAM_URL"
 ffprobe "$STREAM_URL"
 ```
 
-You can also pass `--magnet "magnet:?xt=urn:btih:...&tr=..."` instead of `--torrent`. Include a tracker or a known peer for metadata bootstrap. Magnet claims suppress DHT, LSD and PEX until metadata confirms a public torrent. Claims check global and per-tracker rejection switches before adding a handle.
+You can also pass `--magnet "magnet:?xt=urn:btih:...&tr=..."` instead of `--torrent`. A link does not say whether its torrent is private. When the address of one of its trackers holds a key, as those of private trackers do, the link stays off DHT, LSD and PEX until its metadata says that it is public. Any other link may ask the DHT from the beginning, so it also opens without a tracker. `SPECTRE_LT_PRIVATE_ONLY=true` keeps all of them off. Claims check global and per-tracker rejection switches before adding a handle.
 
-In a torrent with several files, choose one with `--file-name` or its number, `--file-index`. The name is looked up first. The number decides when two files have that name, or when libtorrent has changed it, as it does with characters that a file system may not take. A name that is not found is an error only without a number.
+In a torrent with several files you get the film: the first video that is at least half as large as the largest. For another file, use `--file-name` or its number, `--file-index`. The name is looked up first. The number decides when two files have that name, or when libtorrent has changed it, as it does with characters that a file system may not take. A name that is not found is an error only without a number.
 
 ### 3. Stream directly from Python with `LtPieceFile`
 
