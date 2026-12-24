@@ -488,7 +488,7 @@ class NativeTests(unittest.TestCase):
         """Jumps about among unfinished pieces, and compares each block that is said to be written with the film.
 
         libtorrent keeps the blocks of all pieces in one buffer, which the module fills anew at each jump. With the
-        binding's get_download_queue() instead, more than 20 blocks were wrong in each of three runs."""
+        binding's get_download_queue() instead, some 1,500 blocks are wrong in each run."""
         # Every eighth block, others in each piece than in the next: so no piece is ever finished, and it shows when one
         # is given the blocks of another.
         ranges = {p: [(p, b, b + 1) for b in range(p % 8, 60, 8)] for p in range(PIECES - 1)}
@@ -505,6 +505,8 @@ class NativeTests(unittest.TestCase):
                     # module looks at all pieces that were not in the order before.
                     self.handle.prioritize_pieces([dice.randrange(2) for _ in range(PIECES)])
                     self.native.read_order(self.handle, [r for p in range(n % 2, PIECES - 1, 2) for r in ranges[p]], 1)
+                    if not n % 4:
+                        self.native.look(self.handle)  # Waits for libtorrent's thread. Or its work piles up for seconds.
             except Exception as exc:
                 errors.append(exc)
 
