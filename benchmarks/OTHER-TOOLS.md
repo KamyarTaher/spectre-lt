@@ -1,19 +1,18 @@
 # spectre-lt beside the other programs that stream torrents
 
-Measured on 2026-12-23 with spectre-lt v0.5.0 and the newest release of every other program. Two scripts count every figure in the tables from the raw data, see [the end](#how-to-repeat-it).
+Measured on 2026-12-24 with spectre-lt v0.5.2 and the newest release of every other program. Two scripts count every figure in the tables from the raw data, see [the end](#how-to-repeat-it).
 
 **In short**, with real peers and on four simulated home lines, against the 17 other rows (15 programs, two of them also with their streaming settings):
 
-- **spectre-lt unverified** is ahead in 978 of 1,008 comparisons, level in 30 and never behind.
-- **spectre-lt with its default settings** is ahead in 893, level in 46 and behind in 69. It checks every piece before it hands over any of it.
-  - 68 of the 69 are against TorrServer and Stremio, which hand over data before they check it. They are ahead with pieces of 4 MiB and more, and at the first 64 KiB of a start with 1 MiB pieces. With 16 MiB pieces the first MiB after a jump takes spectre-lt 3.59 s, TorrServer 2.40 s and Stremio 1.43 s.
-  - The last one is against seedpipe, which checks first as well: with real peers its first 64 KiB after the start came after 0.85 s, ours after 1.41 s. After a jump spectre-lt was ahead of it everywhere.
-  - Against the 13 programs that check first it is ahead in 750 of 768, level in 17 and behind in that one.
-- **Wrong bytes:** in 1 of the 192 unverified reads of spectre-lt with real peers, and in none of the 7,713 other reads of all programs. The likely cause is a peer that sends zeros, see [below](#wrong-bytes).
+- **spectre-lt unverified** is ahead in 995 of 1,008 comparisons, level in 13 and never behind.
+- **spectre-lt with its default settings** is ahead in 893, level in 45 and behind in 70. It checks every piece before it hands over any of it.
+  - All 70 are against TorrServer and Stremio, which hand over data before they check it. They are ahead with pieces of 4 MiB and more, and TorrServer also at the first 64 KiB with 1 MiB pieces. With 16 MiB pieces the first MiB after a jump takes spectre-lt 3.59 s, TorrServer 2.27 s and Stremio 1.46 s.
+  - Against the 13 programs that check first as well it is ahead in 746 of 768, level in 22 and never behind. One of them, distribyted, often gives nothing when a jump comes at once. With a second of silence before each jump it works, and then it was ahead of our default settings in 5 of 36 comparisons, all of them jumps on a simulated line: [see below](#with-a-second-between-hanging-up-and-jumping).
+- **Wrong bytes:** none in the 8,880 reads of all programs that brought data. Unverified reads can still bring some: [see below](#wrong-bytes).
+- **Real peers are not the same everywhere.** In the large series 15 starts of other programs with real peers got no data at all, all of them on seven of the twenty machines (6, 8, 12, 13, 14, 16 and 18). We do not know why. spectre-lt started on all twenty. Without those seven machines it is, unverified, ahead in 980 of 1,008, level in 28 and still never behind.
+- **One start of spectre-lt failed as well**, with default settings and real peers, in the series beside webtor: 1 of its 112 starts with real peers in this comparison.
 
-**0.5.1** came out right after this. In turns with 0.5.0 it was as fast, with real peers (225 viewings per version) and on a simulated home line (200). One figure differs: the Ubuntu image begins with two blocks of zeros, which 0.5.1 holds back until their hash is checked. Its first 64 KiB so came after 1.21 s instead of 1.11 s, unverified.
-
-**0.5.2** starts sooner with real peers. Measured with many more starts, beside seedpipe and TorrServer: [see below](#052-and-051-with-more-starts).
+The day before we had measured the same with 0.5.0: [that page](https://github.com/KamyarTaher/spectre-lt/blob/v0.5.2/benchmarks/OTHER-TOOLS.md), with its raw data. More starts of 0.5.2 beside seedpipe and TorrServer are [further down](#052-and-051-with-more-starts).
 
 ## One table per scene
 
@@ -25,132 +24,171 @@ Seconds from adding the torrent, or from the jump, until the first 64 KiB, 1 MiB
 
 ### Real peers: the Ubuntu 26.04 desktop image, 256 KiB pieces, a line of 40 Mbit/s
 
-4 machines, 16 viewings with each program, five jumps in each.
+20 machines, 20 viewings with each program, five jumps in each.
 
 | Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| spectre-lt | yes | 1.41 / 2.22 | 1.42 / 2.22 | 2.21 / 3.17 | 0.41 / 0.66 | 0.64 / 0.82 | 1.34 / 1.49 | 0 of 16 | 0 of 80 |
-| spectre-lt unverified | no | **1.04** / **2.04** | 1.43 / **2.14** | 2.32 / 3.20 | **0.29** / **0.47** | **0.60** / 0.82 | **1.30** / 1.54 | 0 of 16 | 0 of 80 |
-| TorrServer | no | **1.10** / 5.39 | 1.73 / 7.11 | 2.93 / 9.69 | **0.37** / **0.63** | 0.83 / 1.31 | 1.68 / 2.07 | 0 of 16 | 0 of 80 |
-| TorrServer streaming | no | **0.95** / 2.42 | 1.72 / 3.59 | 2.52 / 4.93 | **0.39** / 0.67 | 0.89 / 1.45 | 1.77 / 2.20 | 0 of 16 | 0 of 80 |
-| Stremio | no | 5.25 / 6.80 | 5.68 / 6.98 | 7.09 / 8.85 | 0.77 / 1.69 | 1.18 / 2.54 | 2.32 / 3.30 | 0 of 16 | 0 of 80 |
-| Stremio ultra fast | no | 4.91 / 6.59 | 7.94 / 9.93 | 10.5 / 14.2 | 1.78 / 2.85 | 2.33 / 3.65 | 5.14 / 8.10 | 0 of 16 | 0 of 80 |
-| stream-server | yes | 17.0 / 29.4 | 23.5 / 39.3 | 37.7 / 57.0 | 11.9 / 23.3 | 14.9 / 25.4 | 19.1 / 35.2 | 1 of 16 | 1 of 80 |
-| rivulet-engine | yes | 4.32 / 9.16 | 5.78 / 9.17 | 7.34 / 33.8 | 2.52 / 4.63 | 4.33 / 12.6 | 9.84 / 22.9 | 0 of 16 | 0 of 80 |
-| seedpipe | yes | **0.85** / **1.50** | **1.11** / **1.63** | **1.94** / **2.59** | 1.40 / 3.94 | 3.43 / 5.07 | 5.33 / 6.72 | 0 of 16 | 0 of 80 |
-| webtorrent-cli | yes | 3.54 / 6.34 | 4.54 / 7.11 | 7.73 / 11.7 | 0.93 / 2.13 | 1.61 / 6.80 | 3.14 / 8.31 | 0 of 16 | 0 of 80 |
-| peerflix | yes | 1.70 / 2.58 | 2.61 / 3.71 | 3.79 / 5.71 | 1.40 / 3.50 | 2.35 / 4.39 | 5.72 / 15.1 | 0 of 16 | 0 of 80 |
-| rqbit | yes | **0.82** / 2.38 | 1.76 / 41.2 | 32.9 / failed | 31.1 / failed | failed / failed | failed / failed | 5 of 16 | 64 of 80 |
-| confluence | yes | 2.76 / 4.47 | 4.53 / 7.28 | 6.24 / 9.07 | 0.47 / 0.77 | 1.56 / 2.29 | 2.73 / 3.79 | 0 of 16 | 0 of 80 |
-| distribyted | yes | 4.35 / 6.92 | 5.28 / 8.51 | 6.70 / 11.5 | 0.85 / failed | 2.25 / failed | 3.86 / failed | 0 of 16 | 36 of 80 |
-| BitPlay | yes | 5.19 / 7.88 | 6.03 / 8.71 | 7.22 / 10.6 | 0.54 / 1.04 | 1.70 / 2.47 | 3.00 / 4.07 | 0 of 16 | 0 of 80 |
-| Torrest | yes | 6.32 / 7.34 | 10.9 / 12.0 | 23.9 / 25.2 | 10.9 / 15.2 | 16.4 / 18.8 | 24.1 / 26.2 | 0 of 16 | 0 of 80 |
-| Elementum | yes | 11.8 / 15.2 | 11.8 / 15.2 | 11.8 / 15.2 | 1.42 / 1.77 | 2.82 / 3.18 | 5.66 / 7.04 | 0 of 16 | 0 of 80 |
-| webtor | yes | 5.33 / 7.84 | 6.25 / 8.33 | 7.02 / 10.0 | 0.92 / 1.86 | 1.73 / 3.28 | 2.91 / 5.21 | 0 of 16 | 0 of 80 |
+| spectre-lt | yes | 1.01 / 1.61 | 1.05 / 1.97 | 1.95 / 2.70 | 0.42 / 0.63 | 0.59 / 0.85 | 1.31 / 1.55 | 0 of 20 | 0 of 100 |
+| spectre-lt unverified | no | **0.67** / **1.23** | **0.86** / **1.56** | **1.79** / **2.36** | **0.25** / **0.52** | **0.53** / **0.78** | **1.29** / **1.50** | 0 of 20 | 0 of 100 |
+| TorrServer | no | 1.13 / 5.51 | 1.96 / 11.1 | 2.84 / 13.1 | **0.38** / 0.67 | 0.85 / 1.48 | 1.58 / 2.34 | 0 of 20 | 0 of 100 |
+| TorrServer streaming | no | 1.50 / 5.76 | 1.51 / 7.39 | 2.58 / 9.78 | 0.42 / 0.85 | 1.00 / 1.88 | 1.95 / 3.28 | 0 of 20 | 0 of 100 |
+| Stremio | no | 5.71 / 12.0 | 6.07 / 12.9 | 7.43 / 14.3 | 0.85 / 4.48 | 1.33 / 4.48 | 2.51 / 5.24 | 2 of 20 | 10 of 100 |
+| Stremio ultra fast | no | 5.96 / 8.32 | 8.40 / 10.6 | 10.5 / 13.2 | 1.59 / 2.39 | 2.04 / 3.10 | 4.10 / 5.99 | 0 of 20 | 0 of 100 |
+| stream-server | yes | 3.42 / 13.0 | 13.8 / 23.3 | 29.6 / 38.5 | 11.5 / 17.8 | 14.3 / 22.8 | 18.0 / 27.1 | 0 of 20 | 0 of 100 |
+| rivulet-engine | yes | 4.45 / 7.31 | 5.12 / 7.31 | 7.24 / 37.6 | 2.48 / 6.21 | 4.73 / 10.4 | 11.5 / 21.5 | 1 of 20 | 0 of 100 |
+| seedpipe | yes | **0.87** / 1.87 | 1.55 / 2.44 | 2.31 / 4.01 | 1.82 / 4.37 | 3.89 / 5.49 | 5.43 / 7.22 | 0 of 20 | 0 of 100 |
+| webtorrent-cli | yes | 4.34 / 10.4 | 6.63 / 10.7 | 10.3 / 19.8 | 1.08 / 5.32 | 1.86 / 7.54 | 3.47 / 10.2 | 1 of 20 | 5 of 100 |
+| peerflix | yes | 1.66 / 4.69 | 2.25 / 6.20 | 3.60 / 33.5 | 1.34 / 3.57 | 2.09 / 5.24 | 5.04 / 12.9 | 1 of 20 | 5 of 100 |
+| rqbit | yes | **0.98** / 24.4 | 1.77 / failed | 24.1 / failed | 29.7 / failed | failed / failed | failed / failed | 8 of 20 | 83 of 100 |
+| confluence | yes | 4.95 / failed | 6.16 / failed | 7.67 / failed | 0.50 / failed | 1.60 / failed | 2.80 / failed | 3 of 20 | 15 of 100 |
+| distribyted | yes | 5.77 / 23.1 | 6.40 / 24.6 | 8.11 / 26.8 | failed / failed | failed / failed | failed / failed | 1 of 20 | 51 of 100 |
+| BitPlay | yes | 7.01 / failed | 8.39 / failed | 9.76 / failed | 0.62 / failed | 1.78 / failed | 3.11 / failed | 5 of 20 | 25 of 100 |
+| Torrest | yes | 6.29 / 7.34 | 10.8 / 12.2 | 22.0 / 25.8 | 10.7 / 16.3 | 15.9 / 19.2 | 24.0 / 27.3 | 0 of 20 | 0 of 100 |
+| Elementum | yes | 10.8 / 14.4 | 10.8 / 14.4 | 10.8 / 14.4 | 1.42 / 1.77 | 2.47 / 3.17 | 5.30 / 7.39 | 0 of 20 | 1 of 100 |
 
 ### Simulated home line, peers that come and go, 256 KiB pieces
 
-3 machines, 12 viewings with each program, five jumps in each.
+6 machines, 12 viewings with each program, five jumps in each.
 
 | Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| spectre-lt | yes | 0.26 / 0.26 | 0.54 / 0.58 | 1.13 / 1.20 | 0.37 / 0.50 | 0.52 / 0.59 | 1.20 / 1.29 | 0 of 12 | 0 of 60 |
-| spectre-lt unverified | no | **0.23** / **0.24** | 0.55 / 0.58 | **1.11** / **1.16** | **0.24** / **0.31** | **0.49** / **0.54** | **1.16** / **1.24** | 0 of 12 | 0 of 60 |
-| TorrServer | no | **0.24** / 0.39 | 0.69 / 0.85 | 1.38 / 1.63 | 0.46 / 0.63 | 0.81 / 1.26 | 1.74 / 2.20 | 0 of 12 | 0 of 60 |
-| TorrServer streaming | no | **0.24** / 0.42 | 0.75 / 1.00 | 1.36 / 1.73 | 0.46 / 0.66 | 0.86 / 1.25 | 1.80 / 2.32 | 0 of 12 | 0 of 60 |
-| Stremio | no | 0.54 / 0.58 | 1.23 / 1.28 | 1.85 / 2.14 | 1.46 / 1.94 | 2.00 / 2.64 | 3.03 / 3.87 | 0 of 12 | 0 of 60 |
-| Stremio ultra fast | no | 0.54 / 0.56 | 1.23 / 1.29 | 1.85 / 2.05 | 1.42 / 2.02 | 2.05 / 2.32 | 2.89 / 3.30 | 0 of 12 | 0 of 60 |
-| stream-server | yes | 3.42 / 7.50 | 6.14 / 11.0 | 10.1 / 20.0 | 6.00 / 11.4 | 8.46 / 16.3 | 9.44 / 19.3 | 0 of 12 | 0 of 60 |
-| rivulet-engine | yes | 1.12 / 1.45 | 1.46 / 1.70 | 3.21 / 16.3 | 1.90 / 4.02 | 7.18 / 11.3 | 9.72 / 16.4 | 0 of 12 | 0 of 60 |
-| seedpipe | yes | 0.72 / 0.76 | 0.93 / 1.22 | 2.05 / 2.25 | 0.59 / 0.94 | 1.03 / 1.67 | 2.21 / 2.55 | 0 of 12 | 0 of 60 |
-| webtorrent-cli | yes | 1.09 / 1.11 | 1.35 / 1.39 | 8.39 / 9.12 | 1.05 / 1.57 | 1.62 / 1.98 | 2.73 / 3.12 | 0 of 12 | 0 of 60 |
-| peerflix | yes | 0.65 / 0.68 | 1.02 / 1.04 | 1.94 / 2.38 | 0.70 / 0.85 | 0.97 / 1.09 | 1.77 / 1.92 | 0 of 12 | 0 of 60 |
-| rqbit | yes | 0.26 / 0.34 | 0.82 / 1.53 | 2.96 / 9.33 | 3.37 / 21.7 | 15.6 / 30.0 | 20.6 / 54.9 | 1 of 12 | 3 of 60 |
-| confluence | yes | 0.31 / 0.34 | 0.83 / 0.95 | 1.96 / 2.10 | 0.39 / 0.65 | 1.04 / 1.25 | 2.06 / 2.56 | 0 of 12 | 0 of 60 |
-| distribyted | yes | 0.50 / 0.55 | 1.05 / 1.12 | 2.34 / 2.80 | failed / failed | failed / failed | failed / failed | 0 of 12 | 31 of 60 |
-| BitPlay | yes | 0.51 / 0.53 | 1.04 / 1.11 | 2.25 / 2.43 | **0.32** / 0.57 | 1.02 / 1.22 | 2.25 / 2.58 | 0 of 12 | 0 of 60 |
-| Torrest | yes | 4.59 / 4.60 | 6.29 / 6.83 | 9.35 / 9.65 | 2.80 / 4.56 | 4.30 / 5.41 | 6.45 / 7.49 | 0 of 12 | 0 of 60 |
-| Elementum | yes | 9.22 / 11.3 | 9.22 / 11.3 | 9.23 / 11.3 | 1.07 / 1.42 | 2.13 / 2.82 | 5.99 / 7.18 | 0 of 12 | 0 of 60 |
-| Tribler | yes | 8.58 / 40.1 | 8.64 / 40.1 | 8.87 / 40.2 | 7.07 / 26.1 | 10.1 / 27.2 | 12.4 / 35.4 | 1 of 12 | 5 of 60 |
-| webtor | yes | 0.41 / 0.45 | 1.07 / 1.22 | 4.01 / 4.60 | 0.93 / 1.62 | 3.89 / 5.61 | 5.98 / 7.22 | 0 of 12 | 0 of 60 |
+| spectre-lt | yes | 0.26 / 0.29 | 0.54 / 0.58 | 1.19 / 1.28 | 0.32 / 0.51 | 0.54 / 0.61 | 1.20 / 1.28 | 0 of 12 | 0 of 60 |
+| spectre-lt unverified | no | **0.23** / **0.24** | 0.54 / **0.56** | **1.12** / **1.13** | **0.25** / **0.34** | **0.48** / **0.54** | **1.16** / **1.22** | 0 of 12 | 0 of 60 |
+| TorrServer | no | 0.27 / 0.43 | 0.71 / 0.81 | 1.31 / 1.48 | 0.47 / 0.63 | 0.83 / 1.22 | 1.61 / 2.02 | 0 of 12 | 0 of 60 |
+| TorrServer streaming | no | **0.23** / 0.40 | 0.60 / 0.86 | 1.40 / 1.82 | 0.47 / 0.58 | 0.87 / 1.45 | 1.76 / 2.36 | 0 of 12 | 0 of 60 |
+| Stremio | no | 0.52 / 0.56 | 1.20 / 1.36 | 1.78 / 1.95 | 1.48 / 1.98 | 2.06 / 2.53 | 2.97 / 3.68 | 0 of 12 | 0 of 60 |
+| Stremio ultra fast | no | 0.52 / 0.58 | 1.20 / 1.30 | 1.77 / 2.02 | 1.43 / 2.06 | 2.03 / 2.33 | 2.98 / 3.61 | 0 of 12 | 0 of 60 |
+| stream-server | yes | 2.44 / 7.47 | 6.15 / 12.2 | 9.90 / 33.3 | 5.49 / 11.1 | 6.83 / 14.7 | 8.11 / 24.6 | 0 of 12 | 0 of 60 |
+| rivulet-engine | yes | 1.29 / 1.88 | 1.41 / 2.04 | 3.13 / 3.51 | 1.97 / 4.24 | 6.82 / 11.2 | 9.08 / 16.3 | 0 of 12 | 0 of 60 |
+| seedpipe | yes | 0.70 / 0.76 | 0.84 / 0.96 | 2.02 / 2.19 | 0.55 / 0.90 | 0.93 / 1.55 | 2.13 / 2.58 | 0 of 12 | 0 of 60 |
+| webtorrent-cli | yes | 0.89 / 1.10 | 1.19 / 1.41 | 8.10 / 8.63 | 1.07 / 1.61 | 1.52 / 1.90 | 2.74 / 3.18 | 0 of 12 | 0 of 60 |
+| peerflix | yes | 0.57 / 0.65 | 0.93 / 1.04 | 1.83 / 2.38 | 0.71 / 0.86 | 0.98 / 1.10 | 1.75 / 1.93 | 0 of 12 | 0 of 60 |
+| rqbit | yes | 0.26 / 0.33 | 0.84 / 1.51 | 3.92 / 30.5 | 3.50 / 18.3 | 13.2 / 31.4 | 25.4 / 55.1 | 1 of 12 | 4 of 60 |
+| confluence | yes | 0.30 / 0.33 | 0.87 / 0.91 | 1.97 / 2.19 | 0.35 / 0.60 | 1.00 / 1.22 | 2.01 / 2.45 | 0 of 12 | 0 of 60 |
+| distribyted | yes | 0.50 / 0.52 | 1.03 / 1.07 | 2.27 / 2.77 | 0.79 / failed | 1.46 / failed | 2.63 / failed | 0 of 12 | 29 of 60 |
+| BitPlay | yes | 0.49 / 0.54 | 0.99 / 1.10 | 2.24 / 2.85 | **0.31** / 0.55 | 1.00 / 1.27 | 2.15 / 2.56 | 0 of 12 | 0 of 60 |
+| Torrest | yes | 4.57 / 5.08 | 6.31 / 6.56 | 8.70 / 9.88 | 3.07 / 5.01 | 4.37 / 5.68 | 6.32 / 7.29 | 0 of 12 | 0 of 60 |
+| Elementum | yes | 10.2 / 11.2 | 10.2 / 11.2 | 10.2 / 11.2 | 1.06 / 1.41 | 2.11 / 2.47 | 5.63 / 7.04 | 0 of 12 | 0 of 60 |
+| Tribler | yes | 10.0 / 15.1 | 10.1 / 15.1 | 10.2 / 15.3 | 7.06 / 17.1 | 9.62 / 17.2 | 11.3 / 19.3 | 0 of 12 | 0 of 60 |
 
 ### Simulated home line, fourteen seeds, 1 MiB pieces
 
-3 machines, 12 viewings with each program, five jumps in each.
+6 machines, 12 viewings with each program, five jumps in each.
 
 | Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| spectre-lt | yes | 0.37 / 0.43 | 0.37 / 0.43 | 1.04 / 1.08 | 0.58 / 0.71 | 0.69 / 0.81 | 1.42 / 1.52 | 0 of 12 | 0 of 60 |
-| spectre-lt unverified | no | **0.20** / **0.21** | 0.39 / 0.43 | 1.07 / 1.11 | **0.26** / **0.35** | **0.48** / **0.52** | **1.17** / **1.23** | 0 of 12 | 0 of 60 |
-| TorrServer | no | **0.27** / **0.35** | 0.46 / 0.56 | 1.36 / 1.71 | **0.56** / 0.73 | 0.89 / 1.13 | 1.62 / 2.04 | 0 of 12 | 0 of 60 |
-| TorrServer streaming | no | **0.16** / **0.38** | 0.47 / 0.66 | 1.41 / 1.98 | **0.57** / 0.80 | 0.89 / 1.14 | 1.64 / 1.95 | 0 of 12 | 0 of 60 |
-| Stremio | no | 0.45 / 0.49 | 0.73 / 0.81 | 2.22 / 2.33 | 1.32 / 1.72 | 1.52 / 2.10 | 2.27 / 2.69 | 0 of 12 | 0 of 60 |
-| Stremio ultra fast | no | 0.44 / 0.45 | 0.71 / 0.73 | 2.20 / 2.22 | 1.33 / 1.37 | 1.50 / 1.53 | 2.19 / 2.23 | 0 of 12 | 0 of 60 |
-| stream-server | yes | 2.08 / 9.26 | 2.08 / 9.26 | 6.58 / 9.40 | 10.3 / 18.4 | 11.1 / 21.6 | 14.2 / 25.6 | 0 of 12 | 0 of 60 |
-| rivulet-engine | yes | 2.11 / 3.59 | 2.11 / 3.59 | 3.57 / 3.90 | 4.36 / 8.83 | 6.74 / 9.60 | 13.6 / 22.5 | 0 of 12 | 0 of 60 |
-| seedpipe | yes | 0.76 / 0.78 | 0.77 / 0.78 | 1.30 / 1.40 | 1.13 / 1.57 | 1.22 / 1.59 | 2.09 / 2.34 | 0 of 12 | 0 of 60 |
-| webtorrent-cli | yes | 1.23 / 1.30 | 1.23 / 1.31 | 2.04 / 2.67 | 1.37 / 1.69 | 1.59 / 1.74 | 2.26 / 2.42 | 0 of 12 | 0 of 60 |
-| peerflix | yes | 0.79 / 0.82 | 0.79 / 0.82 | 1.74 / 1.77 | 0.86 / 1.09 | 1.10 / 1.13 | 1.78 / 1.79 | 0 of 12 | 0 of 60 |
-| rqbit | yes | 1.62 / 2.14 | 1.62 / 2.14 | 4.72 / 7.22 | 10.5 / 26.4 | 13.2 / 26.5 | 17.7 / 27.5 | 0 of 12 | 0 of 60 |
-| confluence | yes | 0.48 / 0.51 | 0.49 / 0.51 | 1.51 / 1.62 | 0.59 / 0.95 | 0.95 / 1.06 | 2.00 / 2.20 | 0 of 12 | 0 of 60 |
-| distribyted | yes | 0.52 / 0.53 | 0.52 / 0.53 | 1.54 / 1.66 | 0.85 / failed | 1.00 / failed | 2.05 / failed | 0 of 12 | 20 of 60 |
-| BitPlay | yes | 0.53 / 0.58 | 0.53 / 0.58 | 1.56 / 1.76 | **0.56** / 0.91 | 0.94 / 1.13 | 2.00 / 2.29 | 0 of 12 | 0 of 60 |
-| Torrest | yes | 6.03 / 6.04 | 6.34 / 6.45 | 9.07 / 9.76 | 3.77 / 5.02 | 4.25 / 5.30 | 4.94 / 6.13 | 0 of 12 | 0 of 60 |
-| Elementum | yes | 8.22 / 9.19 | 8.22 / 9.19 | 8.23 / 9.20 | 1.75 / 2.11 | 1.76 / 2.11 | 3.52 / 3.87 | 0 of 12 | 0 of 60 |
-| Tribler | yes | 8.03 / 10.0 | 8.03 / 10.0 | 8.04 / 10.0 | 8.52 / 23.0 | 8.52 / 23.0 | 10.0 / 23.0 | 0 of 12 | 1 of 60 |
-| webtor | yes | 0.57 / 0.58 | 0.57 / 0.59 | 1.65 / 1.88 | 0.99 / 2.18 | 1.67 / 2.28 | 3.12 / 4.81 | 0 of 12 | 0 of 60 |
+| spectre-lt | yes | 0.37 / 0.42 | 0.37 / 0.42 | 1.05 / 1.09 | 0.58 / 0.74 | 0.72 / 0.82 | 1.41 / 1.57 | 0 of 12 | 0 of 60 |
+| spectre-lt unverified | no | **0.20** / **0.22** | 0.40 / 0.48 | **1.04** / 1.12 | **0.26** / **0.31** | **0.49** / **0.56** | **1.16** / **1.22** | 0 of 12 | 0 of 60 |
+| TorrServer | no | **0.25** / **0.35** | 0.46 / 0.65 | 1.33 / 1.90 | **0.53** / **0.66** | 0.87 / 1.10 | 1.58 / 1.87 | 0 of 12 | 0 of 60 |
+| TorrServer streaming | no | **0.32** / **0.37** | 0.49 / 0.74 | 1.48 / 1.96 | **0.56** / 0.74 | 0.89 / 1.55 | 1.59 / 1.99 | 0 of 12 | 0 of 60 |
+| Stremio | no | 0.42 / 0.45 | 0.71 / 0.73 | 2.20 / 2.24 | 1.31 / 1.68 | 1.52 / 1.92 | 2.35 / 2.78 | 0 of 12 | 0 of 60 |
+| Stremio ultra fast | no | 0.43 / 0.47 | 0.71 / 0.79 | 2.19 / 2.24 | 1.28 / 1.39 | 1.51 / 1.66 | 2.20 / 2.33 | 0 of 12 | 0 of 60 |
+| stream-server | yes | 5.90 / 9.87 | 5.90 / 9.87 | 8.05 / 11.1 | 10.4 / 15.4 | 12.4 / 17.4 | 14.0 / 20.2 | 0 of 12 | 0 of 60 |
+| rivulet-engine | yes | 1.69 / 3.43 | 1.69 / 3.43 | 3.11 / 4.30 | 3.90 / 7.49 | 6.70 / 9.06 | 13.3 / 19.2 | 0 of 12 | 0 of 60 |
+| seedpipe | yes | 0.77 / 0.78 | 0.77 / 0.78 | 1.32 / 1.47 | 1.15 / 1.65 | 1.31 / 1.65 | 2.07 / 2.35 | 0 of 12 | 0 of 60 |
+| webtorrent-cli | yes | 1.14 / 1.27 | 1.14 / 1.27 | 1.97 / 2.85 | 1.32 / 1.64 | 1.56 / 1.81 | 2.23 / 2.56 | 0 of 12 | 0 of 60 |
+| peerflix | yes | 0.75 / 0.95 | 0.75 / 0.95 | 1.70 / 1.75 | 0.83 / 1.10 | 1.10 / 1.13 | 1.78 / 1.80 | 0 of 12 | 0 of 60 |
+| rqbit | yes | 1.23 / 2.49 | 1.23 / 2.49 | 4.53 / 5.80 | 9.84 / 18.3 | 12.9 / 26.5 | 14.7 / 27.2 | 0 of 12 | 0 of 60 |
+| confluence | yes | 0.49 / 0.51 | 0.49 / 0.51 | 1.53 / 1.63 | 0.60 / 0.95 | 0.95 / 1.07 | 1.99 / 2.16 | 0 of 12 | 0 of 60 |
+| distribyted | yes | 0.52 / 0.57 | 0.52 / 0.57 | 1.57 / 1.69 | 0.67 / failed | 0.93 / failed | 2.01 / failed | 0 of 12 | 17 of 60 |
+| BitPlay | yes | 0.53 / 0.54 | 0.53 / 0.55 | 1.59 / 1.71 | 0.58 / 0.88 | 0.95 / 1.10 | 2.01 / 2.25 | 0 of 12 | 0 of 60 |
+| Torrest | yes | 6.02 / 6.03 | 6.27 / 6.46 | 9.38 / 9.56 | 3.52 / 5.02 | 3.78 / 5.25 | 4.82 / 6.10 | 0 of 12 | 0 of 60 |
+| Elementum | yes | 8.19 / 9.18 | 8.19 / 9.18 | 8.20 / 9.19 | 1.41 / 2.10 | 1.76 / 2.11 | 3.17 / 3.87 | 0 of 12 | 0 of 60 |
+| Tribler | yes | 8.03 / 9.02 | 8.03 / 9.02 | 8.04 / 9.03 | 8.01 / 23.0 | 8.01 / 23.0 | 10.0 / 23.0 | 0 of 12 | 0 of 60 |
 
 ### Simulated home line, fourteen seeds, 4 MiB pieces
 
-3 machines, 12 viewings with each program, five jumps in each.
+6 machines, 12 viewings with each program, five jumps in each.
 
 | Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| spectre-lt | yes | 1.02 / 1.04 | 1.02 / 1.04 | 1.02 / 1.04 | 1.01 / 1.17 | 1.03 / 1.82 | 1.92 / 2.12 | 0 of 12 | 0 of 60 |
-| spectre-lt unverified | no | **0.20** / **0.22** | **0.41** / **0.47** | 1.06 / 1.10 | **0.24** / **0.28** | **0.46** / **0.52** | **1.17** / **1.23** | 0 of 12 | 0 of 60 |
-| TorrServer | no | **0.31** / **0.36** | **0.48** / **0.82** | 1.54 / 2.01 | **0.93** / 1.21 | 1.28 / **1.61** | 1.92 / 2.24 | 0 of 12 | 0 of 60 |
-| TorrServer streaming | no | **0.16** / **0.35** | **0.51** / **0.84** | 1.62 / 1.85 | **0.89** / 1.23 | 1.28 / **1.64** | **1.91** / 2.61 | 0 of 12 | 0 of 60 |
-| Stremio | no | **0.42** / **0.46** | **0.65** / **0.69** | 2.13 / 2.16 | 1.28 / 1.48 | 1.46 / 1.83 | 2.31 / 2.69 | 0 of 12 | 0 of 60 |
-| Stremio ultra fast | no | **0.40** / **0.41** | **0.63** / **0.70** | 2.13 / 2.13 | 1.32 / 1.39 | 1.51 / **1.54** | 2.20 / 2.22 | 0 of 12 | 0 of 60 |
-| stream-server | yes | 6.62 / 8.20 | 6.62 / 8.20 | 6.62 / 8.20 | 32.2 / failed | 32.2 / failed | 35.2 / failed | 0 of 12 | 13 of 60 |
-| rivulet-engine | yes | 2.72 / 3.78 | 2.72 / 3.78 | 2.72 / 3.78 | 9.65 / 12.6 | 10.1 / 13.5 | 13.4 / 19.3 | 0 of 12 | 0 of 60 |
-| seedpipe | yes | 1.91 / 2.11 | 1.91 / 2.11 | 1.91 / 2.11 | 2.11 / 2.66 | 2.31 / 2.70 | 2.55 / 2.88 | 0 of 12 | 0 of 60 |
-| webtorrent-cli | yes | 2.01 / 2.78 | 2.01 / 2.78 | 2.02 / 2.78 | 2.03 / 2.20 | 2.06 / 2.86 | 2.86 / 3.16 | 0 of 12 | 0 of 60 |
-| peerflix | yes | 1.73 / 1.75 | 1.74 / 1.75 | 1.74 / 1.75 | 1.51 / 1.56 | 1.52 / 2.43 | 2.41 / 2.46 | 0 of 12 | 0 of 60 |
-| rqbit | yes | 7.89 / 10.4 | 7.89 / 10.4 | 7.90 / 10.4 | 16.3 / 34.1 | 16.8 / 36.0 | 18.9 / 38.1 | 0 of 12 | 0 of 60 |
-| confluence | yes | 1.18 / 1.21 | 1.18 / 1.21 | 1.18 / 1.21 | 1.14 / 1.22 | 1.15 / 2.25 | 2.26 / 2.39 | 0 of 12 | 0 of 60 |
-| distribyted | yes | 1.23 / 1.27 | 1.23 / 1.27 | 1.23 / 1.27 | 1.19 / failed | 1.22 / failed | 2.36 / failed | 0 of 12 | 7 of 60 |
-| BitPlay | yes | 1.20 / 1.22 | 1.20 / 1.23 | 1.20 / 1.23 | 1.15 / 2.10 | 1.21 / 2.24 | 2.27 / 3.26 | 0 of 12 | 0 of 60 |
-| Torrest | yes | 8.52 / 8.52 | 8.64 / 8.65 | 9.00 / 9.06 | 5.01 / 7.01 | 5.41 / 7.13 | 5.99 / 7.89 | 0 of 12 | 0 of 60 |
-| Elementum | yes | 8.19 / 9.21 | 8.19 / 9.21 | 8.20 / 9.22 | 3.15 / 3.85 | 3.16 / 3.86 | 3.52 / 4.57 | 0 of 12 | 0 of 60 |
-| Tribler | yes | 11.0 / 17.0 | 11.0 / 17.0 | 11.0 / 17.0 | 18.0 / 28.0 | 18.0 / 28.0 | 18.0 / 28.0 | 0 of 12 | 1 of 60 |
-| webtor | yes | 1.38 / 1.62 | 1.38 / 1.62 | 1.39 / 1.63 | 3.15 / 5.21 | 3.42 / 5.97 | 5.22 / 7.40 | 0 of 12 | 0 of 60 |
+| spectre-lt | yes | 1.02 / 1.06 | 1.02 / 1.06 | 1.03 / 1.06 | 1.05 / 1.18 | 1.05 / 1.83 | 1.94 / 2.14 | 0 of 12 | 0 of 60 |
+| spectre-lt unverified | no | **0.20** / **0.21** | **0.40** / **0.47** | 1.06 / 1.09 | **0.24** / **0.32** | **0.46** / **0.50** | **1.15** / **1.21** | 0 of 12 | 0 of 60 |
+| TorrServer | no | **0.32** / **0.39** | **0.56** / **0.69** | 1.81 / 2.00 | **0.89** / 1.21 | 1.24 / **1.58** | 1.98 / 2.41 | 0 of 12 | 0 of 60 |
+| TorrServer streaming | no | **0.32** / **0.36** | **0.50** / **0.61** | 1.56 / 2.03 | **0.83** / 1.19 | 1.20 / **1.60** | 2.02 / 2.46 | 0 of 12 | 0 of 60 |
+| Stremio | no | **0.41** / **0.42** | **0.63** / **0.68** | 2.13 / 2.15 | 1.25 / 1.41 | 1.41 / **1.63** | 2.29 / 2.63 | 0 of 12 | 0 of 60 |
+| Stremio ultra fast | no | **0.40** / **0.43** | **0.66** / **0.70** | 2.12 / 2.15 | 1.31 / 1.39 | 1.51 / **1.56** | 2.19 / 2.24 | 0 of 12 | 0 of 60 |
+| stream-server | yes | 6.52 / 7.79 | 6.52 / 7.80 | 6.52 / 7.80 | 30.1 / failed | 30.1 / failed | 39.6 / failed | 0 of 12 | 16 of 60 |
+| rivulet-engine | yes | 2.92 / 5.09 | 2.92 / 5.09 | 2.92 / 5.09 | 9.49 / 13.0 | 9.77 / 14.5 | 13.5 / 20.0 | 0 of 12 | 0 of 60 |
+| seedpipe | yes | 1.94 / 2.04 | 1.94 / 2.04 | 1.94 / 2.04 | 2.00 / 2.54 | 2.33 / 2.62 | 2.52 / 2.88 | 0 of 12 | 0 of 60 |
+| webtorrent-cli | yes | 1.99 / 2.40 | 1.99 / 2.41 | 1.99 / 2.41 | 2.03 / 2.18 | 2.05 / 2.95 | 2.89 / 3.16 | 0 of 12 | 0 of 60 |
+| peerflix | yes | 1.69 / 1.76 | 1.69 / 1.76 | 1.69 / 1.76 | 1.51 / 1.56 | 1.52 / 2.36 | 2.39 / 2.45 | 0 of 12 | 0 of 60 |
+| rqbit | yes | 8.22 / 11.0 | 8.23 / 11.0 | 8.23 / 11.0 | 15.6 / 35.2 | 16.3 / 35.2 | 19.5 / 36.3 | 0 of 12 | 1 of 60 |
+| confluence | yes | 1.19 / 1.28 | 1.19 / 1.28 | 1.19 / 1.28 | 1.14 / 1.21 | 1.16 / 2.29 | 2.28 / 2.36 | 0 of 12 | 0 of 60 |
+| distribyted | yes | 1.23 / 1.28 | 1.23 / 1.28 | 1.23 / 1.28 | 1.19 / failed | 1.25 / failed | 2.34 / failed | 0 of 12 | 7 of 60 |
+| BitPlay | yes | 1.20 / 1.24 | 1.20 / 1.24 | 1.20 / 1.24 | 1.17 / 2.00 | 1.18 / 2.32 | 2.30 / 3.19 | 0 of 12 | 0 of 60 |
+| Torrest | yes | 8.51 / 8.52 | 8.63 / 8.69 | 8.98 / 9.17 | 5.51 / 7.01 | 5.63 / 7.09 | 6.23 / 7.88 | 0 of 12 | 0 of 60 |
+| Elementum | yes | 8.22 / 9.21 | 8.22 / 9.21 | 8.22 / 9.22 | 3.15 / 3.85 | 3.15 / 4.21 | 3.86 / 4.57 | 0 of 12 | 0 of 60 |
+| Tribler | yes | 11.0 / 19.0 | 11.0 / 19.0 | 11.0 / 19.0 | 12.5 / 26.0 | 12.5 / 26.0 | 12.5 / 26.0 | 0 of 12 | 3 of 60 |
 
 ### Simulated home line, fourteen seeds, 16 MiB pieces
 
-3 machines, 12 viewings with each program, five jumps in each.
+6 machines, 12 viewings with each program, five jumps in each.
 
 | Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| spectre-lt | yes | 3.70 / 3.72 | 3.70 / 3.72 | 3.70 / 3.72 | 3.59 / 3.62 | 3.59 / 3.62 | 3.59 / 7.12 | 0 of 12 | 0 of 60 |
-| spectre-lt unverified | no | **0.20** / **0.21** | **0.40** / **0.47** | **1.05** / **1.08** | **0.21** / **0.28** | **0.46** / **0.49** | **1.12** / **1.17** | 0 of 12 | 0 of 60 |
-| TorrServer | no | **0.31** / **0.35** | **0.63** / **0.82** | **1.51** / **1.97** | **1.92** / **3.34** | **2.40** / 3.69 | **3.24** / **4.52** | 0 of 12 | 0 of 60 |
-| TorrServer streaming | no | **0.32** / **0.35** | **0.60** / **0.69** | **1.29** / **1.87** | **1.96** / **3.35** | **2.26** / 3.79 | **2.99** / **4.66** | 0 of 12 | 0 of 60 |
-| Stremio | no | **0.45** / **0.51** | **0.65** / **0.73** | **2.08** / **2.09** | **1.21** / **1.47** | **1.43** / **1.62** | **2.34** / **2.57** | 0 of 12 | 0 of 60 |
-| Stremio ultra fast | no | **0.44** / **0.51** | **0.64** / **0.68** | **2.08** / **2.09** | **1.26** / **1.37** | **1.52** / **1.53** | **2.20** / **2.22** | 0 of 12 | 0 of 60 |
-| stream-server | yes | 31.0 / 43.1 | 31.0 / 43.1 | 31.1 / 43.1 | 17.8 / failed | 17.8 / failed | 49.1 / failed | 1 of 12 | 29 of 60 |
-| rivulet-engine | yes | 9.63 / 12.2 | 9.64 / 12.2 | 9.64 / 12.2 | 14.4 / 18.0 | 14.4 / 18.0 | 15.4 / 21.6 | 0 of 12 | 0 of 60 |
-| seedpipe | yes | 5.29 / 5.74 | 5.29 / 5.74 | 5.30 / 5.74 | 4.57 / 5.39 | 4.57 / 5.39 | 4.60 / 8.08 | 0 of 12 | 0 of 60 |
-| webtorrent-cli | yes | 4.79 / 5.18 | 4.79 / 5.18 | 4.80 / 5.18 | 4.74 / 4.93 | 4.74 / 4.93 | 4.78 / 8.22 | 0 of 12 | 0 of 60 |
-| peerflix | yes | 4.31 / 4.34 | 4.31 / 4.34 | 4.31 / 4.34 | 4.14 / 4.22 | 4.14 / 4.22 | 4.15 / 7.71 | 0 of 12 | 0 of 60 |
-| rqbit | yes | 37.2 / 51.9 | 37.2 / 51.9 | 37.2 / 51.9 | 43.4 / failed | 43.4 / failed | 45.4 / failed | 0 of 12 | 16 of 60 |
-| confluence | yes | 4.08 / 4.15 | 4.08 / 4.15 | 4.08 / 4.16 | 3.96 / 4.03 | 3.96 / 4.03 | 3.98 / 7.96 | 0 of 12 | 0 of 60 |
-| distribyted | yes | 4.24 / 4.32 | 4.25 / 4.32 | 4.25 / 4.32 | 4.18 / 4.27 | 4.18 / 4.27 | 4.21 / 8.35 | 0 of 12 | 0 of 60 |
-| BitPlay | yes | 4.08 / 4.13 | 4.08 / 4.14 | 4.08 / 4.14 | 3.96 / 4.05 | 3.96 / 4.05 | 3.98 / 7.94 | 0 of 12 | 0 of 60 |
-| Torrest | yes | 15.5 / 15.5 | 15.6 / 15.6 | 15.7 / 15.8 | 8.01 / 10.0 | 8.04 / 10.0 | 8.17 / 10.6 | 0 of 12 | 0 of 60 |
-| Elementum | yes | 16.2 / 17.2 | 16.2 / 17.2 | 16.2 / 17.2 | 11.2 / 11.9 | 11.2 / 11.9 | 11.2 / 12.3 | 0 of 12 | 0 of 60 |
-| Tribler | yes | 50.6 / 56.1 | 50.6 / 56.1 | 50.6 / 56.1 | 24.0 / 28.0 | 24.0 / 28.0 | 24.0 / 28.0 | 1 of 12 | 5 of 60 |
-| webtor | yes | 5.06 / 6.14 | 5.06 / 6.14 | 5.06 / 6.15 | 7.95 / 11.8 | 7.95 / 11.8 | 8.41 / 14.3 | 0 of 12 | 0 of 60 |
+| spectre-lt | yes | 3.68 / 3.71 | 3.68 / 3.71 | 3.69 / 3.71 | 3.59 / 3.62 | 3.59 / 3.62 | 3.60 / 7.13 | 0 of 12 | 0 of 60 |
+| spectre-lt unverified | no | **0.20** / **0.21** | **0.40** / **0.48** | **1.06** / **1.08** | **0.23** / **0.28** | **0.43** / **0.49** | **1.12** / **1.18** | 0 of 12 | 0 of 60 |
+| TorrServer | no | **0.34** / **0.39** | **0.50** / **0.85** | **1.41** / **2.03** | **1.98** / **3.43** | **2.27** / 3.80 | **3.00** / **4.50** | 0 of 12 | 0 of 60 |
+| TorrServer streaming | no | **0.33** / **0.35** | **0.47** / **0.77** | **1.51** / **2.10** | **1.93** / **3.37** | **2.24** / 3.79 | **2.93** / **4.53** | 0 of 12 | 0 of 60 |
+| Stremio | no | **0.46** / **0.47** | **0.63** / **0.69** | **2.08** / **2.19** | **1.24** / **1.45** | **1.46** / **1.68** | **2.29** / **2.72** | 0 of 12 | 0 of 60 |
+| Stremio ultra fast | no | **0.44** / **0.48** | **0.65** / **0.68** | **2.07** / **2.09** | **1.27** / **1.37** | **1.51** / **1.53** | **2.20** / **2.22** | 0 of 12 | 0 of 60 |
+| stream-server | yes | 22.9 / failed | 22.9 / failed | 22.9 / failed | 50.9 / failed | 50.9 / failed | 53.9 / failed | 2 of 12 | 27 of 60 |
+| rivulet-engine | yes | 9.41 / 13.7 | 9.41 / 13.7 | 9.42 / 13.7 | 13.8 / 17.8 | 13.8 / 17.8 | 14.1 / 21.2 | 0 of 12 | 0 of 60 |
+| seedpipe | yes | 5.54 / 5.92 | 5.54 / 5.92 | 5.54 / 5.92 | 4.47 / 5.36 | 4.47 / 5.36 | 4.47 / 8.06 | 0 of 12 | 0 of 60 |
+| webtorrent-cli | yes | 4.83 / 5.36 | 4.83 / 5.36 | 4.84 / 5.36 | 4.74 / 4.91 | 4.74 / 4.91 | 4.79 / 8.32 | 0 of 12 | 0 of 60 |
+| peerflix | yes | 4.30 / 4.38 | 4.30 / 4.38 | 4.30 / 4.38 | 4.15 / 4.22 | 4.15 / 4.22 | 4.18 / 7.71 | 0 of 12 | 0 of 60 |
+| rqbit | yes | 34.9 / 44.4 | 34.9 / 44.4 | 34.9 / 44.4 | 46.9 / failed | 46.9 / failed | 48.8 / failed | 0 of 12 | 16 of 60 |
+| confluence | yes | 4.07 / 4.15 | 4.07 / 4.15 | 4.07 / 4.15 | 3.94 / 4.03 | 3.94 / 4.03 | 3.96 / 7.93 | 0 of 12 | 0 of 60 |
+| distribyted | yes | 4.25 / 4.35 | 4.25 / 4.35 | 4.25 / 4.36 | 4.20 / 4.39 | 4.20 / 4.39 | 4.22 / 8.38 | 0 of 12 | 0 of 60 |
+| BitPlay | yes | 4.11 / 4.16 | 4.11 / 4.16 | 4.11 / 4.16 | 3.92 / 4.00 | 3.93 / 4.00 | 3.95 / 7.84 | 0 of 12 | 0 of 60 |
+| Torrest | yes | 15.5 / 15.5 | 15.6 / 15.6 | 15.7 / 15.8 | 7.51 / 9.01 | 7.56 / 9.05 | 7.78 / 10.3 | 0 of 12 | 0 of 60 |
+| Elementum | yes | 16.2 / 17.2 | 16.2 / 17.2 | 16.2 / 17.2 | 11.2 / 13.3 | 11.2 / 13.3 | 11.2 / 14.4 | 0 of 12 | 0 of 60 |
+| Tribler | yes | 49.6 / 59.1 | 49.6 / 59.1 | 49.6 / 59.1 | 25.0 / 28.0 | 25.0 / 28.0 | 25.0 / 28.0 | 1 of 12 | 5 of 60 |
+
+### webtor, on machines of its own
+
+In the large series webtor did not start, because our script still asked for the image of its last release. So it was measured again a little later on the same day, in turns with spectre-lt on 22 other machines. It is compared only with the spectre-lt of those machines, and that spectre-lt counts nowhere else.
+
+Real peers: the Ubuntu 26.04 desktop image, 256 KiB pieces, a line of 40 Mbit/s, 20 viewings with each:
+
+| Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt | yes | 0.76 / 1.14 | 0.91 / 1.33 | 1.72 / 2.20 | 0.41 / 0.70 | 0.61 / 0.85 | 1.31 / 1.54 | 1 of 20 | 5 of 100 |
+| spectre-lt unverified | no | 0.79 / 1.16 | 0.92 / **1.17** | **1.70** / **2.00** | **0.27** / **0.48** | **0.56** / **0.78** | **1.27** / **1.41** | 0 of 20 | 0 of 100 |
+| webtor | yes | 6.03 / failed | 7.15 / failed | 8.17 / failed | 1.13 / failed | 2.13 / failed | 3.91 / failed | 3 of 20 | 15 of 100 |
+
+Simulated home line, peers that come and go, 256 KiB pieces, 12 viewings with each:
+
+| Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt | yes | 0.26 / 0.30 | 0.54 / 0.58 | 1.13 / 1.27 | 0.34 / 0.53 | 0.54 / 0.61 | 1.21 / 1.27 | 0 of 12 | 0 of 60 |
+| spectre-lt unverified | no | **0.23** / **0.24** | **0.53** / **0.57** | **1.12** / **1.23** | **0.25** / **0.31** | **0.48** / **0.54** | **1.17** / **1.22** | 0 of 12 | 0 of 60 |
+| webtor | yes | 0.39 / 0.46 | 1.06 / 1.26 | 4.37 / 4.86 | 1.01 / 1.67 | 4.10 / 5.67 | 5.70 / 7.39 | 0 of 12 | 0 of 60 |
+
+Simulated home line, fourteen seeds, 1 MiB pieces, 12 viewings with each:
+
+| Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt | yes | 0.37 / 0.47 | 0.38 / 0.47 | 1.05 / 1.13 | 0.56 / 0.70 | 0.69 / 0.80 | 1.40 / 1.52 | 0 of 12 | 0 of 60 |
+| spectre-lt unverified | no | **0.20** / **0.21** | 0.39 / **0.46** | **1.04** / **1.09** | **0.25** / **0.31** | **0.48** / **0.53** | **1.16** / **1.21** | 0 of 12 | 0 of 60 |
+| webtor | yes | 0.57 / 0.63 | 0.57 / 0.63 | 1.64 / 1.80 | 1.10 / 2.31 | 1.79 / 2.40 | 3.49 / 4.79 | 0 of 12 | 0 of 60 |
+
+Simulated home line, fourteen seeds, 4 MiB pieces, 12 viewings with each:
+
+| Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt | yes | 1.02 / 1.04 | 1.02 / 1.04 | 1.02 / 1.04 | 1.02 / 1.19 | 1.02 / 1.83 | 1.92 / 2.14 | 0 of 12 | 0 of 60 |
+| spectre-lt unverified | no | **0.20** / **0.21** | **0.39** / **0.48** | 1.06 / 1.10 | **0.25** / **0.30** | **0.46** / **0.52** | **1.15** / **1.22** | 0 of 12 | 0 of 60 |
+| webtor | yes | 1.31 / 1.58 | 1.31 / 1.58 | 1.31 / 1.58 | 2.85 / 4.68 | 3.36 / 5.10 | 4.50 / 7.22 | 0 of 12 | 0 of 60 |
+
+Simulated home line, fourteen seeds, 16 MiB pieces, 12 viewings with each:
+
+| Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| spectre-lt | yes | 3.68 / 3.72 | 3.68 / 3.72 | 3.68 / 3.73 | 3.59 / 3.64 | 3.59 / 3.64 | 3.60 / 7.11 | 0 of 12 | 0 of 60 |
+| spectre-lt unverified | no | **0.19** / **0.21** | **0.40** / **0.46** | **1.06** / **1.07** | **0.23** / **0.28** | **0.44** / **0.49** | **1.13** / **1.20** | 0 of 12 | 0 of 60 |
+| webtor | yes | 5.44 / 6.85 | 5.44 / 6.86 | 5.45 / 6.86 | 8.01 / 12.1 | 8.01 / 12.1 | 8.24 / 15.1 | 0 of 12 | 0 of 60 |
 
 ### With a second between hanging up and jumping
 
@@ -160,33 +198,33 @@ Real peers: the Ubuntu 26.04 desktop image, 256 KiB pieces, a line of 40 Mbit/s,
 
 | Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| spectre-lt | yes | 1.22 / 2.03 | 1.45 / 2.03 | 2.29 / 3.18 | 0.31 / 0.53 | 0.62 / 0.82 | 1.29 / 1.51 | 0 of 16 | 0 of 80 |
-| spectre-lt unverified | no | **1.02** / **1.57** | **1.11** / **1.79** | **2.02** / **2.90** | **0.15** / **0.36** | **0.58** / **0.78** | **1.22** / **1.50** | 0 of 16 | 0 of 80 |
-| distribyted | yes | 4.83 / 5.59 | 5.85 / 7.46 | 7.35 / 9.62 | 0.48 / 0.87 | 1.86 / 2.29 | 3.54 / 4.54 | 0 of 16 | 0 of 80 |
+| spectre-lt | yes | 0.84 / 1.55 | 0.96 / 1.65 | 1.76 / 2.66 | 0.28 / 0.53 | 0.58 / 0.70 | 1.25 / 1.45 | 0 of 16 | 0 of 80 |
+| spectre-lt unverified | no | 0.85 / **1.48** | **0.90** / 1.77 | **1.75** / 2.84 | **0.12** / **0.28** | **0.53** / **0.66** | **1.15** / **1.27** | 0 of 16 | 0 of 80 |
+| distribyted | yes | 5.34 / 6.84 | 6.50 / 7.79 | 8.03 / 10.2 | 0.42 / 0.81 | 1.57 / 2.22 | 2.83 / 4.04 | 0 of 16 | 0 of 80 |
 
 Simulated home line, peers that come and go, 256 KiB pieces, 12 viewings with each:
 
 | Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| spectre-lt | yes | 0.29 / 0.66 | 0.62 / 0.98 | 1.19 / 1.52 | 0.26 / 0.44 | 0.47 / 0.56 | 1.13 / 1.23 | 0 of 12 | 0 of 60 |
-| spectre-lt unverified | no | 0.30 / **0.51** | **0.61** / **0.86** | 1.19 / **1.41** | **0.17** / **0.30** | **0.44** / **0.51** | **1.12** / **1.22** | 0 of 12 | 0 of 60 |
-| distribyted | yes | 0.50 / **0.53** | 1.07 / 1.13 | 2.28 / 2.54 | **0.21** / **0.42** | 0.84 / 1.01 | 2.01 / 2.40 | 0 of 12 | 0 of 60 |
+| spectre-lt | yes | 0.25 / 0.29 | 0.51 / 0.58 | 1.14 / 1.27 | 0.27 / 0.47 | 0.47 / 0.56 | 1.14 / 1.20 | 0 of 12 | 0 of 60 |
+| spectre-lt unverified | no | **0.23** / **0.24** | **0.49** / **0.56** | **1.10** / **1.15** | **0.15** / **0.27** | **0.42** / **0.48** | **1.10** / **1.16** | 0 of 12 | 0 of 60 |
+| distribyted | yes | 0.50 / 0.57 | 1.04 / 1.13 | 2.34 / 2.41 | **0.21** / **0.41** | 0.84 / 1.00 | 2.05 / 2.41 | 0 of 12 | 0 of 60 |
 
 Simulated home line, fourteen seeds, 1 MiB pieces, 12 viewings with each:
 
 | Program | checks first | Start, 64 KiB | Start, 1 MiB | Start, 4 MiB | Jump, 64 KiB | Jump, 1 MiB | Jump, 4 MiB | failed starts | failed jumps |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| spectre-lt | yes | 0.37 / 0.43 | 0.37 / 0.43 | 1.05 / 1.07 | 0.50 / 0.70 | 0.67 / 0.78 | 1.40 / 1.46 | 0 of 12 | 0 of 60 |
-| spectre-lt unverified | no | **0.20** / **0.21** | 0.38 / 0.48 | **1.04** / **1.06** | **0.18** / **0.22** | **0.42** / **0.46** | **1.14** / **1.20** | 0 of 12 | 0 of 60 |
-| distribyted | yes | 0.53 / 0.56 | 0.53 / 0.56 | 1.62 / 1.69 | **0.34** / **0.68** | 0.69 / **0.71** | 1.78 / 1.86 | 0 of 12 | 0 of 60 |
+| spectre-lt | yes | 0.37 / 0.44 | 0.37 / 0.44 | 1.05 / 1.10 | 0.51 / 0.75 | 0.65 / 0.78 | 1.39 / 1.48 | 0 of 12 | 0 of 60 |
+| spectre-lt unverified | no | **0.20** / **0.21** | 0.37 / **0.43** | 1.05 / 1.10 | **0.18** / **0.21** | **0.44** / **0.49** | **1.13** / **1.18** | 0 of 12 | 0 of 60 |
+| distribyted | yes | 0.51 / 0.52 | 0.51 / 0.52 | 1.60 / 1.67 | **0.33** / **0.68** | 0.68 / **0.70** | 1.76 / 1.86 | 0 of 12 | 0 of 60 |
 
 ### Wrong bytes
 
-- spectre-lt unverified, real peers: 1 of 96 reads
+None in any of the 8,880 reads that brought data, 1,056 of them unverified ones of spectre-lt, 336 with real peers.
 
-With the 96 unverified reads of the table with a pause, that is 1 of 192 with real peers. It is what reading before the check can bring. To find the cause we repeated this viewing 1,384 times on twelve machines and noted the sender of every block. 31 of 8,304 unverified reads were wrong, with the native scheduler and without it. Each wrong block was a whole one of 16 KiB, all zeros, and its piece failed its hash right afterwards. On each machine one single peer had sent all of them. A small client without libtorrent and without our code then asked that peer again: it sent zeros for all 95 wrong blocks and for 93 others of the same pieces, while other peers sent the right data for them. So that peer offers data which its file does not hold. The read in this table itself can no longer be examined, because only "wrong" had been noted for it. In a later run of 0.5.0 three more reads were wrong, all at the very same place of the image, so it probably came from the same peer.
+Reading before the check can bring them all the same. In the series with 0.5.0 it was 1 of 192 unverified reads with real peers. To find the cause we repeated this viewing 1,384 times on twelve machines and noted the sender of every block. 31 of 8,304 unverified reads were wrong, with the native scheduler and without it. Each wrong block was a whole one of 16 KiB, all zeros, and its piece failed its hash right afterwards. On each machine one single peer had sent all of them. A small client without libtorrent and without our code then asked that peer again: it sent zeros for all 95 wrong blocks and for 93 others of the same pieces, while other peers sent the right data for them. So that peer offers data which its file does not hold.
 
-Verified reads, the default of spectre-lt, never hand over such a block. Since 0.5.1 a block of zeros waits for its hash in unverified reads too. The other programs with "no" under "checks first" had no wrong read here, but they take the same risk.
+Verified reads, the default of spectre-lt, never hand over such a block. In unverified reads a block of zeros now waits for its hash, or for a second peer that sends the same. A block that its peer has broken off in the middle waits too, [see below](#broken-blocks). A peer that sends other wrong data can still reach an unverified reader. The other programs with "no" under "checks first" had no wrong read here, but they take the same risk.
 
 ## Ahead, level or behind
 
@@ -194,248 +232,219 @@ One comparison is one scene, start or jump, one of the three amounts, median or 
 
 | Program | checks before it hands over | against spectre-lt (default): ahead, level, behind | against spectre-lt --unverified: ahead, level, behind |
 | --- | --- | ---: | ---: |
-| TorrServer | no | 30, 12, 18 | 51, 9, 0 |
-| TorrServer streaming | no | 28, 15, 17 | 50, 10, 0 |
-| Stremio | no | 42, 2, 16 | 60, 0, 0 |
-| Stremio ultra fast | no | 42, 1, 17 | 60, 0, 0 |
+| TorrServer | no | 32, 8, 20 | 56, 4, 0 |
+| TorrServer streaming | no | 29, 14, 17 | 56, 4, 0 |
+| Stremio | no | 43, 1, 16 | 60, 0, 0 |
+| Stremio ultra fast | no | 43, 0, 17 | 60, 0, 0 |
 | stream-server | yes | 60, 0, 0 | 60, 0, 0 |
 | rivulet-engine | yes | 60, 0, 0 | 60, 0, 0 |
-| seedpipe | yes | 54, 5, 1 | 54, 6, 0 |
+| seedpipe | yes | 56, 4, 0 | 58, 2, 0 |
 | webtorrent-cli | yes | 60, 0, 0 | 60, 0, 0 |
-| peerflix | yes | 58, 2, 0 | 60, 0, 0 |
-| rqbit | yes | 56, 4, 0 | 56, 4, 0 |
-| confluence | yes | 56, 4, 0 | 60, 0, 0 |
+| peerflix | yes | 60, 0, 0 | 60, 0, 0 |
+| rqbit | yes | 56, 4, 0 | 58, 2, 0 |
+| confluence | yes | 55, 5, 0 | 59, 1, 0 |
 | distribyted | yes | 60, 0, 0 | 60, 0, 0 |
-| BitPlay | yes | 58, 2, 0 | 59, 1, 0 |
+| BitPlay | yes | 57, 3, 0 | 60, 0, 0 |
 | Torrest | yes | 60, 0, 0 | 60, 0, 0 |
 | Elementum | yes | 60, 0, 0 | 60, 0, 0 |
 | Tribler | yes | 48, 0, 0 | 48, 0, 0 |
-| webtor | yes | 60, 0, 0 | 60, 0, 0 |
-| distribyted, 1 s pause | yes | 29, 4, 3 | 35, 1, 0 |
+| webtor | yes | 54, 6, 0 | 60, 0, 0 |
+| distribyted, 1 s pause | yes | 30, 1, 5 | 36, 0, 0 |
 
-### Where spectre-lt is behind: 72
+### Where spectre-lt is behind: 75
 
-**spectre-lt against TorrServer** (18)
+**spectre-lt against TorrServer** (20)
 
-- home line, 1 MiB pieces, start, first 64 KiB, median: 0.37 against 0.27 s
-- home line, 1 MiB pieces, start, first 64 KiB, slowest tenth: 0.43 against 0.35 s
-- home line, 4 MiB pieces, start, first 64 KiB, median: 1.02 against 0.31 s
-- home line, 4 MiB pieces, start, first 64 KiB, slowest tenth: 1.04 against 0.36 s
-- home line, 4 MiB pieces, start, first 1 MiB, median: 1.02 against 0.48 s
-- home line, 4 MiB pieces, start, first 1 MiB, slowest tenth: 1.04 against 0.82 s
-- home line, 4 MiB pieces, jump, first 64 KiB, median: 1.01 against 0.93 s
-- home line, 16 MiB pieces, start, first 64 KiB, median: 3.70 against 0.31 s
-- home line, 16 MiB pieces, start, first 64 KiB, slowest tenth: 3.72 against 0.35 s
-- home line, 16 MiB pieces, start, first 1 MiB, median: 3.70 against 0.63 s
-- home line, 16 MiB pieces, start, first 1 MiB, slowest tenth: 3.72 against 0.82 s
-- home line, 16 MiB pieces, start, first 4 MiB, median: 3.70 against 1.51 s
-- home line, 16 MiB pieces, start, first 4 MiB, slowest tenth: 3.72 against 1.97 s
-- home line, 16 MiB pieces, jump, first 64 KiB, median: 3.59 against 1.92 s
-- home line, 16 MiB pieces, jump, first 64 KiB, slowest tenth: 3.62 against 3.34 s
-- home line, 16 MiB pieces, jump, first 1 MiB, median: 3.59 against 2.40 s
-- home line, 16 MiB pieces, jump, first 4 MiB, median: 3.59 against 3.24 s
-- home line, 16 MiB pieces, jump, first 4 MiB, slowest tenth: 7.12 against 4.52 s
+- home line, 1 MiB pieces, start, first 64 KiB, median: 0.37 against 0.25 s
+- home line, 1 MiB pieces, jump, first 64 KiB, median: 0.58 against 0.53 s
+- home line, 1 MiB pieces, jump, first 64 KiB, slowest tenth: 0.74 against 0.66 s
+- home line, 4 MiB pieces, start, first 64 KiB, median: 1.02 against 0.32 s
+- home line, 4 MiB pieces, start, first 64 KiB, slowest tenth: 1.06 against 0.39 s
+- home line, 4 MiB pieces, start, first 1 MiB, median: 1.02 against 0.56 s
+- home line, 4 MiB pieces, start, first 1 MiB, slowest tenth: 1.06 against 0.69 s
+- home line, 4 MiB pieces, jump, first 64 KiB, median: 1.05 against 0.89 s
+- home line, 4 MiB pieces, jump, first 1 MiB, slowest tenth: 1.83 against 1.58 s
+- home line, 16 MiB pieces, start, first 64 KiB, median: 3.68 against 0.34 s
+- home line, 16 MiB pieces, start, first 64 KiB, slowest tenth: 3.71 against 0.39 s
+- home line, 16 MiB pieces, start, first 1 MiB, median: 3.68 against 0.50 s
+- home line, 16 MiB pieces, start, first 1 MiB, slowest tenth: 3.71 against 0.85 s
+- home line, 16 MiB pieces, start, first 4 MiB, median: 3.69 against 1.41 s
+- home line, 16 MiB pieces, start, first 4 MiB, slowest tenth: 3.71 against 2.03 s
+- home line, 16 MiB pieces, jump, first 64 KiB, median: 3.59 against 1.98 s
+- home line, 16 MiB pieces, jump, first 64 KiB, slowest tenth: 3.62 against 3.43 s
+- home line, 16 MiB pieces, jump, first 1 MiB, median: 3.59 against 2.27 s
+- home line, 16 MiB pieces, jump, first 4 MiB, median: 3.60 against 3.00 s
+- home line, 16 MiB pieces, jump, first 4 MiB, slowest tenth: 7.13 against 4.50 s
 
 **spectre-lt against TorrServer streaming** (17)
 
-- home line, 1 MiB pieces, start, first 64 KiB, median: 0.37 against 0.16 s
-- home line, 4 MiB pieces, start, first 64 KiB, median: 1.02 against 0.16 s
-- home line, 4 MiB pieces, start, first 64 KiB, slowest tenth: 1.04 against 0.35 s
-- home line, 4 MiB pieces, start, first 1 MiB, median: 1.02 against 0.51 s
-- home line, 4 MiB pieces, start, first 1 MiB, slowest tenth: 1.04 against 0.84 s
-- home line, 4 MiB pieces, jump, first 64 KiB, median: 1.01 against 0.89 s
-- home line, 16 MiB pieces, start, first 64 KiB, median: 3.70 against 0.32 s
-- home line, 16 MiB pieces, start, first 64 KiB, slowest tenth: 3.72 against 0.35 s
-- home line, 16 MiB pieces, start, first 1 MiB, median: 3.70 against 0.60 s
-- home line, 16 MiB pieces, start, first 1 MiB, slowest tenth: 3.72 against 0.69 s
-- home line, 16 MiB pieces, start, first 4 MiB, median: 3.70 against 1.29 s
-- home line, 16 MiB pieces, start, first 4 MiB, slowest tenth: 3.72 against 1.87 s
-- home line, 16 MiB pieces, jump, first 64 KiB, median: 3.59 against 1.96 s
-- home line, 16 MiB pieces, jump, first 64 KiB, slowest tenth: 3.62 against 3.35 s
-- home line, 16 MiB pieces, jump, first 1 MiB, median: 3.59 against 2.26 s
-- home line, 16 MiB pieces, jump, first 4 MiB, median: 3.59 against 2.99 s
-- home line, 16 MiB pieces, jump, first 4 MiB, slowest tenth: 7.12 against 4.66 s
+- home line, 1 MiB pieces, start, first 64 KiB, median: 0.37 against 0.32 s
+- home line, 4 MiB pieces, start, first 64 KiB, median: 1.02 against 0.32 s
+- home line, 4 MiB pieces, start, first 64 KiB, slowest tenth: 1.06 against 0.36 s
+- home line, 4 MiB pieces, start, first 1 MiB, median: 1.02 against 0.50 s
+- home line, 4 MiB pieces, start, first 1 MiB, slowest tenth: 1.06 against 0.61 s
+- home line, 4 MiB pieces, jump, first 64 KiB, median: 1.05 against 0.83 s
+- home line, 16 MiB pieces, start, first 64 KiB, median: 3.68 against 0.33 s
+- home line, 16 MiB pieces, start, first 64 KiB, slowest tenth: 3.71 against 0.35 s
+- home line, 16 MiB pieces, start, first 1 MiB, median: 3.68 against 0.47 s
+- home line, 16 MiB pieces, start, first 1 MiB, slowest tenth: 3.71 against 0.77 s
+- home line, 16 MiB pieces, start, first 4 MiB, median: 3.69 against 1.51 s
+- home line, 16 MiB pieces, start, first 4 MiB, slowest tenth: 3.71 against 2.10 s
+- home line, 16 MiB pieces, jump, first 64 KiB, median: 3.59 against 1.93 s
+- home line, 16 MiB pieces, jump, first 64 KiB, slowest tenth: 3.62 against 3.37 s
+- home line, 16 MiB pieces, jump, first 1 MiB, median: 3.59 against 2.24 s
+- home line, 16 MiB pieces, jump, first 4 MiB, median: 3.60 against 2.93 s
+- home line, 16 MiB pieces, jump, first 4 MiB, slowest tenth: 7.13 against 4.53 s
 
 **spectre-lt against Stremio** (16)
 
-- home line, 4 MiB pieces, start, first 64 KiB, median: 1.02 against 0.42 s
-- home line, 4 MiB pieces, start, first 64 KiB, slowest tenth: 1.04 against 0.46 s
-- home line, 4 MiB pieces, start, first 1 MiB, median: 1.02 against 0.65 s
-- home line, 4 MiB pieces, start, first 1 MiB, slowest tenth: 1.04 against 0.69 s
-- home line, 16 MiB pieces, start, first 64 KiB, median: 3.70 against 0.45 s
-- home line, 16 MiB pieces, start, first 64 KiB, slowest tenth: 3.72 against 0.51 s
-- home line, 16 MiB pieces, start, first 1 MiB, median: 3.70 against 0.65 s
-- home line, 16 MiB pieces, start, first 1 MiB, slowest tenth: 3.72 against 0.73 s
-- home line, 16 MiB pieces, start, first 4 MiB, median: 3.70 against 2.08 s
-- home line, 16 MiB pieces, start, first 4 MiB, slowest tenth: 3.72 against 2.09 s
-- home line, 16 MiB pieces, jump, first 64 KiB, median: 3.59 against 1.21 s
-- home line, 16 MiB pieces, jump, first 64 KiB, slowest tenth: 3.62 against 1.47 s
-- home line, 16 MiB pieces, jump, first 1 MiB, median: 3.59 against 1.43 s
-- home line, 16 MiB pieces, jump, first 1 MiB, slowest tenth: 3.62 against 1.62 s
-- home line, 16 MiB pieces, jump, first 4 MiB, median: 3.59 against 2.34 s
-- home line, 16 MiB pieces, jump, first 4 MiB, slowest tenth: 7.12 against 2.57 s
+- home line, 4 MiB pieces, start, first 64 KiB, median: 1.02 against 0.41 s
+- home line, 4 MiB pieces, start, first 64 KiB, slowest tenth: 1.06 against 0.42 s
+- home line, 4 MiB pieces, start, first 1 MiB, median: 1.02 against 0.63 s
+- home line, 4 MiB pieces, start, first 1 MiB, slowest tenth: 1.06 against 0.68 s
+- home line, 16 MiB pieces, start, first 64 KiB, median: 3.68 against 0.46 s
+- home line, 16 MiB pieces, start, first 64 KiB, slowest tenth: 3.71 against 0.47 s
+- home line, 16 MiB pieces, start, first 1 MiB, median: 3.68 against 0.63 s
+- home line, 16 MiB pieces, start, first 1 MiB, slowest tenth: 3.71 against 0.69 s
+- home line, 16 MiB pieces, start, first 4 MiB, median: 3.69 against 2.08 s
+- home line, 16 MiB pieces, start, first 4 MiB, slowest tenth: 3.71 against 2.19 s
+- home line, 16 MiB pieces, jump, first 64 KiB, median: 3.59 against 1.24 s
+- home line, 16 MiB pieces, jump, first 64 KiB, slowest tenth: 3.62 against 1.45 s
+- home line, 16 MiB pieces, jump, first 1 MiB, median: 3.59 against 1.46 s
+- home line, 16 MiB pieces, jump, first 1 MiB, slowest tenth: 3.62 against 1.68 s
+- home line, 16 MiB pieces, jump, first 4 MiB, median: 3.60 against 2.29 s
+- home line, 16 MiB pieces, jump, first 4 MiB, slowest tenth: 7.13 against 2.72 s
 
 **spectre-lt against Stremio ultra fast** (17)
 
 - home line, 4 MiB pieces, start, first 64 KiB, median: 1.02 against 0.40 s
-- home line, 4 MiB pieces, start, first 64 KiB, slowest tenth: 1.04 against 0.41 s
-- home line, 4 MiB pieces, start, first 1 MiB, median: 1.02 against 0.63 s
-- home line, 4 MiB pieces, start, first 1 MiB, slowest tenth: 1.04 against 0.70 s
-- home line, 4 MiB pieces, jump, first 1 MiB, slowest tenth: 1.82 against 1.54 s
-- home line, 16 MiB pieces, start, first 64 KiB, median: 3.70 against 0.44 s
-- home line, 16 MiB pieces, start, first 64 KiB, slowest tenth: 3.72 against 0.51 s
-- home line, 16 MiB pieces, start, first 1 MiB, median: 3.70 against 0.64 s
-- home line, 16 MiB pieces, start, first 1 MiB, slowest tenth: 3.72 against 0.68 s
-- home line, 16 MiB pieces, start, first 4 MiB, median: 3.70 against 2.08 s
-- home line, 16 MiB pieces, start, first 4 MiB, slowest tenth: 3.72 against 2.09 s
-- home line, 16 MiB pieces, jump, first 64 KiB, median: 3.59 against 1.26 s
+- home line, 4 MiB pieces, start, first 64 KiB, slowest tenth: 1.06 against 0.43 s
+- home line, 4 MiB pieces, start, first 1 MiB, median: 1.02 against 0.66 s
+- home line, 4 MiB pieces, start, first 1 MiB, slowest tenth: 1.06 against 0.70 s
+- home line, 4 MiB pieces, jump, first 1 MiB, slowest tenth: 1.83 against 1.56 s
+- home line, 16 MiB pieces, start, first 64 KiB, median: 3.68 against 0.44 s
+- home line, 16 MiB pieces, start, first 64 KiB, slowest tenth: 3.71 against 0.48 s
+- home line, 16 MiB pieces, start, first 1 MiB, median: 3.68 against 0.65 s
+- home line, 16 MiB pieces, start, first 1 MiB, slowest tenth: 3.71 against 0.68 s
+- home line, 16 MiB pieces, start, first 4 MiB, median: 3.69 against 2.07 s
+- home line, 16 MiB pieces, start, first 4 MiB, slowest tenth: 3.71 against 2.09 s
+- home line, 16 MiB pieces, jump, first 64 KiB, median: 3.59 against 1.27 s
 - home line, 16 MiB pieces, jump, first 64 KiB, slowest tenth: 3.62 against 1.37 s
-- home line, 16 MiB pieces, jump, first 1 MiB, median: 3.59 against 1.52 s
+- home line, 16 MiB pieces, jump, first 1 MiB, median: 3.59 against 1.51 s
 - home line, 16 MiB pieces, jump, first 1 MiB, slowest tenth: 3.62 against 1.53 s
-- home line, 16 MiB pieces, jump, first 4 MiB, median: 3.59 against 2.20 s
-- home line, 16 MiB pieces, jump, first 4 MiB, slowest tenth: 7.12 against 2.22 s
+- home line, 16 MiB pieces, jump, first 4 MiB, median: 3.60 against 2.20 s
+- home line, 16 MiB pieces, jump, first 4 MiB, slowest tenth: 7.13 against 2.22 s
 
-**spectre-lt against seedpipe** (1)
+**spectre-lt against distribyted, 1 s pause** (5)
 
-- real peers, start, first 64 KiB, median: 1.41 against 0.85 s
+- peers that come and go, jump, first 64 KiB, median: 0.27 against 0.21 s
+- peers that come and go, jump, first 64 KiB, slowest tenth: 0.47 against 0.41 s
+- home line, 1 MiB pieces, jump, first 64 KiB, median: 0.51 against 0.33 s
+- home line, 1 MiB pieces, jump, first 64 KiB, slowest tenth: 0.75 against 0.68 s
+- home line, 1 MiB pieces, jump, first 1 MiB, slowest tenth: 0.78 against 0.70 s
 
-**spectre-lt against distribyted, 1 s pause** (3)
+<details><summary>Where spectre-lt is level: 59</summary>
 
-- peers that come and go, jump, first 64 KiB, median: 0.26 against 0.21 s
-- home line, 1 MiB pieces, jump, first 64 KiB, median: 0.50 against 0.34 s
-- home line, 1 MiB pieces, jump, first 1 MiB, slowest tenth: 0.78 against 0.71 s
+**spectre-lt against TorrServer** (8)
 
-<details><summary>Where spectre-lt is level: 82</summary>
+- real peers, start, first 64 KiB, median: 1.01 against 1.13 s
+- real peers, jump, first 64 KiB, median: 0.42 against 0.38 s
+- real peers, jump, first 64 KiB, slowest tenth: 0.63 against 0.67 s
+- peers that come and go, start, first 64 KiB, median: 0.26 against 0.27 s
+- peers that come and go, start, first 4 MiB, median: 1.19 against 1.31 s
+- home line, 1 MiB pieces, start, first 64 KiB, slowest tenth: 0.42 against 0.35 s
+- home line, 4 MiB pieces, jump, first 64 KiB, slowest tenth: 1.18 against 1.21 s
+- home line, 4 MiB pieces, jump, first 4 MiB, median: 1.94 against 1.98 s
 
-**spectre-lt against TorrServer** (12)
+**spectre-lt against TorrServer streaming** (14)
 
-- real peers, start, first 64 KiB, median: 1.41 against 1.10 s
-- real peers, start, first 64 KiB, slowest tenth: 2.22 against 5.39 s
-- real peers, start, first 1 MiB, median: 1.42 against 1.73 s
-- real peers, start, first 4 MiB, median: 2.21 against 2.93 s
-- real peers, jump, first 64 KiB, median: 0.41 against 0.37 s
-- real peers, jump, first 64 KiB, slowest tenth: 0.66 against 0.63 s
-- peers that come and go, start, first 64 KiB, median: 0.26 against 0.24 s
-- peers that come and go, start, first 64 KiB, slowest tenth: 0.26 against 0.39 s
+- real peers, start, first 64 KiB, median: 1.01 against 1.50 s
+- real peers, start, first 1 MiB, median: 1.05 against 1.51 s
+- real peers, start, first 4 MiB, median: 1.95 against 2.58 s
+- real peers, jump, first 64 KiB, median: 0.42 against 0.42 s
+- real peers, jump, first 64 KiB, slowest tenth: 0.63 against 0.85 s
+- peers that come and go, start, first 64 KiB, median: 0.26 against 0.23 s
+- peers that come and go, start, first 64 KiB, slowest tenth: 0.29 against 0.40 s
+- peers that come and go, start, first 1 MiB, median: 0.54 against 0.60 s
+- home line, 1 MiB pieces, start, first 64 KiB, slowest tenth: 0.42 against 0.37 s
 - home line, 1 MiB pieces, jump, first 64 KiB, median: 0.58 against 0.56 s
-- home line, 1 MiB pieces, jump, first 64 KiB, slowest tenth: 0.71 against 0.73 s
-- home line, 4 MiB pieces, jump, first 1 MiB, slowest tenth: 1.82 against 1.61 s
-- home line, 4 MiB pieces, jump, first 4 MiB, median: 1.92 against 1.92 s
+- home line, 1 MiB pieces, jump, first 64 KiB, slowest tenth: 0.74 against 0.74 s
+- home line, 4 MiB pieces, jump, first 64 KiB, slowest tenth: 1.18 against 1.19 s
+- home line, 4 MiB pieces, jump, first 1 MiB, slowest tenth: 1.83 against 1.60 s
+- home line, 4 MiB pieces, jump, first 4 MiB, median: 1.94 against 2.02 s
 
-**spectre-lt against TorrServer streaming** (15)
+**spectre-lt against Stremio** (1)
 
-- real peers, start, first 64 KiB, median: 1.41 against 0.95 s
-- real peers, start, first 64 KiB, slowest tenth: 2.22 against 2.42 s
-- real peers, start, first 1 MiB, median: 1.42 against 1.72 s
-- real peers, start, first 1 MiB, slowest tenth: 2.22 against 3.59 s
-- real peers, start, first 4 MiB, median: 2.21 against 2.52 s
-- real peers, start, first 4 MiB, slowest tenth: 3.17 against 4.93 s
-- real peers, jump, first 64 KiB, median: 0.41 against 0.39 s
-- real peers, jump, first 64 KiB, slowest tenth: 0.66 against 0.67 s
-- peers that come and go, start, first 64 KiB, median: 0.26 against 0.24 s
-- peers that come and go, start, first 64 KiB, slowest tenth: 0.26 against 0.42 s
-- home line, 1 MiB pieces, start, first 64 KiB, slowest tenth: 0.43 against 0.38 s
-- home line, 1 MiB pieces, jump, first 64 KiB, median: 0.58 against 0.57 s
-- home line, 4 MiB pieces, jump, first 64 KiB, slowest tenth: 1.17 against 1.23 s
-- home line, 4 MiB pieces, jump, first 1 MiB, slowest tenth: 1.82 against 1.64 s
-- home line, 4 MiB pieces, jump, first 4 MiB, median: 1.92 against 1.91 s
+- home line, 4 MiB pieces, jump, first 1 MiB, slowest tenth: 1.83 against 1.63 s
 
-**spectre-lt against Stremio** (2)
+**spectre-lt against seedpipe** (4)
 
-- home line, 1 MiB pieces, start, first 64 KiB, slowest tenth: 0.43 against 0.49 s
-- home line, 4 MiB pieces, jump, first 1 MiB, slowest tenth: 1.82 against 1.83 s
-
-**spectre-lt against Stremio ultra fast** (1)
-
-- home line, 1 MiB pieces, start, first 64 KiB, slowest tenth: 0.43 against 0.45 s
-
-**spectre-lt against seedpipe** (5)
-
-- real peers, start, first 64 KiB, slowest tenth: 2.22 against 1.50 s
-- real peers, start, first 1 MiB, median: 1.42 against 1.11 s
-- real peers, start, first 1 MiB, slowest tenth: 2.22 against 1.63 s
-- real peers, start, first 4 MiB, median: 2.21 against 1.94 s
-- real peers, start, first 4 MiB, slowest tenth: 3.17 against 2.59 s
-
-**spectre-lt against peerflix** (2)
-
-- real peers, start, first 64 KiB, median: 1.41 against 1.70 s
-- real peers, start, first 64 KiB, slowest tenth: 2.22 against 2.58 s
+- real peers, start, first 64 KiB, median: 1.01 against 0.87 s
+- real peers, start, first 64 KiB, slowest tenth: 1.61 against 1.87 s
+- real peers, start, first 4 MiB, median: 1.95 against 2.31 s
+- real peers, start, first 4 MiB, slowest tenth: 2.70 against 4.01 s
 
 **spectre-lt against rqbit** (4)
 
-- real peers, start, first 64 KiB, median: 1.41 against 0.82 s
-- real peers, start, first 64 KiB, slowest tenth: 2.22 against 2.38 s
-- real peers, start, first 1 MiB, median: 1.42 against 1.76 s
+- real peers, start, first 64 KiB, median: 1.01 against 0.98 s
+- real peers, start, first 1 MiB, median: 1.05 against 1.77 s
 - peers that come and go, start, first 64 KiB, median: 0.26 against 0.26 s
+- peers that come and go, start, first 64 KiB, slowest tenth: 0.29 against 0.33 s
 
-**spectre-lt against confluence** (4)
+**spectre-lt against confluence** (5)
 
-- real peers, jump, first 64 KiB, median: 0.41 against 0.47 s
-- real peers, jump, first 64 KiB, slowest tenth: 0.66 against 0.77 s
-- peers that come and go, jump, first 64 KiB, median: 0.37 against 0.39 s
-- home line, 1 MiB pieces, jump, first 64 KiB, median: 0.58 against 0.59 s
+- real peers, jump, first 64 KiB, median: 0.42 against 0.50 s
+- peers that come and go, jump, first 64 KiB, median: 0.32 against 0.35 s
+- peers that come and go, jump, first 64 KiB, slowest tenth: 0.51 against 0.60 s
+- home line, 1 MiB pieces, jump, first 64 KiB, median: 0.58 against 0.60 s
+- home line, 4 MiB pieces, jump, first 64 KiB, slowest tenth: 1.18 against 1.21 s
 
-**spectre-lt against BitPlay** (2)
+**spectre-lt against BitPlay** (3)
 
-- peers that come and go, jump, first 64 KiB, median: 0.37 against 0.32 s
-- home line, 1 MiB pieces, jump, first 64 KiB, median: 0.58 against 0.56 s
+- peers that come and go, jump, first 64 KiB, median: 0.32 against 0.31 s
+- peers that come and go, jump, first 64 KiB, slowest tenth: 0.51 against 0.55 s
+- home line, 1 MiB pieces, jump, first 64 KiB, median: 0.58 against 0.58 s
 
-**spectre-lt against distribyted, 1 s pause** (4)
+**spectre-lt against webtor** (6)
 
-- peers that come and go, start, first 64 KiB, slowest tenth: 0.66 against 0.53 s
-- peers that come and go, jump, first 64 KiB, slowest tenth: 0.44 against 0.42 s
-- home line, 1 MiB pieces, jump, first 64 KiB, slowest tenth: 0.70 against 0.68 s
-- home line, 1 MiB pieces, jump, first 1 MiB, median: 0.67 against 0.69 s
+- real peers, start, first 64 KiB, slowest tenth: 1.14 against 60.00 s
+- real peers, start, first 1 MiB, slowest tenth: 1.33 against 60.00 s
+- real peers, start, first 4 MiB, slowest tenth: 2.20 against 60.00 s
+- real peers, jump, first 64 KiB, slowest tenth: 0.70 against 60.00 s
+- real peers, jump, first 1 MiB, slowest tenth: 0.85 against 60.00 s
+- real peers, jump, first 4 MiB, slowest tenth: 1.54 against 60.00 s
 
-**spectre-lt unverified against TorrServer** (9)
+**spectre-lt against distribyted, 1 s pause** (1)
 
-- real peers, start, first 64 KiB, median: 1.04 against 1.10 s
-- real peers, start, first 64 KiB, slowest tenth: 2.04 against 5.39 s
-- real peers, start, first 1 MiB, median: 1.43 against 1.73 s
-- real peers, start, first 4 MiB, median: 2.32 against 2.93 s
-- real peers, jump, first 64 KiB, median: 0.29 against 0.37 s
-- peers that come and go, start, first 64 KiB, median: 0.23 against 0.24 s
-- peers that come and go, start, first 64 KiB, slowest tenth: 0.24 against 0.39 s
-- home line, 1 MiB pieces, start, first 64 KiB, median: 0.20 against 0.27 s
-- home line, 4 MiB pieces, start, first 64 KiB, median: 0.20 against 0.31 s
+- home line, 1 MiB pieces, jump, first 1 MiB, median: 0.65 against 0.68 s
 
-**spectre-lt unverified against TorrServer streaming** (10)
+**spectre-lt unverified against TorrServer** (4)
 
-- real peers, start, first 64 KiB, median: 1.04 against 0.95 s
-- real peers, start, first 64 KiB, slowest tenth: 2.04 against 2.42 s
-- real peers, start, first 1 MiB, median: 1.43 against 1.72 s
-- real peers, start, first 4 MiB, median: 2.32 against 2.52 s
-- real peers, start, first 4 MiB, slowest tenth: 3.20 against 4.93 s
-- peers that come and go, start, first 64 KiB, median: 0.23 against 0.24 s
-- peers that come and go, start, first 64 KiB, slowest tenth: 0.24 against 0.42 s
-- home line, 1 MiB pieces, start, first 64 KiB, median: 0.20 against 0.16 s
-- home line, 4 MiB pieces, start, first 64 KiB, median: 0.20 against 0.16 s
-- home line, 16 MiB pieces, start, first 64 KiB, median: 0.20 against 0.32 s
+- real peers, start, first 64 KiB, median: 0.67 against 1.13 s
+- home line, 1 MiB pieces, start, first 64 KiB, median: 0.20 against 0.25 s
+- home line, 1 MiB pieces, start, first 1 MiB, slowest tenth: 0.48 against 0.65 s
+- home line, 16 MiB pieces, start, first 64 KiB, median: 0.20 against 0.34 s
 
-**spectre-lt unverified against seedpipe** (6)
+**spectre-lt unverified against TorrServer streaming** (4)
 
-- real peers, start, first 64 KiB, median: 1.04 against 0.85 s
-- real peers, start, first 64 KiB, slowest tenth: 2.04 against 1.50 s
-- real peers, start, first 1 MiB, median: 1.43 against 1.11 s
-- real peers, start, first 1 MiB, slowest tenth: 2.14 against 1.63 s
-- real peers, start, first 4 MiB, median: 2.32 against 1.94 s
-- real peers, start, first 4 MiB, slowest tenth: 3.20 against 2.59 s
+- peers that come and go, start, first 64 KiB, median: 0.23 against 0.23 s
+- peers that come and go, start, first 64 KiB, slowest tenth: 0.24 against 0.40 s
+- peers that come and go, start, first 1 MiB, median: 0.54 against 0.60 s
+- home line, 1 MiB pieces, start, first 64 KiB, median: 0.20 against 0.32 s
 
-**spectre-lt unverified against rqbit** (4)
+**spectre-lt unverified against seedpipe** (2)
 
-- real peers, start, first 64 KiB, median: 1.04 against 0.82 s
-- real peers, start, first 64 KiB, slowest tenth: 2.04 against 2.38 s
-- real peers, start, first 1 MiB, median: 1.43 against 1.76 s
+- real peers, start, first 64 KiB, median: 0.67 against 0.87 s
+- real peers, start, first 64 KiB, slowest tenth: 1.23 against 1.87 s
+
+**spectre-lt unverified against rqbit** (2)
+
+- real peers, start, first 64 KiB, median: 0.67 against 0.98 s
 - peers that come and go, start, first 64 KiB, median: 0.23 against 0.26 s
 
-**spectre-lt unverified against BitPlay** (1)
+**spectre-lt unverified against confluence** (1)
 
-- peers that come and go, jump, first 64 KiB, median: 0.24 against 0.32 s
-
-**spectre-lt unverified against distribyted, 1 s pause** (1)
-
-- peers that come and go, start, first 64 KiB, slowest tenth: 0.51 against 0.53 s
+- home line, 1 MiB pieces, start, first 1 MiB, slowest tenth: 0.48 against 0.51 s
 
 </details>
 
@@ -443,27 +452,34 @@ One comparison is one scene, start or jump, one of the three amounts, median or 
 
 Reads that did not get their 4 MiB within 60 seconds. After a start without any data no jump was tried, and its five jumps count as failed in the tables.
 
-- stream-server, real peers: 1 start with the first MiB but not all four, 1 jump with the first MiB but not all four
-- rqbit, real peers: 28 jumps with no data at all, 32 jumps with 64 KiB but not the first MiB, 4 starts with the first MiB but not all four, 4 jumps with the first MiB but not all four, 1 start with 64 KiB but not the first MiB
-- distribyted, real peers: 36 jumps with no data at all
-- rqbit, peers that come and go: 1 start with the first MiB but not all four, 2 jumps with the first MiB but not all four, 1 jump with 64 KiB but not the first MiB
-- distribyted, peers that come and go: 31 jumps with no data at all
-- Tribler, peers that come and go: 1 start with no data at all
-- distribyted, home line, 1 MiB pieces: 20 jumps with no data at all
-- Tribler, home line, 1 MiB pieces: 1 jump with no data at all
-- stream-server, home line, 4 MiB pieces: 12 jumps with no data at all, 1 jump with the first MiB but not all four
+- Stremio, real peers: 2 starts with no data at all
+- rivulet-engine, real peers: 1 start with the first MiB but not all four
+- webtorrent-cli, real peers: 1 start with no data at all
+- peerflix, real peers: 1 start with no data at all
+- rqbit, real peers: 28 jumps with no data at all, 36 jumps with 64 KiB but not the first MiB, 9 jumps with the first MiB but not all four, 5 starts with the first MiB but not all four, 2 starts with no data at all, 1 start with 64 KiB but not the first MiB
+- confluence, real peers: 3 starts with no data at all
+- distribyted, real peers: 46 jumps with no data at all, 1 start without the metadata
+- BitPlay, real peers: 5 starts without the metadata
+- Elementum, real peers: 1 jump with 64 KiB but not the first MiB
+- spectre-lt (beside webtor), real peers: 1 start with no data at all
+- webtor, real peers: 3 starts with no data at all
+- rqbit, peers that come and go: 1 jump with 64 KiB but not the first MiB, 3 jumps with the first MiB but not all four, 1 start with the first MiB but not all four
+- distribyted, peers that come and go: 29 jumps with no data at all
+- distribyted, home line, 1 MiB pieces: 17 jumps with no data at all
+- stream-server, home line, 4 MiB pieces: 2 jumps with the first MiB but not all four, 14 jumps with no data at all
+- rqbit, home line, 4 MiB pieces: 1 jump with no data at all
 - distribyted, home line, 4 MiB pieces: 7 jumps with no data at all
-- Tribler, home line, 4 MiB pieces: 1 jump with no data at all
-- stream-server, home line, 16 MiB pieces: 20 jumps with no data at all, 4 jumps with the first MiB but not all four, 1 start with no data at all
-- rqbit, home line, 16 MiB pieces: 12 jumps with no data at all, 4 jumps with the first MiB but not all four
+- Tribler, home line, 4 MiB pieces: 3 jumps with no data at all
+- stream-server, home line, 16 MiB pieces: 15 jumps with no data at all, 2 jumps with the first MiB but not all four, 2 starts with no data at all
+- rqbit, home line, 16 MiB pieces: 14 jumps with no data at all, 2 jumps with the first MiB but not all four
 - Tribler, home line, 16 MiB pieces: 1 start with no data at all
 
 ## The programs
 
 | Program | Version | Released | Licence | Checks a piece before it hands it over | Note |
 | --- | --- | --- | --- | --- | --- |
-| spectre-lt | 0.5.0 | 2026-12-23 | MIT | yes | default settings |
-| spectre-lt unverified | 0.5.0 | 2026-12-23 | MIT | no | `--unverified` |
+| spectre-lt | 0.5.2 | 2026-12-24 | MIT | yes | default settings |
+| spectre-lt unverified | 0.5.2 | 2026-12-24 | MIT | no | `--unverified` |
 | TorrServer | MatriX.152 | 2026-11-27 | GPL-3.0 | no |  |
 | TorrServer streaming | MatriX.152 | 2026-11-27 | GPL-3.0 | no | the preset "streaming" of its makers |
 | Stremio | server 4.24.0 | 2026-12-17 | closed | no | the server of the desktop app and of the Docker image, with the Node.js of that image |
@@ -478,9 +494,9 @@ Reads that did not get their 4 MiB within 60 seconds. After a start without any 
 | distribyted | 0.15.0 | 2026-01-17 | GPL-3.0 | yes | takes magnet links only while it runs, so it first asks the peers for the metadata |
 | BitPlay | 1.1.0 | 2026-08-14 | MIT | yes | takes magnet links only, as above |
 | Torrest | 0.0.8 | 2025-05-07 | MIT | yes | read at once. Its Kodi add-on waits for 20 MiB first |
-| Elementum | 0.1.120 | 2026-12-13 | MIT | yes | gives out the address only after it has buffered |
+| Elementum | 0.1.121 | 2026-12-23 | MIT | yes | gives out the address only after it has buffered |
 | Tribler | 8.4.3 | 2026-06-18 | GPL-3.0 | yes | without its anonymous network, which it uses by default |
-| webtor | self-hosted 2.2.3 | 2026-11-26 | MIT | yes | the address that its add-on for Stremio gives to the player |
+| webtor | self-hosted 2.2.4 | 2026-12-23 | MIT | yes | the address that its add-on for Stremio gives to the player |
 
 ### How each one was started, and what was changed
 
@@ -504,7 +520,7 @@ Reads that did not get their 4 MiB within 60 seconds. After a start without any 
 | Torrest | `torrest --port 8080 --settings <file>` | `POST /add/torrent`, `PUT .../files/0/download`, `/torrents/<hash>/files/0/serve` | nothing | |
 | Elementum | `elementum -localHost=127.0.0.1 -localPort=65220 -disableParentProcessWatcher` and its folders | `POST /api/playback` with the .torrent, then the address it gives out | `-disableParentProcessWatcher`, because no Kodi is running. Its session is asked for its state every 10 s, as its clients do, or it closes after a minute | |
 | Tribler | `run_tribler.py -s` from its sources, with Python 3.13 | `PUT /api/downloads?anon_hops=0` with the .torrent, `/api/downloads/<hash>/stream/0` | `anon_hops=0`, without its anonymous network, which is slower by design. In the lab `dht_readiness_timeout` 0, or it would wait 30 s for a DHT that is not there | real peers: there it looks up other people's torrents by itself |
-| webtor | its image `ghcr.io/webtor-io/self-hosted:2.2.3` with podman | `POST /api/v1/resource` with the .torrent, then the address of the export "download", which its Stremio add-on uses as well | in the lab `ALLOW_LOCAL_NETWORKS=true`, because the tracker is in a local network | |
+| webtor | its image `ghcr.io/webtor-io/self-hosted:2.2.4` with podman | `POST /api/v1/resource` with the .torrent, then the address of the export "download", which its Stremio add-on uses as well | in the lab `ALLOW_LOCAL_NETWORKS=true`, because the tracker is in a local network | |
 
 "Nothing" means the defaults. Addresses, ports and folders were set where a program needs them, so that it listens on the local address only and writes into a folder of its own. We looked for settings that the makers offer for streaming and found one for TorrServer and one for Stremio. Both are measured as rows of their own.
 
@@ -516,7 +532,7 @@ Reads that did not get their 4 MiB within 60 seconds. After a start without any 
 - Between two programs every peer in the lab drops the connections of the last one. Before we did that, WebTorrent sometimes started half a minute late, but only after two programs that had left connections open.
 - The bytes that arrived are compared with the film, up to the 4 MiB.
 - **Simulated home line:** the lab of `benchmarks/swarm`, 40 Mbit/s with 100 ms of buffer and fourteen peers. The torrent is a public one here, because some programs take magnet links only, and peers give no metadata for private torrents. There is no internet and so no DHT.
-- **Real peers:** the Ubuntu 26.04 desktop image, behind a line of 40 Mbit/s with 100 ms of buffer.
+- **Real peers:** the Ubuntu 26.04 desktop image, behind a line of 40 Mbit/s with 100 ms of buffer. Twenty machines with one viewing of each program, because each machine is another place on the internet.
 - Only legal files, only GitHub's machines (Ubuntu 26.04, 4 threads).
 
 What the figures do not show:
@@ -556,7 +572,7 @@ TorrentPlayer advertises 0.3 to 0.7 s per jump. It is not measured here, so "the
 
 ## 0.5.2 and 0.5.1 with more starts
 
-The start is where the page above says least: 16 viewings with each program, and one torrent. So on 2026-12-24 we measured more of them, with the code that became 0.5.2. All rows of a table took turns on the same machines, with real peers and a line of 40 Mbit/s. **Median / slowest tenth**, in seconds. The tables above are not repeated with 0.5.2.
+The start with real peers is where the tables above say least: 20 viewings with each program, and one torrent. So we measured more of them, also on 2026-12-24, with the code that became 0.5.2. All rows of a table took turns on the same machines, with real peers and a line of 40 Mbit/s. **Median / slowest tenth**, in seconds.
 
 ### Ubuntu 26.04 desktop image, 256 KiB pieces, 16 machines
 
@@ -568,7 +584,7 @@ The start is where the page above says least: 16 viewings with each program, and
 | spectre-lt 0.5.1 unverified | 80 | 0.99 / 1.83 | 1.18 / 1.99 | 2.03 / 2.86 | 0.28 / 0.45 | 0.57 / 0.79 | 1.27 / 1.45 | 0 | 0 |
 | seedpipe | 80 | 0.82 / 1.56 | 1.21 / 2.55 | 1.80 / 3.74 | 1.59 / 4.07 | 3.82 / 5.10 | 5.34 / 6.73 | 0 | 0 |
 
-- **Start.** Seedpipe also checks first. In the slowest tenth 0.5.2 with its default settings has the first MiB well before it, after 1.24 s against 2.55 s (0.69 to 1.57 s apart). In the median it is 0.89 s against 1.21 s, at the edge of the noise. The first 64 KiB are level in the median. In the tables above seedpipe was ahead of 0.5.0 there.
+- **Start.** Seedpipe also checks first. In the slowest tenth 0.5.2 with its default settings has the first MiB well before it, after 1.24 s against 2.55 s (0.69 to 1.57 s apart). In the median it is 0.89 s against 1.21 s, at the edge of the noise. The first 64 KiB are level in the median. In the series with 0.5.0 seedpipe was ahead there.
 - **0.5.1 was level with seedpipe** at the start.
 - **Unverified** is level with the default at the start. After a jump its first 64 KiB come 0.1 s earlier.
 
@@ -644,18 +660,16 @@ bash benchmarks/others/line.sh env IFACE=eth0 WARM=30 OFFSETS="$OFFSETS" python3
 
 Do not run Tribler with real peers unless you want it to look up other people's torrents.
 
-The runs on GitHub, all of them on v0.5.0 (be3436b):
+The runs on GitHub, all of them on v0.5.2 (f4edab0):
 
 | Scene | Machines | Rounds on each | Run |
 | --- | ---: | ---: | --- |
-| Real peers | 4 | 4 | 51416025536 |
-| Home line, peers that come and go | 3 | 4 | 51415944107 |
-| Home line, 1 MiB pieces | 3 | 4 | 51415944107 |
-| Home line, 4 MiB pieces | 3 | 4 | 51415944107 |
-| Home line, 16 MiB pieces | 3 | 4 | 51416134805 |
-| With a pause, in the lab | 1 for each of two scenes | 12 | 51427092831 |
-| With a pause, real peers | 2 | 8 | 51431366713 |
+| Real peers | 20 | 1 | 51543451770 |
+| Home line, peers that come and go | 6 | 2 | 51543451770 |
+| Home line, 1, 4 and 16 MiB pieces | 6 for each | 2 | 51543451770 |
+| With a pause, in the lab | 1 for each of two scenes | 12 | 51543451770 |
+| With a pause, real peers | 2 | 8 | 51543451770 |
+| webtor, in the lab | 3 for each of four scenes | 4 | 51561764703 |
+| webtor, real peers | 10 | 2 | 51561764703 |
 
-In the run with a pause and peers that come and go, the machine had a slow disk: adding the film to spectre-lt took up to 0.45 s there instead of 0.01 s. That makes only spectre-lt look worse, and the figures are left as they are.
-
-An earlier series on the same day is not used. In it some connections were left over from the program before, Elementum's session was not kept alive, and one of our scripts ran out of memory over a log file of distribyted, which writes gigabytes when a request gets stuck.
+The rows of webtor in the first run are its failed starts, and three viewings with its last release. The scripts leave them out.

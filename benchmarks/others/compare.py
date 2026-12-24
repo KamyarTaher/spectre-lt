@@ -15,20 +15,22 @@ LIMIT, DRAWS = 60., 20000
 SCENE = {'public': 'real peers', 'real-0.25': 'peers that come and go', 'home-1': 'home line, 1 MiB pieces', 'home-4': 'home line, 4 MiB pieces', 'home-16': 'home line, 16 MiB pieces'}
 UNCHECKED = {'spectre-lt unverified', 'TorrServer', 'TorrServer streaming', 'Stremio', 'Stremio ultra fast'}  # hand data over before its piece has been checked
 PAUSE = ', 1 s pause'  # A comparison of its own, only from the files in which spectre-lt has the pause as well.
-cells = collections.defaultdict(lambda: collections.defaultdict(list))
+APART = {'spectre-lt', 'spectre-lt unverified', 'webtor'}  # webtor as well, with the spectre-lt of the same machines.
+cells = collections.defaultdict(lambda: collections.defaultdict(list))  # (scene, is it webtor's own series)
 for f in sys.argv[1:]:
     rows = json.loads(Path(f).read_text())
     together = any(r['tool'] == 'spectre-lt' + PAUSE for r in rows)
+    alone = {r['tool'] for r in rows} == APART
     for r in rows:
-        if r['tool'].endswith(PAUSE) != together:
+        if r['tool'].endswith(PAUSE) != together or (r['tool'] == 'webtor' and not alone):
             continue
         t = [[LIMIT if x is None else x for x in read['times']] for read in r['reads']]
         t += [[LIMIT] * 3] * (6 - len(t))  # After a start without data no jump was tried. Those count too.
-        cells[Path(f).parent.name.rsplit('-', 1)[0].removeprefix('others-')][r['tool']].append(t)
+        cells[Path(f).parent.name.rsplit('-', 1)[0].removeprefix('others-'), alone][r['tool']].append(t)
 rng, slot = np.random.default_rng(1), lambda n: math.ceil(.9 * n) - 1
 pick = {'median': lambda v: (v[..., (v.shape[-1] - 1) // 2] + v[..., v.shape[-1] // 2]) / 2, 'slowest tenth': lambda v: v[..., slot(v.shape[-1])]}  # of sorted values
 score, notes = collections.defaultdict(collections.Counter), collections.defaultdict(list)
-for cell, tools in sorted(cells.items(), key=lambda x: list(SCENE).index(x[0])):
+for (cell, _), tools in sorted(cells.items(), key=lambda x: (list(SCENE).index(x[0][0]), x[0][1])):
     once, drawn = {}, {}  # the figure itself, and that of each draw
     for name, v in tools.items():
         v = np.array(v)  # viewings, 6 reads, 3 marks
