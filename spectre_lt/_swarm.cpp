@@ -110,6 +110,7 @@ constexpr double forgetting = 30;       // or seconds
 constexpr int lessons = 8;              // blocks until a peer is well known
 constexpr int growth = 2;               // so many more requests for each block of a new peer
 constexpr int most_blocks = 2000;
+constexpr int greeting = 700;           // bytes, what a new peer is told before the first request, and that one
 constexpr auto check_every = std::chrono::milliseconds(50);
 constexpr auto check_disk_every = std::chrono::seconds(1);  // while it is full
 constexpr double compare_every = 2;     // seconds, with what libtorrent has of the pieces in the order
@@ -199,6 +200,7 @@ struct member final : lt::peer_plugin
 	{
 		round_trip = between(made, steady::now());
 		hurry();
+		greet();
 	}
 	bool on_handshake(lt::span<char const> const features) override
 	{
@@ -237,6 +239,7 @@ struct member final : lt::peer_plugin
 	// A request is a few bytes. By default TCP keeps those back until the peer has confirmed the ones before,
 	// which on a busy line takes a tenth of a second.
 	void hurry();
+	void greet();
 	void ask(lt::peer_request const& r);
 	void cancel(lt::peer_request const& r);
 	void pass();
@@ -336,6 +339,7 @@ struct swarm final : lt::torrent_plugin, std::enable_shared_from_this<swarm>
 			members.push_back(made.get());
 			native->no_download(reads);
 			made->hurry();  // One that connected to us. The others do it once they are connected.
+			made->greet();
 			start_clock();
 			m = made;
 		});
@@ -663,6 +667,14 @@ void member::pass()
 	if (end - ours > 1000) block = end;  // More than a few short messages came behind our last one.
 	if (block <= sent) peer_access::quota(peer) = std::max(peer_access::quota(peer), int(end - sent) + 17);
 	ours = end + 17;
+}
+
+// Under an upload limit libtorrent lets a peer send on the next tick of its clock, every 25 ms. The first request comes after
+// two such waits, one before our handshake and one before we say that we are interested. What has once begun to wait can not
+// be hurried any more: a short message joins the one that waits, and libtorrent does not look whether it might go.
+void member::greet()
+{
+	if (owner->reads) peer_access::quota(peer) = std::max(peer_access::quota(peer), greeting);
 }
 
 void member::ask(lt::peer_request const& r)

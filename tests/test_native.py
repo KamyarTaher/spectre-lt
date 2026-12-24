@@ -336,6 +336,38 @@ class NativeTests(unittest.TestCase):
         self.session.apply_settings({'upload_rate_limit': 500})  # Its requests alone are three times that.
         self.assertTrue(self.until(lambda: set(range(12)) <= self.finished.keys(), 5), self.finished)
 
+    def test_a_new_peer_is_greeted_and_asked_at_once(self):
+        self.client(plain=True)
+        everyone = lt.ip_filter()
+        everyone.add_rule('0.0.0.0', '255.255.255.255', 1 << self.session.global_peer_class_id)
+        self.session.set_peer_class_filter(everyone)
+        # Whatever has to wait for the upload limit does so until the next tick.
+        self.session.apply_settings({'upload_rate_limit': 100_000, 'tick_interval': 500})
+        self.order(*self.whole(0, 4))
+        waited = []
+
+        def meet(server):
+            connection = server.accept()[0]
+            with connection, connection.makefile('rb') as line:
+                began = time.monotonic()
+                self.assertEqual(line.read(68)[:20], b'\x13BitTorrent protocol')
+                waited.append(time.monotonic() - began)
+                connection.sendall(b'\x13BitTorrent protocol' + bytes(7) + b'\x04' + bytes.fromhex(str(self.info.info_hash()))
+                                   + b'-TS0001-%012d' % len(waited) + b'\0\0\0\1\x0e\0\0\0\1\x01')  # has all, unchoke
+                began = time.monotonic()
+                while line.read(int.from_bytes(line.read(4), 'big'))[:1] != b'\x06':
+                    pass
+                waited.append(time.monotonic() - began)
+
+        for number in range(1, 6):
+            with socket.create_server((f'127.0.2.{number}', 0)) as server:
+                thread = threading.Thread(target=meet, args=(server,), daemon=True)
+                thread.start()
+                self.handle.connect_peer(server.getsockname())
+                thread.join(10)
+        self.assertEqual(len(waited), 10)
+        self.assertLess(sorted(waited)[7], 0.1, waited)
+
     def test_whom_a_tracker_names_is_dialled_at_once(self):
         # libtorrent does so up to an allowance. Once somebody has refused, it wastes the rest, and all others wait for its next second.
         named, answered = [], []
