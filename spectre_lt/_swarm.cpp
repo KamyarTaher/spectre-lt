@@ -1691,8 +1691,7 @@ boost::python::dict look(lt::torrent_handle handle)
 	return result;
 }
 
-#ifdef CHECK_FLAGS
-// For a library that no package of Debian vouches for: was it built with the flags that its .pc file names? If not, its members are elsewhere.
+// Was the library built with the flags that its .pc file names? If not, its members are elsewhere.
 // Those that this file reaches into have to hold what libtorrent itself says of them: what it may still dial at once, and the
 // points of a peer that sent all of so many good pieces.
 bool fits(lt::torrent_handle handle, int const dials, int const pieces)
@@ -1716,7 +1715,6 @@ bool fits(lt::torrent_handle handle, int const dials, int const pieces)
 	});
 	return future.wait_for(std::chrono::seconds(5)) == std::future_status::ready && future.get();
 }
-#endif
 
 } // namespace
 
@@ -1731,9 +1729,7 @@ BOOST_PYTHON_MODULE(_swarm)
 	boost::python::def("partial_pieces", partial_pieces);
 	boost::python::def("look", look);
 	boost::python::def("library", library);
-#ifdef CHECK_FLAGS
 	boost::python::def("fits", fits);
-#endif
 #ifdef MEMORY_RUNS_OUT
 	boost::python::def("fail_after", +[](long const n, long const more) { more_that_fail = more; allocations_left = n; });
 	boost::python::def("left", +[] { return allocations_left.load(); });

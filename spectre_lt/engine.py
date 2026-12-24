@@ -35,6 +35,19 @@ try:
 except ImportError:  # pragma: no cover - guarded for environments without python3-libtorrent
     lt = None
 
+
+def _libraries():
+    """The files of libtorrent's library that this process has loaded, by device and number. None if the system does not say."""
+    try:
+        with open('/proc/self/maps') as maps:
+            # By the name of the file: Homebrew keeps Python's part in a folder called libtorrent-rasterbar.
+            return {tuple(line.split()[3:5]) for line in maps if line.rpartition('/')[2].startswith('libtorrent-rasterbar.so')}
+    except OSError:
+        return None
+
+
+_of_python = _libraries()  # Before the module below, which would load the one it was built for.
+
 try:
     import spectre_lt._swarm as _swarm  # In this form a missing file is a ModuleNotFoundError.
 except Exception as exc:  # Not built, or built for another libtorrent or Python. See build_native.py.
@@ -358,16 +371,6 @@ def build_settings(
     return settings
 
 
-def _libraries():
-    """The files of libtorrent's library that this process has loaded, by device and number."""
-    try:
-        with open('/proc/self/maps') as maps:
-            # By the name of the file: Homebrew keeps Python's part in a folder called libtorrent-rasterbar.
-            return {tuple(line.split()[3:5]) for line in maps if line.rpartition('/')[2].startswith('libtorrent-rasterbar')}
-    except OSError:
-        return set()
-
-
 def open_session(settings):
     """A session of libtorrent that writes each block as it comes.
 
@@ -378,7 +381,10 @@ def open_session(settings):
         return lt.session(settings)
     params = lt.session_params()
     params.settings = settings
-    params.disk_io_constructor = 'mmap_disk_io_constructor'
+    try:
+        params.disk_io_constructor = 'mmap_disk_io_constructor'
+    except Exception:  # Not there on 32 bits. This one writes at once as well.
+        params.disk_io_constructor = 'posix_disk_io_constructor'
     return lt.session(params)
 
 
@@ -386,6 +392,23 @@ def _trackers(handle):
     """What libtorrent knows of each tracker of a torrent. 2.1 only tells how it goes for each address of ours: take the first."""
     return [{**((t.get('endpoints') or [{}])[0].get('info_hashes') or [{}])[0], **t}
             for t in handle.trackers() if isinstance(t, dict)]
+
+
+def _with_sources(ti, handle):
+    """The torrent with the trackers and web seeds of its magnet link. 2.1 makes a new one from the metadata, which has none."""
+    trackers = [(t['url'], int(t.get('tier') or 0)) for t in handle.trackers() if isinstance(t, dict) and t.get('url')]
+    seeds = [str(url) for url in handle.url_seeds()]
+    known, web = {t.url for t in ti.trackers()}, {w['url'] for w in ti.web_seeds()}
+    if known.issuperset(url for url, _ in trackers) and web.issuperset(seeds):
+        return ti
+    ti = lt.torrent_info(ti)  # The other one is libtorrent's own.
+    for url, tier in trackers:
+        if url not in known:
+            ti.add_tracker(url, tier)
+    for url in seeds:
+        if url not in web:
+            ti.add_url_seed(url)
+    return ti
 
 
 def _seeding_time(st):
@@ -1060,8 +1083,9 @@ class ManagedTorrent:
 
 def _is_paused(st, mod=None):
     """libtorrent 2.1 has no status.paused any more. The flag says the same in both."""
-    flags = getattr(st, 'flags', 0)
-    return bool(getattr(st, 'paused', False) or (flags and flags & (mod or lt).torrent_flags.paused))
+    if hasattr(st, 'flags'):
+        return bool(st.flags and st.flags & (mod or lt).torrent_flags.paused)
+    return bool(getattr(st, 'paused', False))
 
 
 def _torrent_state(st, total_wanted=None, *, lt_module=None):
@@ -1465,8 +1489,9 @@ class LtEngine:
                     raise _swarm_missing
                 if not hasattr(_swarm, 'agreed'):
                     raise RuntimeError('built for an older spectre-lt, run build_native again')
-                # A module that was built for 2.0 brings that along when Python has 2.1, and only knows its own.
-                if len(_libraries()) > 1:
+                # A module that was built for 2.0 brings that along when Python has 2.1, and only knows its own. Without
+                # a file of its own, Python's libtorrent has the library inside.
+                if _libraries() != _of_python or _of_python == set():
                     raise RuntimeError('built for another libtorrent, run build_native again')
                 try:
                     _swarm.attach(self.session)
@@ -1476,6 +1501,7 @@ class LtEngine:
                 self._plain = {name: settings[name] for name in MANY_PEERS}
                 self.session.apply_settings(MANY_PEERS)
                 self.direct = True
+                log.info('Native scheduler in use')
             except Exception as exc:  # Built for another libtorrent than the one Python has loaded.
                 log.warning('Native scheduler not in use: %s', str(exc).partition('\n')[0])
         self._blocks_lock = threading.Lock()
@@ -2463,6 +2489,7 @@ class LtEngine:
             live_ti = handle.torrent_file()
             if live_ti is None:
                 return
+            live_ti = _with_sources(live_ti, handle)
             _validate_torrent_info(live_ti, save_path, private_only=self.config.private_only)
             live_trackers = [t.url for t in live_ti.trackers() if getattr(t, 'url', '')]
             if live_trackers:
@@ -3302,7 +3329,15 @@ class LtEngine:
         self._unregister(mt)
         self.abandon_fn(row)
 
-    _quiet_until = 0.0  # when _supervise_loop may complain again
+    def _complain(self, what, exc):
+        """At most once a minute for each kind of fault. This runs twice a second."""
+        kind, now = (what.partition(' ')[0], type(exc).__name__, str(exc)[:100]), time.monotonic()
+        said = self.__dict__.setdefault('_said', {})
+        if now >= said.get(kind, 0):
+            if len(said) > 100:
+                said.clear()
+            said[kind] = now + 60
+            log.warning('LT %s skipped: %s: %s', what, type(exc).__name__, exc)
 
     def _supervise_loop(self):
         while not self.shutdown_ev.wait(0.5):
@@ -3313,7 +3348,7 @@ class LtEngine:
                 self._expire_boost()
                 self._unwatch_blocks()
             except Exception as exc:
-                log.warning('LT network update skipped: %s', exc)
+                self._complain('network update', exc)
             now = time.monotonic()
             items = self._iter_mts()
             alone = False
@@ -3411,9 +3446,8 @@ class LtEngine:
                         handle.force_dht_announce()
                 except Exception as exc:
                     # A torrent may go away meanwhile. Anything else would stop the care for all of them without a word.
-                    if not mt.removed and now >= self._quiet_until:
-                        self._quiet_until = now + 60
-                        log.warning('LT look at %s skipped: %s: %s', mt.hash[:8], type(exc).__name__, exc)
+                    if not mt.removed and not mt.stopping:
+                        self._complain(f'look at {mt.hash[:8]}', exc)
 
             self._allow_utp(alone)
             self._reconcile_download_limits()

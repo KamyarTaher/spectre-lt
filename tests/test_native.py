@@ -249,27 +249,22 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(native_module.left, ['_swarm' + sysconfig.get_config_var('EXT_SUFFIX')])
 
     def test_a_module_that_does_not_fit_is_not_installed(self):
-        # The headers were told of other features than the library has. Then its functions are elsewhere.
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, CXX='c++ -DTORRENT_DISABLE_LOGGING'):
-            with self.assertRaises(subprocess.CalledProcessError) as raised:
-                build_native.build(Path(folder))
-            self.assertEqual(raised.exception.cmd[0], sys.executable)  # It was compiled. The trial refused it.
-            self.assertEqual(os.listdir(folder), [])
-
-    def test_a_library_that_was_not_built_with_the_flags_of_its_pc_file_is_found_out(self):
-        # Everything works, but one member of a torrent is not where the module looks for it.
-        build_id, flags = build_native.library()
-        flags = flags.replace(' -DCHECK_FLAGS', '') + ' -DCHECK_FLAGS'
-        for lie, fits in (('', True), (' -DTORRENT_DISABLE_STREAMING', False)):
-            with self.subTest(lie=lie), tempfile.TemporaryDirectory() as folder, \
-                    patch.object(build_native, 'library', return_value=(build_id, flags + lie)):
-                if fits:
+        # The headers were told of other features than the library has. Then its functions are elsewhere, or with the second
+        # one everything works, but one member of a torrent is not where the module looks for it.
+        for lie in 'LOGGING', 'STREAMING':
+            with self.subTest(lie), tempfile.TemporaryDirectory() as folder, \
+                    patch.dict(os.environ, CXX=f'c++ -DTORRENT_DISABLE_{lie}'):
+                with self.assertRaises(subprocess.CalledProcessError) as raised:
                     build_native.build(Path(folder))
-                else:
-                    with self.assertRaises(subprocess.CalledProcessError) as raised:
-                        build_native.build(Path(folder))
-                    self.assertEqual(raised.exception.cmd[0], sys.executable)
-                self.assertEqual(len(os.listdir(folder)), fits)
+                self.assertEqual(raised.exception.cmd[0], sys.executable)  # It was compiled. The trial refused it.
+                self.assertEqual(os.listdir(folder), [])
+
+    def test_the_trial_takes_the_new_module(self):
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as here:
+            Path(here, '_swarm.py').write_text('raise SystemExit("the wrong one")')
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(here)
+            build_native.build(Path(folder))
 
     def test_a_module_built_for_another_library_is_not_used(self):
         with tempfile.TemporaryDirectory() as folder:

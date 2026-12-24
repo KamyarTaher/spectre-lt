@@ -315,12 +315,24 @@ class StreamingPaths(unittest.TestCase):
         self.eng.ledger_retry_interval = 30
         self.eng._refresh_network = self.eng._expire_boost = self.eng._allow_utp = Mock()
         self.handle.status = Mock(side_effect=AttributeError('no such name'))
+        other = Mock(hash='b' * 40, stopping=False, removed=False, all_readers={}, active_waiters=0, seeding=False, cond=threading.Condition())
+        other.handle.status.side_effect = ValueError('another fault')
+        gone = Mock(hash='c' * 40, stopping=False, removed=False, all_readers={}, active_waiters=0, seeding=False, cond=threading.Condition())
+
+        def leaves():
+            gone.stopping = True
+            raise RuntimeError('invalid torrent handle')
+
+        gone.handle.status.side_effect = leaves
         with patch.object(self.eng.shutdown_ev, 'wait', side_effect=[False, False, True]), \
+                patch.object(self.eng, '_iter_mts', return_value=[self.mt, other, gone]), \
+                patch.object(self.eng, '_retry_disk'), patch.object(self.eng, '_reconcile_download_limits'), \
                 self.assertLogs('spectre_lt.engine', 'WARNING') as said:
             self.eng._supervise_loop()
-        self.assertEqual(self.handle.status.call_count, 2)
-        self.assertEqual(len(said.output), 1, said.output)
+        self.assertEqual((self.handle.status.call_count, other.handle.status.call_count, gone.handle.status.call_count), (2, 2, 1))
+        self.assertEqual(len(said.output), 2, said.output)  # Each fault once, and none for the torrent that was being removed.
         self.assertIn('no such name', said.output[0])
+        self.assertIn('another fault', said.output[1])
 
     def test_the_dht_is_entered_by_every_server_found_in_time(self):
         late = threading.Event()
@@ -2033,6 +2045,7 @@ class StreamingPaths(unittest.TestCase):
                                parse_magnet_uri=lambda _: params)
         self.eng.session.add_torrent.return_value = self.handle
         self.handle.torrent_file = lambda: self.mt.ti
+        self.handle.trackers = self.handle.url_seeds = lambda: []
         self.mt.ti.priv = lambda: True
         self.eng.select_file = Mock(return_value={'hash': HASH})
         self.eng._request_resume_save = Mock()
@@ -2050,7 +2063,7 @@ class StreamingPaths(unittest.TestCase):
         for private in (True, False):
             with self.subTest(private=private), patch.object(engine, 'lt', fake):
                 ti.priv = lambda private=private: private
-                said, handle = [], Mock(torrent_file=lambda: ti)
+                said, handle = [], Mock(torrent_file=lambda: ti, trackers=lambda: [], url_seeds=lambda: [])
                 self.eng.session.apply_settings.side_effect = lambda settings, said=said: said.append(settings['announce_to_all_tiers'])
                 handle.force_reannounce.side_effect = lambda *how, said=said: said.append(how)
                 self.eng.session.add_torrent.side_effect = lambda _, handle=handle: handle
