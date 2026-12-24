@@ -1428,6 +1428,7 @@ class LtEngine:
                 self._plain = {name: settings[name] for name in MANY_PEERS}
                 self.session.apply_settings(MANY_PEERS)
                 self.direct = True
+                log.info('Native scheduler in use')
             except Exception as exc:  # Built for another libtorrent than the one Python has loaded.
                 log.warning('Native scheduler not in use: %s', str(exc).partition('\n')[0])
         self._blocks_lock = threading.Lock()
