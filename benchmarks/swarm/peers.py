@@ -35,7 +35,7 @@ def make(root, profile):
         with src.open('wb') as f:
             for _ in range(1600):
                 f.write(rng.randbytes(MIB))
-    else:
+    elif not os.environ.get('VIDEO'):  # That one has places of its own.
         from frames import probe
 
         meta = probe(src)

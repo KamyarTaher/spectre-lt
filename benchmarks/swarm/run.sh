@@ -79,7 +79,7 @@ inside() {
     sudo -n ip netns exec "$ns" sh -c 'mount -t cgroup2 none /sys/fs/cgroup && exec "$@"' sh \
         setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
         env HOME="$work" TMPDIR="$work" SWARM_SLICE="$SWARM_SLICE" STREAM_ONLY="$STREAM_ONLY" \
-        OTHERS="$OTHERS" TOOLS="$TOOLS" WARM="$WARM" SPECTRE="$work/head" \
+        VIDEO="$VIDEO" OTHERS="$OTHERS" TOOLS="$TOOLS" WARM="$WARM" SPECTRE="$work/head" \
         ionice -c 2 -n 7 python3 -B "$@"
 }
 node() {
@@ -154,7 +154,10 @@ for index in "${!sizes[@]}"; do
     setup "$size"
     if [[ -n $OTHERS ]]; then
         # shellcheck disable=SC2086
-        inside "${work##*/}-$size-client" "$here/../others/rounds.py" lab "$work" "$size" "${ROUNDS:-4}" "$PART" $OTHERS &
+        script=("$here/../others/rounds.py" lab)
+        [[ -z $VIDEO ]] || script=("$here/../video/rounds.py")
+        # shellcheck disable=SC2086
+        inside "${work##*/}-$size-client" "${script[@]}" "$work" "$size" "${ROUNDS:-4}" "$PART" $OTHERS &
     else
         inside "${work##*/}-$size-client" "$here/run.py" "$work" "$size" "$index" "${ROUNDS:-4}" "$binary" "${engines[@]}" &
     fi

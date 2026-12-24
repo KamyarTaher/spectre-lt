@@ -1,38 +1,60 @@
 name: Benchmark
 
-# Every job gets its own machine, so that no other work competes with the engines.
+# The recordings for the comparison video: one program at a time plays a film, jumps to a scene and every picture is timed.
+# Every job gets its own machine. Which run is shown was decided before: benchmarks/video/SELECTION.md.
 on:
-  workflow_dispatch:
   push:
-    branches: ["bench/**"]
+    branches: ["bench/video-**"]
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
-  TORRSERVER_URL: https://github.com/YouROK/TorrServer/releases/download/MatriX.152/TorrServer-linux-amd64
-  TORRSERVER_SHA256: 0bb8209079ce8a4babe0ff07f3b92cea01bfe93c8741ecdc1b62d6e250e457bb
+  FILM_URL: https://download.blender.org/demo/movies/Sintel.2010.1080p.mkv.zip
+  FILM_SHA256: fae11ed41b2c99dfbeabce7ea5458446e21e7b840a982f510f2341919c3d9920
 
 defaults:
   run:
-    shell: bash  # with pipefail, so that tee does not hide a failure
+    shell: bash
 
 jobs:
-  first-frame:
-    name: First frame (${{ matrix.profile }}, ${{ matrix.pieces }} MiB pieces)
+  film:
+    name: The film
     runs-on: ubuntu-26.04
-    timeout-minutes: 55
+    timeout-minutes: 20
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        run: echo "jobs=$(cat benchmarks/video/plan.json)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/film
+          key: film-${{ env.FILM_SHA256 }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/film
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/film.zip" "$FILM_URL"
+          unzip -jq "$RUNNER_TEMP/film.zip" -d ~/film
+          echo "$FILM_SHA256  $HOME/film/Sintel.2010.1080p.mkv" | sha256sum -c -
+
+  jump:
+    name: Jump (${{ matrix.pieces }} MiB pieces, machine ${{ matrix.machine }})
+    needs: film
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        profile: [thin, busy, home]
-        pieces: [1, 4, 16]
-        include:
-          - {profile: real, pieces: 0.25}
+        include: ${{ fromJSON(needs.film.outputs.jobs) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,82 +62,46 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/film
+          key: film-${{ env.FILM_SHA256 }}
+          fail-on-cache-miss: true
+
       - name: Install tools
         run: |
+          echo "$FILM_SHA256  $HOME/film/Sintel.2010.1080p.mkv" | sha256sum -c -
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg \
+          sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg python3-av python3-numpy \
             g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev
-          # Part of the base kernel package or of a separate one, depending on the image.
           sudo modprobe sch_netem || {
             sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
             sudo modprobe sch_netem
           }
-          curl -fsSL "$TORRSERVER_URL" -o "$RUNNER_TEMP/TorrServer"
-          echo "$TORRSERVER_SHA256  $RUNNER_TEMP/TorrServer" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/TorrServer"
+          bash benchmarks/others/install.sh torrserver stremio
+          mkdir -p out
+          { cat ~/tools/versions.txt; ffmpeg -version | head -1; python3 -c 'import av; print("PyAV", av.__version__, av.library_versions)'
+            python3 -c 'import libtorrent; print("libtorrent", libtorrent.version)'; python3 --version; uname -r; nproc; lscpu | grep 'Model name'
+            git log -1 --format='spectre-lt %H'; grep -m1 version pyproject.toml; } | tee out/versions.txt
 
       - name: Measure
         env:
           SIZES: ${{ matrix.pieces }}
-          ENGINES: 0.2.0 verified unverified
-          ROUNDS: 5  # as many as there are targets, so that each comes first once
+          ROUNDS: ${{ matrix.rounds }}
+          PART: ${{ matrix.machine }}
         run: |
           mkdir "$RUNNER_TEMP/work"
           for _ in $(seq 60); do
             awk -v n="$(nproc)" '{exit !($1 < n / 2)}' /proc/loadavg && break
             sleep 2
           done
-          TMPDIR="$RUNNER_TEMP/work" TORRSERVER="$RUNNER_TEMP/TorrServer" \
-            OUT="$GITHUB_WORKSPACE/frames-${{ matrix.profile }}-${{ matrix.pieces }}.json" \
-            bash benchmarks/swarm/run.sh ${{ matrix.profile }} | tee run.log
-          { echo '```'; tail -8 run.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          TMPDIR="$RUNNER_TEMP/work" OUT="$GITHUB_WORKSPACE/out" VIDEO=1 FRAME_MEDIA="$HOME/film/Sintel.2010.1080p.mkv" \
+            OTHERS='spectre-lt_unverified spectre-lt TorrServer TorrServer_streaming Stremio Stremio_ultra_fast' \
+            bash benchmarks/swarm/run.sh home 2>&1 | tee out/run.log
 
       - name: Keep the raw data
         if: always()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         with:
-          name: frames-${{ matrix.profile }}-${{ matrix.pieces }}
-          path: |
-            frames-*.json
-            run.log
-
-  loopback:
-    name: Loopback, slow seed on ${{ matrix.slow_ip }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        slow_ip: [127.0.0.1, 127.0.0.2]
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg \
-            g++ pkg-config python3-dev libtorrent-rasterbar-dev libboost-python-dev
-          curl -fsSL "$TORRSERVER_URL" -o "$RUNNER_TEMP/TorrServer"
-          echo "$TORRSERVER_SHA256  $RUNNER_TEMP/TorrServer" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/TorrServer"
-
-      - name: Measure
-        run: |
-          if [[ -f spectre_lt/build_native.py ]]; then python3 -m spectre_lt.build_native; fi
-          python3 benchmarks/bench_seek.py --runs 3 --fast-mibps 8 --slow-kibps 150 \
-            --slow-ip ${{ matrix.slow_ip }} --torrserver-bin "$RUNNER_TEMP/TorrServer" \
-            --engines 'spectre-lt,spectre-lt (unverified),TorrServer (Responsive),TorrServer (SHA-1 verified)' \
-            --out-json loopback.json | tee run.log
-          { echo '```'; tail -20 run.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Keep the raw data
-        if: always()
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
-        with:
-          name: loopback-${{ matrix.slow_ip }}
-          path: |
-            loopback.json
-            run.log
+          name: jump-${{ matrix.pieces }}-${{ matrix.machine }}
+          path: out
