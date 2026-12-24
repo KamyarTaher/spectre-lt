@@ -158,7 +158,7 @@ class Spectre(Tool):
             self.alive()
             try:
                 health = self.rpc.call('health', timeout=2)
-                assert health['native_scheduler'], 'without its native scheduler'
+                assert health['native_scheduler'] == ('deadlines' not in self.tree), 'the wrong scheduler'
                 assert not self.library or health['libtorrent'].startswith(self.library), health['libtorrent']
                 break
             except OSError:
@@ -459,7 +459,7 @@ ALL = {'spectre-lt': Spectre, 'spectre-lt unverified': SpectreUnverified, 'spect
        'Elementum': Elementum, 'Tribler': Tribler, 'webtor': Webtor}
 
 
-for tree, library in (('2.0', '2.0.16'), ('2.1', '2.1.3'), ('2.1 default writes', '2.1.3')):
+for tree, library in (('2.0', '2.0.16'), ('2.1', '2.1.3'), ('2.1 default writes', '2.1.3'), ('2.1 deadlines', '2.1.3')):
     for more, base in (('', Spectre), (' unverified', SpectreUnverified)):
         ALL[tree + more] = type(tree + more, (base,), dict(tree=tree.replace(' ', '_'), library=library))
 

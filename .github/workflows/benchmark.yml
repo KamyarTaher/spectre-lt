@@ -1,9 +1,9 @@
 name: Benchmark
 
-# spectre-lt with libtorrent 2.0.16 and 2.1.3 in turns. Every job gets its own machine.
+# spectre-lt with its plugin and with the deadlines of libtorrent, in turns, on 2.1.3. Every job gets its own machine.
 on:
   push:
-    branches: ["bench/lt21-measure"]
+    branches: ["bench/plugin-or-deadlines"]
 
 permissions:
   contents: read
@@ -51,48 +51,33 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {profile: home, pieces: 1, part: 1, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: home, pieces: 1, part: 2, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: home, pieces: 1, part: 3, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: home, pieces: 1, part: 4, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: home, pieces: 1, part: 5, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: home, pieces: 1, part: 6, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: home, pieces: 16, part: 1, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: home, pieces: 16, part: 2, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: home, pieces: 16, part: 3, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: home, pieces: 16, part: 4, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: home, pieces: 16, part: 5, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: home, pieces: 16, part: 6, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: real, pieces: 0.25, part: 1, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: real, pieces: 0.25, part: 2, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: real, pieces: 0.25, part: 3, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: real, pieces: 0.25, part: 4, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: real, pieces: 0.25, part: 5, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: real, pieces: 0.25, part: 6, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified 2.1_default_writes"}
-          - {profile: public, pieces: 0.25, part: 1, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 2, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 3, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 4, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 5, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 6, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 7, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 8, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 9, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 10, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 11, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 12, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 13, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 14, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 15, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 16, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 17, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 18, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 19, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 20, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: home, pieces: 16, part: 90, rounds: 6, tools: "2.1_unverified 2.1_default_writes_unverified"}
-          - {profile: home, pieces: 1, part: 90, rounds: 6, tools: "2.1_unverified 2.1_default_writes_unverified"}
-          - {profile: real, pieces: 0.25, part: 90, rounds: 6, tools: "2.1_unverified 2.1_default_writes_unverified"}
-          - {profile: public, pieces: 0.25, part: 90, rounds: 6, tools: "2.1_unverified 2.1_default_writes_unverified"}
+          - {profile: home, pieces: 1, part: 1, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: home, pieces: 1, part: 2, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: home, pieces: 1, part: 3, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: home, pieces: 1, part: 4, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: home, pieces: 1, part: 5, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: home, pieces: 16, part: 1, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: home, pieces: 16, part: 2, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: home, pieces: 16, part: 3, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: home, pieces: 16, part: 4, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: home, pieces: 16, part: 5, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: real, pieces: 0.25, part: 1, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: real, pieces: 0.25, part: 2, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: real, pieces: 0.25, part: 3, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: real, pieces: 0.25, part: 4, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: real, pieces: 0.25, part: 5, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: public, pieces: 0.25, part: 1, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: public, pieces: 0.25, part: 2, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: public, pieces: 0.25, part: 3, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: public, pieces: 0.25, part: 4, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: public, pieces: 0.25, part: 5, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: public, pieces: 0.25, part: 6, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: public, pieces: 0.25, part: 7, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: public, pieces: 0.25, part: 8, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: public, pieces: 0.25, part: 9, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: public, pieces: 0.25, part: 10, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: public, pieces: 0.25, part: 11, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
+          - {profile: public, pieces: 0.25, part: 12, rounds: 10, tools: "2.1 2.1_unverified 2.1_deadlines 2.1_deadlines_unverified"}
     env:
       PROFILE: ${{ matrix.profile }}
       SIZES: ${{ matrix.pieces }}
@@ -118,15 +103,15 @@ jobs:
           sudo tar xf libraries.tar -C /opt
           rm libraries.tar
           mkdir -p ~/tools/trees
-          for tree in 2.0:2.0.16 2.1:2.1.3 2.1_default_writes:2.1.3; do
+          for tree in 2.1:2.1.3 2.1_deadlines:2.1.3; do
             v=${tree#*:} to=~/tools/trees/${tree%:*}
             mkdir "$to"
             cp -r spectre_lt "$to/"
             dirname "$(find /opt/$v -name 'libtorrent*.so' -path '*python*')" > "$to/python"
             (cd "$to" && PKG_CONFIG_PATH=/opt/$v/lib/pkgconfig PYTHONPATH=$(cat python) python3 -m spectre_lt.build_native)
           done
-          sed -i "s/'mmap_disk_io_constructor'/'default_disk_io_constructor'/" ~/tools/trees/2.1_default_writes/spectre_lt/engine.py
-          if cmp ~/tools/trees/2.1/spectre_lt/engine.py ~/tools/trees/2.1_default_writes/spectre_lt/engine.py; then exit 1; fi  # Has the line above done anything?
+          rm ~/tools/trees/2.1_deadlines/spectre_lt/_swarm*.so  # The same engine then uses set_piece_deadline().
+          ls ~/tools/trees/*/spectre_lt/*.so
           python3 -m spectre_lt.build_native  # run.sh builds it too, for the libtorrent of the seeds
           git rev-parse HEAD > ~/tools/versions.txt
           sha256sum /opt/2.*/lib/libtorrent-rasterbar.so.2.?.* >> ~/tools/versions.txt

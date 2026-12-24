@@ -67,7 +67,8 @@ for scene in sorted(data, key=list(SCENES).index):
             print(f'| {tool} | {len(rows)} |', ' | '.join(f'{c[0, i]:.2f} / {c[1, i]:.2f}' for c in cells for i in range(3)),
                   '|', ' | '.join(str(sum(count[key] for key in rows)) for count in (dead[scene, tool], failed[scene, tool], wrong[scene, tool])), '|')
     for mine, other in (('2.1', '2.0'), ('2.1 unverified', '2.0 unverified'), ('2.1 default writes', '2.1'),
-                        ('2.1 default writes unverified', '2.1 unverified')):
+                        ('2.1 default writes unverified', '2.1 unverified'),
+                        ('2.1', '2.1 deadlines'), ('2.1 unverified', '2.1 deadlines unverified')):
         if mine not in tools or other not in tools:
             continue
         print(f'\n{mine} minus {other}, seconds:\n')
