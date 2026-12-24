@@ -71,7 +71,11 @@ class Tool:
 
     def __enter__(self):
         self.log = open('log.txt', 'wb')
-        self.start()
+        try:
+            self.start()
+        except BaseException:  # Python does not call __exit__ then, and what has started would run on beside the next program.
+            self.__exit__()
+            raise
         return self
 
     def __exit__(self, *_):
@@ -201,6 +205,12 @@ class TorrServerStreaming(TorrServer):
         assert all(kept[k] == v for k, v in self.preset.items()), kept
 
 
+class TorrServerPerformance(TorrServerStreaming):
+    """The preset "performance" from the same file."""
+    preset = dict(CacheSize=512 * MIB, PreloadCache=95, ReaderReadAHead=100, ConnectionsLimit=100, TorrentDisconnectTimeout=60, PeersListenPort=0,
+                  DownloadRateLimit=0, UploadRateLimit=0, RetrackersMode=1, ResponsiveMode=True)
+
+
 class Stremio(Tool):
     """The server of the desktop app and of the Docker image, started as the image starts it."""
     settings = None
@@ -217,6 +227,11 @@ class Stremio(Tool):
     def add(self):
         self.call('http://127.0.0.1:11470/create', dict(blob=self.raw.hex()))
         return f'http://127.0.0.1:11470/{self.hash}/0'
+
+
+class StremioFast(Stremio):
+    """The profile between the default and "ultra fast", from the same file as that one."""
+    settings = dict(btDownloadSpeedHardLimit=39321600, btDownloadSpeedSoftLimit=4194304, btHandshakeTimeout=20000, btMaxConnections=200, btMinPeersForStable=10, btRequestTimeout=4000)
 
 
 class StremioUltraFast(Stremio):
@@ -432,7 +447,7 @@ class Webtor(Tool):
             proc.wait(20)
 
 
-ALL = {'spectre-lt': Spectre, 'spectre-lt unverified': SpectreUnverified, 'spectre-lt, 1 s pause': SpectrePause, 'spectre-lt unverified, 1 s pause': SpectreUnverifiedPause, 'TorrServer': TorrServer, 'TorrServer streaming': TorrServerStreaming, 'Stremio': Stremio, 'Stremio ultra fast': StremioUltraFast, 'stream-server': StreamServer,
+ALL = {'spectre-lt': Spectre, 'spectre-lt unverified': SpectreUnverified, 'spectre-lt, 1 s pause': SpectrePause, 'spectre-lt unverified, 1 s pause': SpectreUnverifiedPause, 'TorrServer': TorrServer, 'TorrServer streaming': TorrServerStreaming, 'TorrServer performance': TorrServerPerformance, 'Stremio': Stremio, 'Stremio fast': StremioFast, 'Stremio ultra fast': StremioUltraFast, 'stream-server': StreamServer,
        'rivulet-engine': Rivulet, 'seedpipe': Seedpipe,
        'webtorrent-cli': WebTorrent, 'peerflix': Peerflix, 'rqbit': Rqbit, 'confluence': Confluence, 'distribyted': Distribyted, 'distribyted, 1 s pause': DistribytedPause, 'BitPlay': BitPlay, 'Torrest': Torrest,
        'Elementum': Elementum, 'Tribler': Tribler, 'webtor': Webtor}
