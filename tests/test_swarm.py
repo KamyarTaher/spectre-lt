@@ -2,6 +2,8 @@
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -176,3 +178,23 @@ class PreflightTests(unittest.TestCase):
             preflight.check('MemAvailable: 16777216 kB', 16.01, 16)
         with self.assertRaisesRegex(SystemExit, 'MemAvailable'):
             preflight.check('MemFree: 16777216 kB', 0, 16)
+
+
+class ComparisonPlanTests(unittest.TestCase):
+    def plan(self, *args):
+        script = Path(__file__).parents[1] / 'benchmarks/others/plan.py'
+        return subprocess.run([sys.executable, '-B', script, *args], capture_output=True, text=True, timeout=30)
+
+    def test_five_scenes_and_spectre_lt_always_takes_part(self):
+        rows = json.loads(self.plan('TorrServer_streaming', '2', '3').stdout)['include']
+        self.assertEqual({(r['profile'], r['pieces']) for r in rows}, {('public', .25), ('real', .25), ('home', 1), ('home', 4), ('home', 16)})
+        self.assertEqual({(r['part'], r['rounds'], r['tools'], r['install']) for r in rows}, {(n, 3, 'spectre-lt TorrServer_streaming', 'torrserver') for n in (1, 2)})
+
+    def test_tribler_never_meets_real_peers_and_distribyted_gets_its_pause(self):
+        rows = json.loads(self.plan('all', '1', '1').stdout)['include']
+        self.assertEqual({r['profile'] for r in rows if 'Tribler' in r['tools']}, {'real', 'home'})
+        self.assertEqual([r['part'] for r in rows if 'pause' in r['tools']], [81, 81, 81])
+
+    def test_unknown_programs_and_sizes_are_refused(self):
+        for args in (('TorrServer;id', '1', '1'), ('all', '0', '1'), ('all', '1', '99')):
+            self.assertNotEqual(self.plan(*args).returncode, 0, args)

@@ -375,6 +375,8 @@ Fifteen of them in their newest release, measured on 24 December 2026 with real 
 - **Unverified**, spectre-lt was ahead in 995 of 1,008 comparisons, level in 13 and behind in none.
 - **With its default settings** it was ahead in 893, level in 45 and behind in 70. All 70 are against TorrServer and Stremio, nearly all with pieces of 4 MiB and more. Those two hand over data before they check it, and the default waits for the whole piece.
 
+You can [repeat the comparison yourself](benchmarks/OTHER-TOOLS.md#how-to-repeat-it), in a fork on GitHub and without a machine of your own.
+
 ### Loopback benchmark
 
 `benchmarks/bench_seek.py` benchmarks `spectre-lt` against a baseline `Sequential download` engine (and optionally a local TorrServer binary via `--torrserver-bin`) on an isolated `127.0.0.1` loopback swarm. For FFmpeg frame-decode mode (default), install FFmpeg first (e.g. `sudo apt-get install -y ffmpeg` on Ubuntu/Debian). Note that each engine begins fetching as soon as claimed/added, and the baseline sequential HTTP bridge polls `have_piece()` every 20 ms:

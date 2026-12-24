@@ -634,6 +634,16 @@ The runs on GitHub are 51498150073 and 51506262549 (Ubuntu), 51501249000 (withou
 
 ## How to repeat it
 
+**On GitHub, without a machine of your own.** It costs nothing in a public fork:
+
+1. Fork this repository.
+2. Open **Actions** in your fork and switch the workflows on.
+3. Choose **Compare with other programs**, then **Run workflow**.
+
+It starts with TorrServer and Stremio, two viewings of each program on four machines for each of the five scenes. DURATION You can name other programs or `all`, and ask for more machines and rounds. The tables and the list of who is ahead then stand on the page of the run, and the raw data can be downloaded there. More viewings give a clearer answer: with few of them much counts as level. Please tell us in an [issue](https://github.com/KamyarTaher/spectre-lt/issues) when your figures differ from ours.
+
+**From our raw data, or on a machine of your own:**
+
 The raw data is in `others/runs`, one folder for each machine with `others.json` and the versions with their checksums. These two commands print the tables and the list above from it:
 
 ```bash
