@@ -51,18 +51,48 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {profile: public, pieces: 0.25, part: 21, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 22, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 23, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 24, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 25, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 26, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 27, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 28, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 29, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 30, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 31, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
-          - {profile: public, pieces: 0.25, part: 32, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: home, pieces: 1, part: 1, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: home, pieces: 1, part: 2, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: home, pieces: 1, part: 3, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: home, pieces: 1, part: 4, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: home, pieces: 1, part: 5, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: home, pieces: 1, part: 6, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: home, pieces: 16, part: 1, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: home, pieces: 16, part: 2, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: home, pieces: 16, part: 3, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: home, pieces: 16, part: 4, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: home, pieces: 16, part: 5, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: home, pieces: 16, part: 6, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: real, pieces: 0.25, part: 1, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: real, pieces: 0.25, part: 2, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: real, pieces: 0.25, part: 3, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: real, pieces: 0.25, part: 4, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: real, pieces: 0.25, part: 5, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: real, pieces: 0.25, part: 6, rounds: 10, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 1, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 2, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 3, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 4, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 5, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 6, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 7, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 8, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 9, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 10, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 11, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 12, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 13, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 14, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 15, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 16, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 17, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 18, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 19, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: public, pieces: 0.25, part: 20, rounds: 12, tools: "2.0 2.0_unverified 2.1 2.1_unverified"}
+          - {profile: home, pieces: 16, part: 90, rounds: 6, tools: "2.1_unverified 2.1_default_writes_unverified"}
+          - {profile: home, pieces: 1, part: 90, rounds: 6, tools: "2.1_unverified 2.1_default_writes_unverified"}
+          - {profile: real, pieces: 0.25, part: 90, rounds: 6, tools: "2.1_unverified 2.1_default_writes_unverified"}
+          - {profile: public, pieces: 0.25, part: 90, rounds: 6, tools: "2.1_unverified 2.1_default_writes_unverified"}
     env:
       PROFILE: ${{ matrix.profile }}
       SIZES: ${{ matrix.pieces }}
