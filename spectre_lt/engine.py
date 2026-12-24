@@ -96,6 +96,7 @@ ORDER_STEP = 256 * 1024         # how far a reader moves within a piece before t
 INDEX_BYTES = 1024**2           # of an index whose size is not known yet
 AIM_SECONDS = 2.5               # how long an aimed position stays wanted without a new sign
 ALONE_SECONDS = 2.0             # without a single peer before uTP is tried as well
+MAGNET_SECONDS = 60.0           # a magnet link without an answer may do so that long while somebody else reads
 # Where the DHT is entered. libtorrent itself knows only the last one, which tells whoever asks again three nodes.
 DHT_SERVERS = 'router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881,dht.libtorrent.org:25401'
 DHT_LOOKUP_SECONDS = 0.5
@@ -1673,7 +1674,8 @@ class LtEngine:
         self._reconcile_download_limits()
 
     def _allow_utp(self, needed):
-        """TCP reaches any normal swarm. A file left without a single peer may also try uTP."""
+        """TCP reaches any normal swarm. A file left without a single peer may also try uTP, and so may a magnet link that
+        leads nowhere: Docker on a Mac, for one, lets hardly any connection by TCP through."""
         if needed != self._utp_out:
             self.session.apply_settings({'enable_outgoing_utp': needed})
             self._utp_out = needed
@@ -3361,7 +3363,7 @@ class LtEngine:
                 self._complain('network update', exc)
             now = time.monotonic()
             items = self._iter_mts()
-            alone = False
+            alone = reading = old_link = False
             if any(mt.reader_file for mt in items):
                 try:
                     self.session.post_session_stats()
@@ -3398,9 +3400,15 @@ class LtEngine:
                         mt.last_status_poll = now
                         if mt.paused == was_paused:
                             mt.paused = _is_paused(st)
-                        if mt.seeding or mt.paused or not readers_live or dl['peers']:
+                        if mt.seeding or mt.paused or mt.ti is not None and (not readers_live or dl['peers']):
                             mt.alone_at = now
-                        alone = alone or now - mt.alone_at >= ALONE_SECONDS
+                        reading = reading or readers_live and dl['peers'] > 0
+                        if now - mt.alone_at >= ALONE_SECONDS:
+                            # A link may wait for days. Then it is not to slow down who reads something else.
+                            if mt.ti is None and now - mt.alone_at >= MAGNET_SECONDS:
+                                old_link = True
+                            else:
+                                alone = True
                         mt.dry_looks = mt.dry_looks + 1 if mt.waits and not mt.paused and not dl['speed'] else 0
                         dry = mt.dry_looks
                         need_window = mt.expire_aims_locked(now) or mt.window_dirty
@@ -3459,7 +3467,7 @@ class LtEngine:
                     if not mt.removed and not mt.stopping:
                         self._complain(f'look at {mt.hash[:8]}', exc)
 
-            self._allow_utp(alone)
+            self._allow_utp(alone or old_link and not reading)
             self._reconcile_download_limits()
             if now - self._last_ledger_retry >= self.ledger_retry_interval:
                 self._last_ledger_retry = now
@@ -3794,7 +3802,7 @@ class LtEngine:
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     break
-                mt.cond.wait(rem)
+                mt.cond.wait(min(rem, 0.5))  # Nobody calls when the daemon stops.
             has_ti = mt.ti is not None
             err = mt.error
         if not has_ti:

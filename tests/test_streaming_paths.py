@@ -94,6 +94,7 @@ class StreamingPaths(unittest.TestCase):
         eng._alerts_lost = False
         eng._checked_early = set()
         eng._turns, eng._in_turn, eng._held_back, eng._dht = threading.Lock(), [], [], True
+        eng._utp_out = False
         eng._pump_pass = 0
         eng._blocks_lock = threading.Lock()
         eng._queue_lock = threading.Lock()
@@ -355,6 +356,39 @@ class StreamingPaths(unittest.TestCase):
             # Without any address libtorrent goes on trying the names.
             servers = 'slow.example:1,gone.example:2'
             self.assertEqual(engine._dht_addresses(servers, seconds=0.05), servers)
+
+    def test_who_may_try_utp(self):
+        """A film after two seconds without a single peer, and a magnet link that leads nowhere for as long."""
+        self.eng._refresh_network = self.eng._expire_boost = self.eng._reconcile_download_limits = Mock()
+        self.eng._last_ledger_retry, self.eng.ledger_retry_interval, self.eng.opening_watchdog_seconds = time.monotonic(), 1e9, 0
+        self.eng._disk_queue = self.eng._dht_nodes = 0
+        peers, clock, film = 0, 1000.0, self.mt.ti
+        self.handle.status = lambda: SimpleNamespace(total_wanted=100, download_payload_rate=0, upload_payload_rate=0, num_peers=peers,
+                                                     num_seeds=0, progress=0, paused=False)
+        self.mt.created_at = self.mt.alone_at = clock
+
+        def look(after=0.5):
+            nonlocal clock
+            clock += after
+            with patch.object(self.eng.shutdown_ev, 'wait', side_effect=[False, True]), \
+                    patch.object(engine.time, 'monotonic', side_effect=lambda: clock), \
+                    patch.object(engine, '_torrent_state', return_value='downloading'):
+                self.eng._supervise_loop()
+            return self.eng._utp_out
+
+        self.mt.primary.readers.add('a')
+        self.assertEqual([look() for _ in range(5)], [False, False, False, True, True])
+        peers = 1
+        self.assertFalse(look())
+        self.mt.ti = None  # As a magnet link, whose one peer does not help.
+        self.mt.alone_at = clock
+        self.assertEqual([look() for _ in range(5)], [False, False, False, True, True])
+        self.assertTrue(look(50))
+        self.assertFalse(look(10))  # It has had its time while somebody reads from a peer.
+        self.mt.primary.readers.clear()
+        self.assertTrue(look())  # Nobody is slowed down.
+        self.mt.ti = film
+        self.assertFalse(look())
 
     def dry_reader(self):
         """A reader waits for thirty seconds, two looks a second. Something comes at 20 and 21, and at 30 it gives up.
