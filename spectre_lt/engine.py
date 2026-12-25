@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 import errno
 import functools
 import hashlib
+import ipaddress
 import itertools
 import logging
 import os
@@ -102,6 +103,7 @@ MAGNET_SECONDS = 60.0           # a magnet link without an answer may do so that
 # Where the DHT is entered. libtorrent itself knows only the last one, which tells whoever asks again three nodes.
 DHT_SERVERS = 'router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881,dht.libtorrent.org:25401'
 DHT_LOOKUP_SECONDS = 0.5
+DHT_AGAIN_SECONDS = 30.0        # a film that gets something now and then does not ask the servers more often
 ANNOUNCE_SKIPPED = 180           # libtorrent: this address has no way to the tracker
 # As many peers as a film may have, at once. Only with the native scheduler, which chooses among them: libtorrent's
 # picker gives a block to the first peer with room, and with more peers that is more often a slow one.
@@ -444,36 +446,101 @@ def _seeding_time(st):
 
 _looking_up = set()  # Servers whose lookup is still running. A resolver that hangs is not asked again meanwhile.
 _looking_up_lock = threading.Lock()
+_dht_found = {}  # (server, family) -> its last addresses. They still count when a lookup fails or takes too long.
 
 
-def _dht_addresses(servers, family=socket.AF_INET, seconds=DHT_LOOKUP_SECONDS):
-    """Those of these servers whose addresses are found in time, or all of them by name.
+def _dht_addresses(servers, family=socket.AF_INET, seconds=DHT_LOOKUP_SECONDS, stopped=lambda: False):
+    """The addresses of these servers as far as they are known in time, or all of them by name.
 
     libtorrent looks up one name after the other and starts its DHT after the last one. A torrent that is added
     before that waits a quarter of an hour until the DHT is asked for its peers.
     """
-    found = queue.SimpleQueue()
+    done = queue.SimpleQueue()
 
     def look_up(server):
         host, _, port = server.rpartition(':')
         try:
-            found.put({f'[{a[0]}]:{port}' for *_, a in socket.getaddrinfo(host, port, family, socket.SOCK_DGRAM)})
+            _dht_found[server, family] = {f'[{a[0]}]:{port}' for *_, a in socket.getaddrinfo(host, port, family, socket.SOCK_DGRAM)}
         except OSError:
-            found.put(set())
+            pass
         finally:
             with _looking_up_lock:
                 _looking_up.discard(server)
+            done.put(server)
 
     with _looking_up_lock:
-        names, addresses = [name for name in servers.split(',') if name not in _looking_up], set()
+        names = [name for name in servers.split(',') if name not in _looking_up]
         _looking_up.update(names)
     limit = time.monotonic() + seconds
     for name in names:
         threading.Thread(target=look_up, args=(name,), name='lt-dht-lookup', daemon=True).start()
-    with contextlib.suppress(queue.Empty):
-        for _ in names:
-            addresses |= found.get(timeout=max(0, limit - time.monotonic()))
-    return ','.join(sorted(addresses)) or servers
+    waiting = len(names)
+    while waiting and (left := limit - time.monotonic()) > 0 and not stopped():
+        with contextlib.suppress(queue.Empty):
+            done.get(timeout=min(left, 0.05))
+            waiting -= 1
+    return ','.join(sorted(set().union(*(_dht_found.get((name, family), ()) for name in servers.split(','))))) or servers
+
+
+def _ipv4(address):
+    """None for a name, for an address of IPv6, and for the short forms that other functions would take."""
+    try:
+        return ipaddress.IPv4Address(address)
+    except ValueError:
+        return None
+
+
+def _own_addresses(settings):
+    """Where the engine may ask servers of the DHT by itself: out by the way that libtorrent takes, or not at all.
+
+    Only for an engine that listens everywhere, or on this machine alone. The address of one card may be that of a tunnel, as
+    may its name. libtorrent then stays on that card, but a socket bound to its address leaves by the default route. And
+    nothing goes past a proxy.
+    """
+    if any(settings.get(name) for name in ('proxy_type', 'i2p_hostname', 'anonymous_mode', 'outgoing_interfaces')):
+        return []
+    addresses = [interface.strip().rpartition(':')[0] for interface in settings['listen_interfaces'].split(',')]
+    return [address for address in addresses if (ip := _ipv4(address)) and (ip.is_unspecified or ip.is_loopback)]
+
+
+def _nodes_near(hashes, servers, addresses, seconds=DHT_LOOKUP_SECONDS, stopped=lambda: False):
+    """The nodes that these servers of the DHT name next to these torrents, those of each answer as soon as it is there.
+
+    libtorrent asks its servers for a torrent only while it knows fewer than three nodes. Otherwise it begins with the eight
+    nearest it knows, and ends when those have answered. There are nodes that name nobody but each other, and dead ones.
+    This is for IPv4 only, a machine that has nothing but IPv6 is not helped yet.
+    """
+    numeric = [server for server in servers if _ipv4(server[0])]  # sendto would wait for the resolver, which hangs.
+    for address in addresses:
+        with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.bind((address, 0))
+            limit, asked = time.monotonic() + seconds, {}
+            for info_hash, server in itertools.product(hashes, numeric):
+                number = os.urandom(4)
+                question = {b't': number, b'y': b'q', b'q': b'get_peers', b'ro': 1, b'a': {b'id': os.urandom(20), b'info_hash': info_hash}}
+                with contextlib.suppress(OSError):
+                    sock.sendto(lt.bencode(question), server)
+                    asked[number] = server
+            if not asked:
+                continue  # Nobody can be reached from here, as from 127.0.0.1.
+            while asked and (left := limit - time.monotonic()) > 0 and not stopped():
+                sock.settimeout(min(left, 0.05))
+                try:
+                    data, sender = sock.recvfrom(4096)
+                    answer = lt.bdecode(data)
+                    if answer[b'y'] != b'r' or asked[answer[b't']] != sender:
+                        continue
+                    del asked[answer[b't']]
+                    nodes = [*struct.iter_unpack('>20x4sH', answer[b'r'][b'nodes'])]
+                except Exception:  # Nothing yet, or nothing that helps.
+                    continue
+                # A server on the internet does not send us to somebody's own network, nor to many places at once.
+                anywhere = not _ipv4(sender[0]).is_global
+                for ip, port in dict.fromkeys(nodes[:16]):
+                    ip = ipaddress.IPv4Address(ip)
+                    if port and (anywhere or ip.is_global and not ip.is_multicast):
+                        yield str(ip), port
+            return
 
 
 def _validate_target_path(save_path, rel_path):
@@ -947,6 +1014,8 @@ class ManagedTorrent:
         self.advanced_at = self.created_at
         self.alone_at = self.created_at  # last time a reader had at least one peer here
         self.dry_looks = 0  # so many looks in a row at which somebody waited and nothing came
+        self.asks_servers = False  # those of the DHT, in this row of looks
+        self.asked_servers_at = float('-inf')
         self.called_at = self.created_at  # last time a file was wanted after nothing was
         self.active_waiters = 0
         self.dl = {
@@ -1502,6 +1571,9 @@ class LtEngine:
             listen_interfaces=listen_interfaces,
             extra=extra_settings,
         )
+        self._own_addresses = _own_addresses(cfg)
+        self._dht_waiting = set()  # films for which the servers of the DHT are to be asked
+        self._dht_worker = None  # the thread that does so
         self._dht_family = socket.AF_UNSPEC if '[' in cfg['listen_interfaces'] else socket.AF_INET
         if cfg['enable_dht']:
             cfg['dht_bootstrap_nodes'] = _dht_addresses(cfg['dht_bootstrap_nodes'], self._dht_family)
@@ -3525,16 +3597,27 @@ class LtEngine:
                     if need_resume:
                         self._request_resume_save(mt)
                     # By itself libtorrent asks the DHT when a torrent begins, four seconds later and then every
-                    # quarter of an hour. This is after 1, 2, 4, 8 ... seconds.
-                    if self._dht and (mt.on_dht if mt.ti is None else not mt.private) and dry > 1 and dry & (dry - 1) == 0:
-                        if self._dht_nodes == 0:
-                            self._spawn_bg(self._enter_dht, name='lt-dht-enter')
-                        handle.force_dht_announce()
+                    # quarter of an hour. This is after 1, 2, 4, 8 ... seconds, and half a second after the first look
+                    # and with each question the DHT is entered again, next to this torrent. See _nodes_near.
+                    if self._may_use_dht(mt) and dry and dry & (dry - 1) == 0:
+                        mt.asks_servers = (dry > 1 and mt.asks_servers or mt.advanced_at == mt.created_at
+                                           or now - mt.asked_servers_at >= DHT_AGAIN_SECONDS)
+                        if self._own_addresses and mt.asks_servers or not self._own_addresses and dry > 1 and self._dht_nodes == 0:
+                            mt.asked_servers_at = now
+                            self._dht_waiting.add(mt)
+                        if dry > 1:
+                            handle.force_dht_announce()
                 except Exception as exc:
                     # A torrent may go away meanwhile. Anything else would stop the care for all of them without a word.
                     if not mt.removed and not mt.stopping:
                         self._complain(f'look at {mt.hash[:8]}', exc)
 
+            # One for all of them. Who comes while it is still out waits for the next look.
+            if self._dht_waiting and not (self._dht_worker and self._dht_worker.is_alive()):
+                films = [mt for mt in self._dht_waiting if mt.dry_looks and not mt.stopping and self._may_use_dht(mt)]
+                self._dht_waiting.clear()
+                if films:
+                    self._dht_worker = self._spawn_bg(self._enter_dht, [i for mt in films for i in mt.ids], name='lt-dht-enter')
             self._allow_utp(alone or old_link and not reading)
             self._reconcile_download_limits()
             if now - self._last_ledger_retry >= self.ledger_retry_interval:
@@ -3573,11 +3656,22 @@ class LtEngine:
             handle = mt.handle
         handle.set_flags(_discovery_mask())
 
-    def _enter_dht(self):
-        """Try the DHT's servers again. Without a network when the engine started, it knows nobody and stays so."""
-        for server in _dht_addresses(DHT_SERVERS, self._dht_family).split(','):
-            host, _, port = server.rpartition(':')
-            self.session.add_dht_node((host.strip('[]'), int(port)))
+    def _may_use_dht(self, mt):
+        return self._dht and (mt.on_dht if mt.ti is None else not mt.private)
+
+    def _enter_dht(self, ids):
+        """Try the DHT's servers again, and take in whom they name next to these torrents. The next question begins with those.
+
+        Without a network when the engine started, it knows nobody and stays so. With the wrong nodes it stays among them.
+        """
+        session, stopped = self.session, self.shutdown_ev.is_set
+        servers = [(host.strip('[]'), int(port)) for host, _, port in
+                   (server.rpartition(':') for server in _dht_addresses(DHT_SERVERS, self._dht_family, stopped=stopped).split(','))]
+        hashes = [bytes.fromhex(i) for i in ids if len(i) == 40]  # The long one of v2 is there in its short form as well.
+        for node in itertools.chain(servers, _nodes_near(hashes, servers, self._own_addresses, stopped=stopped)):
+            if stopped():
+                return
+            session.add_dht_node(node)
 
     def _maybe_reannounce(self, mt, handle, *, cooldown=30.0):
         now = time.monotonic()

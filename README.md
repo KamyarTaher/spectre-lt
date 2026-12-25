@@ -8,6 +8,16 @@ A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, bu
 
 [Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
 
+## 0.6.3
+
+**A film whose peers only the DHT knows no longer hangs at the start.** The tracker of the Ubuntu image, for example, names a single peer, so all others have to come from the DHT. Now and then the engine knew only nodes of the DHT that lead nowhere, and asked those again and again. While a reader waits for data, it now asks the four public entry servers for nodes next to the film and goes on from there. On 40 machines, in turns with 0.6.2, 10 of 2,836 starts got nothing within two minutes before, and none of 2,836 with the repair. All other starts take as long as before. The code was reviewed and tightened after that. A shorter run with the final version, 348 starts of each on 12 machines, met no such start in either and was no slower.
+
+The entry servers so learn the hash of a public film and your address when nothing has come within half a second. This is never done for a private torrent, with the DHT switched off, with a proxy, I2P or anonymous mode, or when the engine is told to use one network address or card only, such as that of a VPN.
+
+- A magnet link that still waits for an answer is no longer lost when the daemon is killed. It could not be opened again after that.
+- Two clients that remove the same film at the same moment no longer get in each other's way, nor in that of somebody who opens it again.
+- A film that is removed while a reader waits no longer leaves an error in the log. A piece that fails its check leaves a line there, once.
+
 ## 0.6.2
 
 **A tracker that works no longer counts as broken when you only want some files of a torrent.** That was so for each season of which you watch one episode. Only the state that `torrent_trackers` reports was wrong: the tracker was asked and answered as usual.
@@ -401,7 +411,7 @@ A public torrent with other trackers, or with the DHT, simply goes on without th
 | `SPECTRE_LT_PORT` | `6881` | BitTorrent P2P TCP/UDP peer port (UPnP and NAT-PMP are disabled) |
 | `SPECTRE_LT_LISTEN_INTERFACES` | `0.0.0.0:<port>` | Libtorrent P2P wire `listen_interfaces` (BitTorrent peer socket only, required for outbound/inbound peer connections; pin to `127.0.0.1:<port>` for offline or loopback-only testing). Control RPC (`0600` Unix socket) and the HTTP bridge (`127.0.0.1:8765`) never bind to `0.0.0.0` by default |
 | `SPECTRE_LT_NETWORK_MODE` | `auto` | `auto` (Linux route probe), `wifi`, or `ethernet` |
-| `SPECTRE_LT_ENABLE_DHT` | `true` | Enable session DHT for public torrents, entered through the public servers of BitTorrent, uTorrent, Transmission and libtorrent; `private=1` torrents always disable DHT/LSD/PEX per BEP 27 |
+| `SPECTRE_LT_ENABLE_DHT` | `true` | Enable session DHT for public torrents, entered through the public servers of BitTorrent, uTorrent, Transmission and libtorrent, which are also asked for a public film when nothing has come within half a second, and so learn its hash and your address; `private=1` torrents always disable DHT/LSD/PEX per BEP 27 |
 | `SPECTRE_LT_ENABLE_LSD` | `false` | Enable Local Service Discovery for public torrents (ignored on `private=1` torrents per BEP 27) |
 | `SPECTRE_LT_PRIVATE_ONLY` | `false` | When `true`, reject torrents without `private=1` |
 | `SPECTRE_LT_IDLE_DL_LIMIT` | `6 MiB/s` (Wi-Fi) / `0` (Ethernet) | Idle download rate cap in bytes/s (`0` = unlimited) |
