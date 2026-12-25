@@ -719,8 +719,8 @@ class Ledger:
                 return False
             if allowed_states and row['state'] not in allowed_states:
                 return False
+            self.delete_resume(h)  # Before somebody else can claim it and write one.
             c.execute('DELETE FROM lt_owner WHERE hash=?', (h,))
-        self.delete_resume(h)
         return True
 
     def abandon_files(self, row):
