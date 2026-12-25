@@ -10,7 +10,7 @@ A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, bu
 
 ## 0.6.3
 
-**A film whose peers only the DHT knows no longer hangs at the start.** The tracker of the Ubuntu image, for example, names a single peer, so all others have to come from the DHT. Now and then the engine knew only nodes of the DHT that lead nowhere, and asked those again and again. While a reader waits for data, it now asks the four public entry servers for nodes next to the film and goes on from there. On 40 machines, in turns with 0.6.2, 10 of 2,836 starts got nothing within two minutes before, and none of 2,836 now. All other starts take as long as before.
+**A film whose peers only the DHT knows no longer hangs at the start.** The tracker of the Ubuntu image, for example, names a single peer, so all others have to come from the DHT. Now and then the engine knew only nodes of the DHT that lead nowhere, and asked those again and again. While a reader waits for data, it now asks the four public entry servers for nodes next to the film and goes on from there. On 40 machines, in turns with 0.6.2, 10 of 2,836 starts got nothing within two minutes before, and none of 2,836 with the repair. All other starts take as long as before. The code was reviewed and tightened after that. A shorter run with the final version, 348 starts of each on 12 machines, met no such start in either and was no slower.
 
 The entry servers so learn the hash of a public film and your address when nothing has come within half a second. This is never done for a private torrent, with the DHT switched off, with a proxy, I2P or anonymous mode, or when the engine is told to use one network address or card only, such as that of a VPN.
 
