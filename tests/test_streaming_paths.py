@@ -1,5 +1,6 @@
 """End-to-end scheduling and verification tests with a deterministic native handle."""
 import base64
+import contextlib
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 import errno
@@ -2358,6 +2359,26 @@ class StreamingPaths(unittest.TestCase):
                     self.assertIs(here.result(5), self.mt)
                 self.eng.ledger.delete_owner(HASH)
 
+    def test_who_claims_a_film_right_after_its_row_is_gone_keeps_what_it_writes(self):
+        self.claim_row()
+        ledger = self.eng.ledger
+        ledger.write_resume_atomic(HASH, b'old')
+        db = ledger.db
+
+        @contextlib.contextmanager
+        def then_somebody_else():
+            with db() as conn:
+                yield conn
+            ledger.db = db
+            self.assertIsNone(ledger.get_owner(HASH))
+            self.claim_row()
+            written.append(ledger.read_resume(HASH))
+            ledger.write_resume_atomic(HASH, b'new')
+
+        written, ledger.db = [], then_somebody_else
+        self.assertTrue(ledger.delete_owner(HASH))
+        self.assertEqual((written, ledger.read_resume(HASH)), ([None], b'new'))
+
     def test_a_removal_leaves_a_claim_alone_that_has_only_its_row_yet(self):
         self.eng.torrents.clear()
         self.eng.handle_map.clear()
@@ -2397,19 +2418,36 @@ class StreamingPaths(unittest.TestCase):
                 self.assertEqual(self.eng.ledger.get_owner(HASH)['state'], 'CLAIMED')
                 self.eng.ledger.delete_owner(HASH)
 
-    def test_a_link_that_was_removed_and_claimed_again_is_not_rejected(self):
-        self.removable()
-        self.eng.stop_announce_timeout = 0
+    def test_a_link_that_was_removed_and_claimed_again_is_neither_rejected_nor_filled_in(self):
+        fake = SimpleNamespace(torrent_flags=SimpleNamespace(disable_dht=8, disable_lsd=16, disable_pex=32),
+                               create_torrent=Mock(), bencode=lambda _: b'torrent')
+        for leads_to in 'nothing we take', 'a film':
+            with self.subTest(leads_to), patch.object(engine, 'lt', fake), patch.object(engine.log, 'warning') as warned:
+                self.install()
+                self.removable()
+                self.eng.stop_announce_timeout = 0
+                self.eng.session.remove_torrent.reset_mock()
+                self.handle.trackers = self.handle.url_seeds = lambda: []
+                self.handle.set_flags = Mock()
+                ti, self.mt.ti = self.mt.ti, None
+                ti.priv = lambda: True
 
-        def again():
-            self.eng.remove_torrent([HASH])
-            self.claim_row()
-            raise ValueError('not a film')
+                def again():
+                    self.eng.remove_torrent([HASH])
+                    self.claim_row()
+                    self.eng.ledger.write_resume_atomic(HASH, b'new')
+                    if leads_to != 'a film':
+                        raise ValueError(leads_to)
+                    return ti
 
-        self.mt.ti, self.handle.torrent_file = None, again
-        self.eng._accept_metadata(self.mt)
-        self.assertIsNotNone(self.eng.ledger.get_owner(HASH))
-        self.eng.session.remove_torrent.assert_called_once()
+                self.handle.torrent_file = again
+                self.eng._accept_metadata(self.mt)
+                self.assertEqual(self.eng.ledger.get_torrent_blob(HASH), make_v1_single_torrent()[0])
+                self.assertEqual(self.eng.ledger.read_resume(HASH), b'new')
+                self.assertIsNone(self.mt.ti)
+                self.assertEqual(warned.called, leads_to != 'a film')
+                self.eng.session.remove_torrent.assert_called_once()
+                self.eng.ledger.delete_owner(HASH)
 
     def test_a_piece_that_fails_its_hash_leaves_one_line(self):
         self.mt.proof_only.add(6)  # A reader has met a hole in it before.

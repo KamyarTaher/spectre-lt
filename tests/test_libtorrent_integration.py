@@ -4,6 +4,7 @@ Skipped cleanly when python3-libtorrent is not installed in the local Python env
 Run inside the provided Ubuntu Dockerfile to execute against real libtorrent 2.0.
 """
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
 import logging
@@ -435,6 +436,28 @@ class RestartTests(unittest.TestCase):
             mt = eng._lookup_mt(self.hash)
             self.assertEqual((mt.tracker_urls, mt.web_seeded), (trackers, True))
             self.assertEqual([t['url'] for t in mt.handle.trackers()], trackers)
+
+    def test_who_adds_a_film_while_it_is_being_removed_gets_it_anew(self):
+        resume = self.resume(32)
+        with self.engine() as eng, ThreadPoolExecutor(2) as pool:
+            eng.stop_announce_timeout = 0
+            for name, add in (('torrent', lambda: eng.add_manual(raw_torrent=self.raw)),
+                              ('link', lambda: eng.add_manual(magnet=f'magnet:?xt=urn:btih:{self.hash}')),
+                              ('import', lambda: eng.import_torrent(self.raw, resume, save_path=self.folder))):
+                with self.subTest(name):
+                    eng.claim(self.raw)
+                    before = eng._lookup_mt(self.hash)
+                    with before.removal:  # The removal has begun and cannot end yet.
+                        gone = pool.submit(eng.remove_torrent, [self.hash])
+                        self.until(lambda: before.stopping)
+                        added = pool.submit(add)
+                        time.sleep(0.2)
+                    self.assertEqual(gone.result(10)['removed'], [self.hash])
+                    answer = added.result(15)
+                    self.assertFalse(answer.get('duplicate') or answer.get('already_loaded'), answer)
+                    self.assertIsNot(eng._lookup_mt(self.hash) or before, before)
+                    self.assertIsNotNone(eng.ledger.get_owner(self.hash))
+                    eng.remove_torrent([self.hash])
 
     def test_an_import_goes_on_with_the_rest(self):
         for had in (0, 16, 31):
