@@ -443,36 +443,40 @@ def _seeding_time(st):
 
 _looking_up = set()  # Servers whose lookup is still running. A resolver that hangs is not asked again meanwhile.
 _looking_up_lock = threading.Lock()
+_dht_found = {}  # (server, family) -> its last addresses. They still count when a lookup fails or takes too long.
 
 
-def _dht_addresses(servers, family=socket.AF_INET, seconds=DHT_LOOKUP_SECONDS):
-    """Those of these servers whose addresses are found in time, or all of them by name.
+def _dht_addresses(servers, family=socket.AF_INET, seconds=DHT_LOOKUP_SECONDS, stopped=lambda: False):
+    """The addresses of these servers as far as they are known in time, or all of them by name.
 
     libtorrent looks up one name after the other and starts its DHT after the last one. A torrent that is added
     before that waits a quarter of an hour until the DHT is asked for its peers.
     """
-    found = queue.SimpleQueue()
+    done = queue.SimpleQueue()
 
     def look_up(server):
         host, _, port = server.rpartition(':')
         try:
-            found.put({f'[{a[0]}]:{port}' for *_, a in socket.getaddrinfo(host, port, family, socket.SOCK_DGRAM)})
+            _dht_found[server, family] = {f'[{a[0]}]:{port}' for *_, a in socket.getaddrinfo(host, port, family, socket.SOCK_DGRAM)}
         except OSError:
-            found.put(set())
+            pass
         finally:
             with _looking_up_lock:
                 _looking_up.discard(server)
+            done.put(server)
 
     with _looking_up_lock:
-        names, addresses = [name for name in servers.split(',') if name not in _looking_up], set()
+        names = [name for name in servers.split(',') if name not in _looking_up]
         _looking_up.update(names)
     limit = time.monotonic() + seconds
     for name in names:
         threading.Thread(target=look_up, args=(name,), name='lt-dht-lookup', daemon=True).start()
-    with contextlib.suppress(queue.Empty):
-        for _ in names:
-            addresses |= found.get(timeout=max(0, limit - time.monotonic()))
-    return ','.join(sorted(addresses)) or servers
+    waiting = len(names)
+    while waiting and (left := limit - time.monotonic()) > 0 and not stopped():
+        with contextlib.suppress(queue.Empty):
+            done.get(timeout=min(left, 0.05))
+            waiting -= 1
+    return ','.join(sorted(set().union(*(_dht_found.get((name, family), ()) for name in servers.split(','))))) or servers
 
 
 def _nodes_near(info_hash, servers, interfaces, seconds=DHT_LOOKUP_SECONDS):

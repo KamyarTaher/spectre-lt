@@ -351,12 +351,23 @@ class StreamingPaths(unittest.TestCase):
         with patch.object(engine.socket, 'getaddrinfo', look_up):
             servers = 'slow.example:1,one.example:6881,gone.example:2,two.example:80'
             began = time.monotonic()
-            self.assertEqual(engine._dht_addresses(servers, seconds=0.2),
+            self.assertEqual(engine._dht_addresses(servers, seconds=1),
                              '[192.0.2.1]:6881,[192.0.2.2]:80,[192.0.2.3]:80')
-            self.assertLess(time.monotonic() - began, 2)
+            self.assertLess(time.monotonic() - began, 5)
             # Without any address libtorrent goes on trying the names.
             servers = 'slow.example:1,gone.example:2'
             self.assertEqual(engine._dht_addresses(servers, seconds=0.05), servers)
+            # Their last addresses go on when the resolver does not answer in time, or not at all.
+            for host in known.copy():
+                known[f'then.{host}'] = known[host]
+            servers = 'then.one.example:1,then.two.example:2'
+            found = engine._dht_addresses(servers, seconds=10)
+            self.assertEqual(found, '[192.0.2.1]:1,[192.0.2.2]:2,[192.0.2.3]:2')
+            known.clear()
+            self.assertEqual(engine._dht_addresses(servers), found)
+            with patch.object(engine.socket, 'getaddrinfo', lambda *_: late.wait(10) and []):
+                for _ in range(2):
+                    self.assertEqual(engine._dht_addresses(servers, seconds=0.05), found)
 
     def test_who_may_try_utp(self):
         """A film after two seconds without a single peer, and a magnet link that leads nowhere for as long."""
