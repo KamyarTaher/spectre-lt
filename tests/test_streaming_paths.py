@@ -100,6 +100,7 @@ class StreamingPaths(unittest.TestCase):
         eng._blocks_lock = threading.Lock()
         eng._queue_lock = threading.Lock()
         eng._blocks_until = float('inf')
+        eng._own_addresses, eng._dht_waiting, eng._dht_worker, eng._dht_nodes = ['0.0.0.0'], set(), None, 100
         eng.session = Mock()
         eng.config = Config(self.root / 'state', self.root / 'data', self.root / 'tmp', self.root / 'sock')
         eng.ledger = Ledger(eng.config)
@@ -451,53 +452,134 @@ class StreamingPaths(unittest.TestCase):
                 self.assertEqual(self.handle.unset_flags.call_args_list, [call(8)] if asked else [])  # LSD and PEX wait for the metadata.
                 self.assertEqual(self.handle.set_flags.call_args_list, [call(56)] if again and key in again[1] else [])
 
-    def dry_reader(self):
+    def dry_reader(self, data=(20, 21), end=30):
         """A reader waits for thirty seconds, two looks a second. Something comes at 20 and 21, and at 30 it gives up.
 
-        Returns when the DHT was asked for peers, and when it was entered again and where.
+        Returns when the DHT was asked for peers, and when it was entered again and where. It knows nobody up to look 7.
         """
-        self.eng._last_ledger_retry = time.monotonic()
-        self.eng.ledger_retry_interval = 30
+        self.eng._last_ledger_retry = 1000.0
+        self.eng.ledger_retry_interval = 1e9
         self.eng.opening_watchdog_seconds = self.eng._disk_queue = 0
         self.eng._refresh_network = self.eng._expire_boost = self.eng._allow_utp = Mock()
         looks, asked, entered, speed = itertools.count(1), [], [], 0
         self.handle.force_dht_announce = lambda: asked.append(look)
         self.eng.session.add_dht_node = lambda server: entered.append((look, server))
         self.eng._spawn_bg = lambda target, *args, name: target(*args)
-        self.eng._dht_family, self.eng._interfaces = engine.socket.AF_UNSPEC, '0.0.0.0:6881'
+        self.eng._dht_family = engine.socket.AF_UNSPEC
         self.handle.status = lambda: SimpleNamespace(total_wanted=100, download_payload_rate=speed,
             upload_payload_rate=0, num_peers=1, num_seeds=0, progress=0, paused=False)
         waiter = object()
+        self.mt.created_at = self.mt.advanced_at = 1000.0
 
         def wait(seconds):
             nonlocal look, speed
             look = next(looks)
             if look == 1:
                 self.mt.waits[waiter] = 0, None
-            speed = 1000 if look in (20, 21) else 0
-            if look == 30:
+            speed = 1000 if look in data else 0
+            self.eng._dht_nodes = 0 if look < 8 else 100
+            if look == end:
                 self.mt.waits.clear()
-            return look > 60
+            return look > end + 30
 
         look = 0
         with patch.object(self.eng.shutdown_ev, 'wait', side_effect=wait), \
+                patch.object(engine.time, 'monotonic', side_effect=lambda: 1000 + look / 2), \
                 patch.object(engine, '_dht_addresses', return_value='[192.0.2.1]:6881,two.example:80') as self.lookups, \
-                patch.object(engine, '_nodes_near', return_value={('192.0.2.9', 9)}) as self.near, \
+                patch.object(engine, '_nodes_near', side_effect=lambda _, __, own, **___: [('192.0.2.9', 9)] if own else []) as self.near, \
                 patch.object(engine, '_torrent_state', return_value='downloading'):
             self.eng._supervise_loop()
         return asked, entered
 
+    SERVERS = [('192.0.2.1', 6881), ('two.example', 80)]
+
     def test_a_reader_that_gets_nothing_asks_the_dht_again(self):
-        self.eng._dht = True
         asked, entered = self.dry_reader()
         # After 1, 2, 4 and 8 seconds, from the start and from the moment nothing comes any more.
         self.assertEqual(asked, [2, 4, 8, 16, 23, 25, 29])
         # It is entered again before that and each time, by its servers and by whom they name next to the film. The nodes that it
         # knows may be dead or name only each other.
-        servers = [('192.0.2.1', 6881), ('two.example', 80)]
-        self.assertEqual(entered, [(n, node) for n in (1, 2, 4, 8, 16, 22, 23, 25, 29) for node in (*servers, ('192.0.2.9', 9))])
-        self.near.assert_called_with(bytes.fromhex(self.mt.hash), servers, '0.0.0.0:6881')
-        self.lookups.assert_called_with(engine.DHT_SERVERS, engine.socket.AF_UNSPEC)
+        self.assertEqual(entered, [(n, node) for n in (1, 2, 4, 8, 16) for node in (*self.SERVERS, ('192.0.2.9', 9))])
+        self.assertEqual(self.near.call_args.args, ([bytes.fromhex(self.mt.hash)], self.SERVERS, ['0.0.0.0']))
+        self.assertEqual(self.lookups.call_args.args, (engine.DHT_SERVERS, engine.socket.AF_UNSPEC))
+
+    def test_a_film_that_comes_in_drops_does_not_ask_the_servers_each_time(self):
+        entered = lambda: sorted({n for n, _ in self.dry_reader(data=range(3, 200, 2), end=200)[1]})
+        self.assertEqual(entered(), [1, 2, 62, 122, 182])  # Thirty seconds later at the soonest.
+        self.install()
+        # A row that has begun too early may ask once that time is over, and then goes on as every other.
+        self.assertEqual(sorted({n for n, _ in self.dry_reader(data=(20,), end=300)[1]}), [1, 2, 4, 8, 16, 84, 148, 276])
+
+    def test_without_a_way_of_its_own_the_engine_enters_the_dht_only_when_it_knows_nobody(self):
+        self.eng._own_addresses = []
+        asked, entered = self.dry_reader()
+        self.assertEqual(asked, [2, 4, 8, 16, 23, 25, 29])
+        self.assertEqual(entered, [(n, server) for n in (2, 4) for server in self.SERVERS])
+        self.assertEqual(self.lookups.call_count, 2)
+
+    def test_one_thread_asks_the_dht_for_all_films_that_wait(self):
+        self.eng._refresh_network = self.eng._expire_boost = self.eng._reconcile_download_limits = self.eng._allow_utp = Mock()
+        self.eng._last_ledger_retry, self.eng.ledger_retry_interval, self.eng.opening_watchdog_seconds = time.monotonic(), 1e9, 0
+        self.eng._disk_queue, self.eng._dht_family = 0, engine.socket.AF_INET
+        self.handle.force_dht_announce = Mock()
+        self.handle.status = lambda: SimpleNamespace(total_wanted=100, download_payload_rate=0, upload_payload_rate=0, num_peers=1,
+                                                     num_seeds=0, progress=0, paused=False)
+        films = [ManagedTorrent(ids[0], ids, self.handle, self.mt.ti, self.root, 0) for ids in
+                 (['1' * 40], ['2' * 40, '3' * 40, '2' * 64], ['4' * 40], ['5' * 40])]
+        hashes = [bytes.fromhex(digit * 40) for digit in '12345']
+        for film in films[:3]:
+            film.waits[self] = 0, None
+        self.eng.torrents = {film.hash: film for film in films}
+        out, release, looks = threading.Event(), threading.Event(), itertools.count(1)
+        self.addCleanup(release.set)
+        gone = []
+
+        def near(asked, *_, **__):
+            gone.append(sorted(asked))
+            out.set()
+            release.wait(10)
+            return []
+
+        def wait(_):
+            look = next(looks)
+            if look == 2:
+                self.assertTrue(out.wait(5))
+                films[3].waits[self] = 0, None  # While the others are being asked for.
+            if look == 3:
+                films[2].private = True  # It has turned out to be, and waits already.
+            if look == 5:
+                self.assertEqual(len(gone), 1)
+                release.set()
+                self.eng._dht_worker.join(5)
+            return look > 5
+
+        with patch.object(self.eng.shutdown_ev, 'wait', side_effect=wait), patch.object(engine, '_dht_addresses', return_value='[192.0.2.1]:1'), \
+                patch.object(engine, '_nodes_near', near), patch.object(engine, '_torrent_state', return_value='downloading'):
+            self.eng._supervise_loop()
+            self.eng._join_bg_threads()
+        self.assertEqual(gone, [hashes[:4], [*hashes[:3], hashes[4]]])
+        self.assertEqual(self.eng.session.add_dht_node.call_args_list, [call(('192.0.2.1', 1))] * 2)
+
+    def test_the_dht_is_left_alone_when_the_engine_stops(self):
+        def near(*_, stopped, **__):
+            self.assertFalse(stopped())
+            self.eng.shutdown_ev.set()
+            self.eng.session = None
+            yield '192.0.2.9', 9
+
+        session, self.eng._dht_family = self.eng.session, engine.socket.AF_INET
+        with patch.object(engine, '_dht_addresses', return_value='[192.0.2.1]:1'), patch.object(engine, '_nodes_near', near):
+            self.eng._enter_dht([HASH])
+            self.eng._enter_dht([HASH])
+        session.add_dht_node.assert_called_once_with(('192.0.2.1', 1))
+        began = time.monotonic()
+        with patch.object(engine.socket, 'getaddrinfo', lambda *_: time.sleep(1) or []):
+            engine._dht_addresses('stopping.example:1', seconds=10, stopped=lambda: True)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as silent:
+            silent.bind(('127.0.0.1', 0))
+            with patch.object(engine, 'lt', SimpleNamespace(bencode=lambda _: b'?')):
+                self.assertEqual([*engine._nodes_near([bytes(20)], [silent.getsockname()], ['127.0.0.1'], 10, lambda: time.monotonic() > began + 0.2)], [])
+        self.assertLess(time.monotonic() - began, 3)
 
     def test_no_dht_and_no_lookup_for_a_private_film_or_without_dht(self):
         for dht, private in ((False, False), (True, True)):

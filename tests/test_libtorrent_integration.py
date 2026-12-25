@@ -693,10 +693,15 @@ class DhtNode(threading.Thread):
         self.address = self.socket.getsockname()
         self.socket.settimeout(0.2)
         self.over = threading.Event()
-        test.addCleanup(self.socket.close)
-        test.addCleanup(self.join)
-        test.addCleanup(self.over.set)
+        test.addCleanup(self.stop)
         self.start()
+
+    def stop(self):
+        self.over.set()
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+            other.sendto(b'de', self.address)  # So that it looks up at once.
+        self.join()
+        self.socket.close()
 
     def compact(self):
         return self.number + socket.inet_aton('127.0.0.1') + struct.pack('>H', self.address[1])
@@ -750,35 +755,104 @@ class DhtTests(unittest.TestCase):
                 eng.shutdown()
 
     def test_what_the_servers_of_the_dht_name_next_to_a_film(self):
-        film = bytes.fromhex(self.hash)
-        far = DhtNode(self, bytes(20), lambda _: [])
-        near = DhtNode(self, film, lambda _: [])
-        servers = [DhtNode(self, bytes(20), lambda target, there=there: [there] if target == film else []).address for there in (far, near)]
-        self.assertEqual({*engine._nodes_near(film, servers, '127.0.0.1:0')}, {far.address, near.address})
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
-            other.bind(('127.0.0.1', 0))
+        film, second = bytes.fromhex(self.hash), bytes(range(20))
+        far, near, other = (DhtNode(self, bytes(20), lambda _: []) for _ in range(3))
+        servers = [DhtNode(self, bytes(20), lambda target, there=there: [there] if target == film else [other] if target == second else []).address
+                   for there in (far, near)]
+        self.assertEqual({*engine._nodes_near([film], servers, ['127.0.0.1'])}, {far.address, near.address})
+        self.assertEqual({*engine._nodes_near([film, second], servers, ['127.0.0.1'])}, {far.address, near.address, other.address})
 
-            def answer(wrong):
-                sender = other.recvfrom(4096)[1]
-                if wrong is not None:
-                    other.sendto(wrong, sender)
+    def answers(self, *answers, address='127.0.0.1', seconds=5.0):
+        """What the engine takes from a server that gives these answers to one question, and how long it waits for more.
 
-            for wrong in None, b'x', b'de', lt.bencode({b'r': {b'nodes': b'short'}}), lt.bencode({b'r': {b'nodes': 7}}), lt.bencode({b'r': 7}):
-                with self.subTest(wrong=wrong):
-                    says = threading.Thread(target=answer, args=(wrong,))
-                    says.start()
-                    self.assertEqual([*engine._nodes_near(film, [other.getsockname(), servers[0]], '127.0.0.1:0', 0.3)], [far.address])
-                    says.join()
-        # Never by another way than the one that libtorrent was given.
-        for interfaces in 'tun9:6881,[::]:6881', 'tun9:6881,', '', 'localhost:0':
-            self.assertEqual([*engine._nodes_near(film, servers, interfaces)], [], interfaces)
-        # A server that is still known by its name only: its resolver hangs, and asking it would hang too.
-        named = DhtNode(self, bytes(20), lambda _: [near])
-        self.assertEqual([*engine._nodes_near(film, [('localhost', named.address[1])], '0.0.0.0:0', 0.3)], [])
-        self.assertEqual(named.asked, [])
-        eng = LtEngine(config=self.cfg, extra_settings={'proxy_type': 2, 'proxy_hostname': '127.0.0.1', 'proxy_port': 9})
-        self.addCleanup(eng.shutdown)
-        self.assertEqual(eng._interfaces, '')
+        An answer is a function: from the question it makes a message, and maybe says who sends it instead of the server.
+        """
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as stranger:
+            for each in server, stranger:
+                each.settimeout(5)
+                each.bind(('127.0.0.1', 0))
+
+            def serve():
+                data, sender = server.recvfrom(4096)
+                for answer in answers:
+                    message, by_stranger = answer(lt.bdecode(data))
+                    (stranger if by_stranger else server).sendto(message, sender)
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            began = time.monotonic()
+            nodes = [*engine._nodes_near([bytes(20)], [server.getsockname()], [address], seconds)]
+            took = time.monotonic() - began
+            thread.join(5)
+            return nodes, took
+
+    @staticmethod
+    def answer(*nodes, by_stranger=False, **other):
+        packed = b''.join(bytes(20) + socket.inet_aton(ip) + struct.pack('>H', port) for ip, port in nodes)
+        return lambda question: (lt.bencode({b't': question[b't'], b'y': b'r', b'r': {b'nodes': packed},
+                                             **{name.encode(): value for name, value in other.items()}}), by_stranger)
+
+    def test_only_an_answer_to_the_own_question_counts(self):
+        right, wrong = self.answer(('192.0.2.1', 1)), ('192.0.2.2', 2)
+        for name, junk in (('number', self.answer(wrong, t=b'near')), ('kind', self.answer(wrong, y=b'q')), ('no kind', self.answer(wrong, y=7)),
+                           ('sender', self.answer(wrong, by_stranger=True)), ('text', lambda _: (b'x', False)), ('empty', lambda _: (b'de', False)),
+                           ('list', lambda _: (b'le', False))):
+            with self.subTest(name):
+                self.assertEqual(self.answers(junk, junk, junk, right)[0], [('192.0.2.1', 1)])
+        # Each server says it once, and then nobody waits for more.
+        nodes, took = self.answers(right, self.answer(wrong))
+        self.assertEqual(nodes, [('192.0.2.1', 1)])
+        self.assertLess(took, 4)
+        for name, useless in ('short', {b'nodes': b'short'}), ('a number', {b'nodes': 7}), ('nothing', {}), ('no dictionary', 7):
+            with self.subTest(name):
+                nodes, took = self.answers(self.answer(r=useless))
+                self.assertEqual(nodes, [])
+                self.assertLess(took, 4)
+
+    def test_a_server_cannot_send_the_engine_anywhere(self):
+        many = [(f'8.8.{i}.8', 1) for i in range(150)]
+        self.assertEqual(self.answers(self.answer(*many))[0], many[:16])
+        self.assertEqual(self.answers(self.answer(*[('8.8.8.8', 1)] * 9, ('8.8.8.8', 0)))[0], [('8.8.8.8', 1)])
+        inside = [(ip, 1) for ip in ('127.0.0.1', '10.0.0.1', '192.168.1.1', '169.254.1.1', '100.64.0.1', '0.0.0.0', '224.0.0.1', '255.255.255.255')]
+        self.assertEqual(self.answers(self.answer(*inside))[0], inside)  # From one on this machine.
+        real = engine.ipaddress.IPv4Address
+
+        class Elsewhere(real):  # Nobody on the internet is asked here, so this machine is taken for one there.
+            is_global = property(lambda self: str(self) == '127.0.0.1' or real(self).is_global)
+
+        with patch.object(engine.ipaddress, 'IPv4Address', Elsewhere):
+            self.assertEqual(self.answers(self.answer(*inside[1:], ('8.8.8.8', 1)))[0], [('8.8.8.8', 1)])
+
+    def test_the_servers_are_asked_from_the_first_address_that_reaches_them(self):
+        near = DhtNode(self, bytes(20), lambda _: [])
+        server = DhtNode(self, bytes(20), lambda _: [near])
+
+        class Cut(socket.socket):
+            def sendto(self, *args):
+                if self.getsockname()[0] == '127.0.0.1':
+                    raise OSError('no way from here')
+                return super().sendto(*args)
+
+        with patch.object(engine.socket, 'socket', Cut):  # The first belongs to somebody else, and the second leads nowhere.
+            self.assertEqual([*engine._nodes_near([bytes(20)], [server.address], ['192.0.2.1', '127.0.0.1', '0.0.0.0'])], [near.address])
+        began = time.monotonic()
+        # Nobody to ask: a server that is still known by its name only, whose resolver hangs and would do so again, and one with IPv6.
+        for servers in [('localhost', server.address[1])], [('::1', server.address[1])], []:
+            self.assertEqual([*engine._nodes_near([bytes(20)], servers, ['0.0.0.0'], 10)], [])
+        self.assertLess(time.monotonic() - began, 5)
+
+    def test_the_engine_asks_nobody_past_the_way_that_libtorrent_was_given(self):
+        for interfaces, addresses in (('0.0.0.0:6881', ['0.0.0.0']), ('[::]:6881, 192.0.2.7:0 ,tun9:6881,10.1.2.3:5', ['192.0.2.7', '10.1.2.3']),
+                                      ('tun9:6881', []), ('[::]:6881', []), ('', []), ('localhost:0', []), ('0:0,127.1:0', [])):
+            self.assertEqual(engine._own_addresses({'listen_interfaces': interfaces}), addresses, interfaces)
+        for settings in ({'proxy_type': 2, 'proxy_hostname': '127.0.0.1', 'proxy_port': 9}, {'outgoing_interfaces': 'tun9'},
+                         {'i2p_hostname': '127.0.0.1', 'i2p_port': 9}, {'anonymous_mode': True}, {}):
+            with self.subTest(settings):
+                eng = LtEngine(config=self.cfg, extra_settings=settings)
+                try:
+                    self.assertEqual(eng._own_addresses, [] if settings else ['127.0.0.1'])
+                finally:
+                    eng.shutdown()
 
 
 if __name__ == '__main__':
