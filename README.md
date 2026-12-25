@@ -401,7 +401,7 @@ A public torrent with other trackers, or with the DHT, simply goes on without th
 | `SPECTRE_LT_PORT` | `6881` | BitTorrent P2P TCP/UDP peer port (UPnP and NAT-PMP are disabled) |
 | `SPECTRE_LT_LISTEN_INTERFACES` | `0.0.0.0:<port>` | Libtorrent P2P wire `listen_interfaces` (BitTorrent peer socket only, required for outbound/inbound peer connections; pin to `127.0.0.1:<port>` for offline or loopback-only testing). Control RPC (`0600` Unix socket) and the HTTP bridge (`127.0.0.1:8765`) never bind to `0.0.0.0` by default |
 | `SPECTRE_LT_NETWORK_MODE` | `auto` | `auto` (Linux route probe), `wifi`, or `ethernet` |
-| `SPECTRE_LT_ENABLE_DHT` | `true` | Enable session DHT for public torrents, entered through the public servers of BitTorrent, uTorrent, Transmission and libtorrent; `private=1` torrents always disable DHT/LSD/PEX per BEP 27 |
+| `SPECTRE_LT_ENABLE_DHT` | `true` | Enable session DHT for public torrents, entered through the public servers of BitTorrent, uTorrent, Transmission and libtorrent, which are also asked for a public film when nothing has come within half a second, and so learn its hash and your address; `private=1` torrents always disable DHT/LSD/PEX per BEP 27 |
 | `SPECTRE_LT_ENABLE_LSD` | `false` | Enable Local Service Discovery for public torrents (ignored on `private=1` torrents per BEP 27) |
 | `SPECTRE_LT_PRIVATE_ONLY` | `false` | When `true`, reject torrents without `private=1` |
 | `SPECTRE_LT_IDLE_DL_LIMIT` | `6 MiB/s` (Wi-Fi) / `0` (Ethernet) | Idle download rate cap in bytes/s (`0` = unlimited) |

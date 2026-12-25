@@ -5,10 +5,13 @@ Run inside the provided Ubuntu Dockerfile to execute against real libtorrent 2.0
 """
 import base64
 import contextlib
+from dataclasses import replace
 import hashlib
 import logging
 from pathlib import Path
 import random
+import socket
+import struct
 import tempfile
 import threading
 import time
@@ -22,6 +25,7 @@ try:
 except ImportError:
     lt = None
 
+from spectre_lt import engine
 from spectre_lt.config import Config
 from spectre_lt.daemon import LtDaemon
 from spectre_lt.engine import DISK_RETRY_SECONDS, LtEngine
@@ -676,6 +680,105 @@ class UnverifiedReadTests(unittest.TestCase):
             res = eng.wait_piece(mt.hash, 'r', 0, 0.3, read_offset=0, read_size=BLOCK, verified=False)
             self.assertFalse(res['ready'])
         del seed
+
+
+class DhtNode(threading.Thread):
+    """A node of the DHT on this machine. It names those that names(target) says, and for one torrent these ports as peers."""
+
+    def __init__(self, test, number, names, torrent=b'', ports=()):
+        super().__init__(daemon=True)
+        self.number, self.names, self.torrent, self.ports, self.asked = number, names, torrent, ports, []
+        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket.bind(('127.0.0.1', 0))
+        self.address = self.socket.getsockname()
+        self.socket.settimeout(0.2)
+        self.over = threading.Event()
+        test.addCleanup(self.socket.close)
+        test.addCleanup(self.join)
+        test.addCleanup(self.over.set)
+        self.start()
+
+    def compact(self):
+        return self.number + socket.inet_aton('127.0.0.1') + struct.pack('>H', self.address[1])
+
+    def run(self):
+        while not self.over.is_set():
+            try:
+                data, sender = self.socket.recvfrom(4096)
+            except TimeoutError:
+                continue
+            question = lt.bdecode(data)
+            if question.get(b'y') != b'q':
+                continue
+            target = question[b'a'].get(b'info_hash') or question[b'a'].get(b'target') or b''
+            self.asked.append(target)
+            answer = {b'id': self.number, b'token': b'x', b'nodes': b''.join(n.compact() for n in self.names(target))}
+            if self.ports and target == self.torrent:
+                answer[b'values'] = [socket.inet_aton('127.0.0.1') + struct.pack('>H', port) for port in self.ports]
+            self.socket.sendto(lt.bencode({b't': question[b't'], b'y': b'r', b'r': answer}), sender)
+
+
+@unittest.skipUnless(lt is not None, 'python3-libtorrent is not installed')
+class DhtTests(unittest.TestCase):
+    """A film whose only source is the DHT."""
+
+    setUp, until = RestartTests.setUp, RestartTests.until
+    WIDTH = RestartTests.WIDTH
+
+    def test_nodes_that_name_only_each_other_do_not_keep_a_film_waiting(self):
+        film, numbers = bytes.fromhex(self.hash), random.Random(5)
+        self.until(self.seeds.listen_port)
+        ring = []
+        for _ in range(30):  # As far from the film as those of 2026-12-24: the first bit is the same, the second is not.
+            ring.append(DhtNode(self, bytes([film[0] ^ 0x40]) + numbers.randbytes(19),
+                                lambda _, i=len(ring): [ring[(i + k) % len(ring)] for k in range(1, 9)]))
+        knows = DhtNode(self, film[:3] + numbers.randbytes(17), lambda _: [], film, [self.seeds.listen_port()])
+        server = DhtNode(self, numbers.randbytes(20), lambda target: [knows] if target == film else ring[:3])
+        self.cfg = replace(self.cfg, enable_dht=True)
+        # Everybody has the same address here. libtorrent otherwise takes one node of each, and nothing from those that say much.
+        same_address = {'dht_restrict_routing_ips': False, 'dht_restrict_search_ips': False, 'dht_ignore_dark_internet': False,
+                        'dht_block_ratelimit': 1_000_000}
+        with patch.object(engine, 'DHT_SERVERS', '127.0.0.1:%d' % server.address[1]):
+            eng = LtEngine(config=self.cfg, extra_settings=same_address)
+            try:
+                self.until(lambda: sum(bool(n.asked) for n in ring) > 20)
+                mt = eng._lookup_mt(eng.claim(self.raw)['hash'])
+                with mt.cond:
+                    mt.waits[object()] = 0, None  # Somebody waits for the beginning.
+                self.until(lambda: mt.handle.status().total_payload_download)
+            finally:
+                eng.shutdown()
+
+    def test_what_the_servers_of_the_dht_name_next_to_a_film(self):
+        film = bytes.fromhex(self.hash)
+        far = DhtNode(self, bytes(20), lambda _: [])
+        near = DhtNode(self, film, lambda _: [])
+        servers = [DhtNode(self, bytes(20), lambda target, there=there: [there] if target == film else []).address for there in (far, near)]
+        self.assertEqual({*engine._nodes_near(film, servers, '127.0.0.1:0')}, {far.address, near.address})
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+            other.bind(('127.0.0.1', 0))
+
+            def answer(wrong):
+                sender = other.recvfrom(4096)[1]
+                if wrong is not None:
+                    other.sendto(wrong, sender)
+
+            for wrong in None, b'x', b'de', lt.bencode({b'r': {b'nodes': b'short'}}), lt.bencode({b'r': {b'nodes': 7}}), lt.bencode({b'r': 7}):
+                with self.subTest(wrong=wrong):
+                    says = threading.Thread(target=answer, args=(wrong,))
+                    says.start()
+                    self.assertEqual([*engine._nodes_near(film, [other.getsockname(), servers[0]], '127.0.0.1:0', 0.3)], [far.address])
+                    says.join()
+        # Never by another way than the one that libtorrent was given.
+        for interfaces in 'tun9:6881,[::]:6881', 'tun9:6881,', '', 'localhost:0':
+            self.assertEqual([*engine._nodes_near(film, servers, interfaces)], [], interfaces)
+        # A server that is still known by its name only: its resolver hangs, and asking it would hang too.
+        named = DhtNode(self, bytes(20), lambda _: [near])
+        self.assertEqual([*engine._nodes_near(film, [('localhost', named.address[1])], '0.0.0.0:0', 0.3)], [])
+        self.assertEqual(named.asked, [])
+        eng = LtEngine(config=self.cfg, extra_settings={'proxy_type': 2, 'proxy_hostname': '127.0.0.1', 'proxy_port': 9})
+        self.addCleanup(eng.shutdown)
+        self.assertEqual(eng._interfaces, '')
 
 
 if __name__ == '__main__':

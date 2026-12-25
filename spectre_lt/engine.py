@@ -475,6 +475,40 @@ def _dht_addresses(servers, family=socket.AF_INET, seconds=DHT_LOOKUP_SECONDS):
     return ','.join(sorted(addresses)) or servers
 
 
+def _nodes_near(info_hash, servers, interfaces, seconds=DHT_LOOKUP_SECONDS):
+    """The nodes that these servers of the DHT name next to this torrent, each server's as soon as it answers.
+
+    libtorrent asks its servers for a torrent only while it knows fewer than three nodes. Otherwise it begins with the eight
+    nearest it knows, and ends when those have answered. There are nodes that name nobody but each other, and dead ones.
+    """
+    question = lt.bencode({b't': b'near', b'y': b'q', b'q': b'get_peers', b'ro': 1,
+                           b'a': {b'id': os.urandom(20), b'info_hash': info_hash}})
+    limit = time.monotonic() + seconds
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        for interface in interfaces.split(','):  # Out by the way that libtorrent takes, or not at all.
+            with contextlib.suppress(OSError):
+                socket.inet_aton(address := interface.rpartition(':')[0])  # A name would be looked up, and '' is any way.
+                sock.bind((address, 0))
+                break
+        else:
+            return
+        for server in servers:
+            with contextlib.suppress(OSError):
+                socket.inet_aton(server[0])  # Still a name: the resolver hangs, and sendto would wait for it.
+                sock.sendto(question, server)
+        for _ in servers:
+            sock.settimeout(max(0.001, limit - time.monotonic()))
+            try:
+                answer, sender = sock.recvfrom(4096)
+                nodes = lt.bdecode(answer)[b'r'][b'nodes'] if sender in servers else b''
+                nodes = [(socket.inet_ntoa(ip), port) for ip, port in struct.iter_unpack('>20x4sH', nodes) if port]
+            except TimeoutError:
+                return
+            except Exception:  # Not an answer to this.
+                continue
+            yield from nodes
+
+
 def _validate_target_path(save_path, rel_path):
     if not isinstance(rel_path, str) or not rel_path:
         raise ValueError('Invalid relative file path in torrent metainfo')
@@ -1499,6 +1533,7 @@ class LtEngine:
             listen_interfaces=listen_interfaces,
             extra=extra_settings,
         )
+        self._interfaces = '' if cfg.get('proxy_type') else cfg['listen_interfaces']  # Nothing goes past a proxy.
         self._dht_family = socket.AF_UNSPEC if '[' in cfg['listen_interfaces'] else socket.AF_INET
         if cfg['enable_dht']:
             cfg['dht_bootstrap_nodes'] = _dht_addresses(cfg['dht_bootstrap_nodes'], self._dht_family)
@@ -1566,7 +1601,6 @@ class LtEngine:
         self._last_perf_warning = {}
         self._disk_queue = None
         self._dht = bool(cfg['enable_dht'])
-        self._dht_nodes = None  # that it knows, at the last look while somebody reads
         self._last_ledger_retry = 0.0
         self.ledger_retry_interval = 10.0
         self._alerts_lost = False
@@ -2405,7 +2439,6 @@ class LtEngine:
             return
         if isinstance(alert, lt.session_stats_alert):
             self._disk_queue = alert.values.get('disk.queued_disk_jobs')
-            self._dht_nodes = alert.values.get('dht.dht_nodes')
             return
         if isinstance(alert, lt.save_resume_data_alert):
             return self._on_save_resume_data(alert)
@@ -3488,11 +3521,12 @@ class LtEngine:
                     if need_resume:
                         self._request_resume_save(mt)
                     # By itself libtorrent asks the DHT when a torrent begins, four seconds later and then every
-                    # quarter of an hour. This is after 1, 2, 4, 8 ... seconds.
-                    if self._dht and (mt.on_dht if mt.ti is None else not mt.private) and dry > 1 and dry & (dry - 1) == 0:
-                        if self._dht_nodes == 0:
-                            self._spawn_bg(self._enter_dht, name='lt-dht-enter')
-                        handle.force_dht_announce()
+                    # quarter of an hour. This is after 1, 2, 4, 8 ... seconds, and half a second after the first look
+                    # and with each question the DHT is entered again, next to this torrent. See _nodes_near.
+                    if self._dht and (mt.on_dht if mt.ti is None else not mt.private) and dry and dry & (dry - 1) == 0:
+                        self._spawn_bg(self._enter_dht, mt.hash, name='lt-dht-enter')
+                        if dry > 1:
+                            handle.force_dht_announce()
                 except Exception as exc:
                     # A torrent may go away meanwhile. Anything else would stop the care for all of them without a word.
                     if not mt.removed and not mt.stopping:
@@ -3536,11 +3570,15 @@ class LtEngine:
             handle = mt.handle
         handle.set_flags(_discovery_mask())
 
-    def _enter_dht(self):
-        """Try the DHT's servers again. Without a network when the engine started, it knows nobody and stays so."""
-        for server in _dht_addresses(DHT_SERVERS, self._dht_family).split(','):
-            host, _, port = server.rpartition(':')
-            self.session.add_dht_node((host.strip('[]'), int(port)))
+    def _enter_dht(self, info_hash):
+        """Try the DHT's servers again, and take in whom they name next to this torrent. The next question begins with those.
+
+        Without a network when the engine started, it knows nobody and stays so. With the wrong nodes it stays among them.
+        """
+        servers = [(host.strip('[]'), int(port)) for host, _, port in
+                   (server.rpartition(':') for server in _dht_addresses(DHT_SERVERS, self._dht_family).split(','))]
+        for node in itertools.chain(servers, _nodes_near(bytes.fromhex(info_hash), servers, self._interfaces)):
+            self.session.add_dht_node(node)
 
     def _maybe_reannounce(self, mt, handle, *, cooldown=30.0):
         now = time.monotonic()
