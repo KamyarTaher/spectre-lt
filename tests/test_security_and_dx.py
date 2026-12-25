@@ -244,7 +244,9 @@ class StreamSecurityTests(unittest.TestCase):
             release.set()
             self.assertEqual(first.result(timeout=3.0), 200)
 
-        # After the first request finishes, the semaphore slot is freed cleanly.
+        # The place is free again once the first request is over: a moment after its answer has arrived.
+        self.assertTrue(bridge._conn_sem.acquire(timeout=3))
+        bridge._conn_sem.release()
         with urlopen(f'{base}/health', timeout=3) as resp:
             self.assertEqual(resp.status, 200)
 
@@ -348,6 +350,7 @@ class TorrentAndEngineSecurityTests(unittest.TestCase):
         eng._limits_lock = threading.Lock()
         eng._wireless = False
         eng._turns, eng._in_turn, eng._held_back = threading.Lock(), [], []
+        eng._claiming, eng._claiming_lock = [], threading.Lock()
         eng._background_dl_limit = 65536
         eng.torrents = {}
         eng.handle_map = {}
@@ -1053,6 +1056,8 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
                 guard_timer=None,
                 targets={},
                 cond=threading.Condition(),
+                removal=threading.Lock(),
+                stopped_reply=threading.Event(),
             )
             eng.torrents[fake_mt.hash] = fake_mt
             eng._accept_metadata(fake_mt)

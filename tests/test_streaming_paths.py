@@ -1,5 +1,6 @@
 """End-to-end scheduling and verification tests with a deterministic native handle."""
 import base64
+import contextlib
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 import errno
@@ -95,6 +96,7 @@ class StreamingPaths(unittest.TestCase):
         eng._alerts_lost = False
         eng._checked_early = set()
         eng._turns, eng._in_turn, eng._held_back, eng._dht = threading.Lock(), [], [], True
+        eng._claiming, eng._claiming_lock = [], threading.Lock()
         eng._utp_out = False
         eng._pump_pass = 0
         eng._blocks_lock = threading.Lock()
@@ -2225,7 +2227,7 @@ class StreamingPaths(unittest.TestCase):
                                 disable_dht=8, disable_lsd=16, disable_pex=32)
         params = SimpleNamespace(flags=3, name='movie')
         fake = SimpleNamespace(torrent_flags=flags, storage_mode_t=SimpleNamespace(storage_mode_sparse=0),
-                               parse_magnet_uri=lambda _: params)
+                               parse_magnet_uri=lambda _: params, write_resume_data_buf=lambda _: b'link')
         self.eng.session.add_torrent.return_value = self.handle
         self.handle.torrent_file = lambda: self.mt.ti
         self.handle.trackers = self.handle.url_seeds = lambda: []
@@ -2340,6 +2342,219 @@ class StreamingPaths(unittest.TestCase):
             self.eng._join_bg_threads()
         self.assertRegex(logs.output[-1], r'landed \w+ f=0 p=12 wait=0\.\d+s got=5\.0MiB for=1\.0MiB peers=2 utp=1 sending=1')
         self.assertFalse(self.t.landings)
+
+    def test_a_wait_that_ends_with_the_removal_of_its_film_leaves_no_error(self):
+        self.handle.status = lambda *a: SimpleNamespace(total_payload_download=0)
+        self.eng.seek_hint(HASH, 'r', 12 * MIB)
+        self.eng._join_bg_threads()
+        with self.mt.cond:
+            self.mt.record_verified_locked(12, time.monotonic())
+        self.eng._unregister(self.mt)
+        with patch.object(threading, 'excepthook') as failed:
+            self.eng._apply_window(self.mt)
+            self.eng._join_bg_threads()
+        self.assertEqual([str(c.args[0].exc_value) for c in failed.call_args_list], [])
+        self.assertFalse(self.t.landings)
+
+    def claim_row(self, intent='play'):
+        path = self.eng.ledger.safe_download_path if intent == 'play' else self.eng.ledger.safe_tmp_path
+        self.eng.ledger.claim(HASH, [HASH], make_v1_single_torrent()[0], intent=intent, file_index=0, cap_bytes=0, file_size=1,
+                              save_path=path(HASH), is_pack=False)
+
+    def removable(self):
+        """The film with its row, whose trackers have five seconds to say goodbye."""
+        self.claim_row()
+        self.eng.stop_announce_timeout, self.eng._reconcile_download_limits = 5, Mock()
+        self.handle.status = lambda *a: SimpleNamespace(paused=self.handle.pause.called, flags=0)
+        self.handle.pause = Mock()
+
+    def test_two_clients_that_remove_a_film_do_not_touch_who_opens_it_again(self):
+        """The second waits for the tracker as long as the first, and comes when the film is gone and back."""
+        def meanwhile():
+            self.handle.pause = Mock()
+            self.assertEqual(self.eng.remove_torrent([HASH])['removed'], [HASH])
+            self.claim_row()
+
+        self.removable()
+        self.eng.stop_announce_timeout = 0
+        self.handle.status = Mock(return_value=SimpleNamespace(paused=False, flags=0))
+        self.handle.pause = Mock(side_effect=meanwhile)
+        self.assertEqual(self.eng.remove_torrent([HASH])['removed'], [HASH])
+        self.assertIsNotNone(self.eng.ledger.get_owner(HASH), 'the row of the new claim')
+        self.eng.session.remove_torrent.assert_called_once()
+
+    def test_two_clients_that_remove_a_film_wait_for_its_trackers_together(self):
+        self.removable()
+        self.eng._refused_by = set()
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(self.eng.remove_torrent, [HASH])
+            while not self.handle.pause.called:
+                time.sleep(0.005)
+            second = pool.submit(self.eng.remove_torrent, [HASH])
+            time.sleep(0.2)
+            self.eng.session.remove_torrent.assert_not_called()  # The trackers have not answered yet.
+            began = time.monotonic()
+            self.eng._on_tracker_reply(SimpleNamespace(handle=self.handle))
+            self.assertEqual([first.result(5)['removed'], second.result(5)['removed']], [[HASH]] * 2)
+            self.assertLess(time.monotonic() - began, 2)
+        self.handle.pause.assert_called_once()
+
+    def test_nobody_waits_for_the_trackers_of_a_film_that_is_gone(self):
+        self.removable()
+        self.handle.pause.side_effect = lambda: self.eng._unregister(self.mt)
+        began = time.monotonic()
+        self.assertEqual(self.eng.remove_torrent([HASH])['removed'], [HASH])
+        self.assertLess(time.monotonic() - began, 2)
+
+    def test_who_opens_a_film_at_the_moment_it_is_removed_keeps_it(self):
+        self.removable()
+        self.eng.stop_announce_timeout = 0
+        folder, unregister = self.eng.ledger.safe_download_path(HASH), self.eng._unregister
+        folder.mkdir(parents=True)
+        self.mt.save_path = folder
+
+        def opened(mt):
+            self.assertFalse(folder.exists())
+            folder.mkdir()
+            self.claim_row()
+            unregister(mt)
+
+        with patch.object(self.eng, '_unregister', opened), patch.object(engine, 'lt', SimpleNamespace(session=SimpleNamespace(delete_files=1))):
+            self.eng.remove_torrent([HASH], delete_files=True)
+        self.assertIsNotNone(self.eng.ledger.get_owner(HASH))
+        self.assertTrue(folder.exists())
+
+    def test_who_adds_a_film_that_is_being_removed_waits_for_the_end_of_that(self):
+        self.removable()
+        with ThreadPoolExecutor(2) as pool:
+            gone = pool.submit(self.eng.remove_torrent, [HASH])
+            while not self.handle.pause.called:
+                time.sleep(0.005)
+            here = pool.submit(self.eng._still_here, HASH)
+            time.sleep(0.1)
+            self.assertFalse(here.done())
+            self.mt.stopped_reply.set()
+            self.assertIsNone(here.result(5))
+            self.assertIsNone(self.eng.ledger.get_owner(HASH))
+            gone.result(5)
+
+    def test_who_waits_for_a_removal_goes_on_when_the_film_stays(self):
+        """Somebody has opened a film, or wants to keep it, that was about to be given up."""
+        for keeps in 'play', 'manual':
+            with self.subTest(keeps):
+                self.install(intent='prebuffer')
+                self.claim_row()
+                self.eng.ledger.transition(HASH, ('CLAIMED',), 'LT_SEEDING')
+                row = {**self.eng.ledger.get_owner(HASH), 'intent': keeps}
+                self.mt.stopping, waits = True, threading.Event()
+                wait_for = self.mt.cond.wait_for
+                self.mt.cond.wait_for = lambda *args: waits.set() or wait_for(*args)
+                with ThreadPoolExecutor(1) as pool, patch.object(self.eng.ledger, 'get_owner', return_value=row):
+                    here = pool.submit(self.eng._still_here, HASH)
+                    self.assertTrue(waits.wait(5))
+                    self.eng._execute_abandon(self.mt)
+                    self.assertFalse(self.mt.stopping)
+                    self.assertIs(here.result(5), self.mt)
+                self.eng.ledger.delete_owner(HASH)
+
+    def test_who_claims_a_film_right_after_its_row_is_gone_keeps_what_it_writes(self):
+        self.claim_row()
+        ledger = self.eng.ledger
+        ledger.write_resume_atomic(HASH, b'old')
+        db = ledger.db
+
+        @contextlib.contextmanager
+        def then_somebody_else():
+            with db() as conn:
+                yield conn
+            ledger.db = db
+            self.assertIsNone(ledger.get_owner(HASH))
+            self.claim_row()
+            written.append(ledger.read_resume(HASH))
+            ledger.write_resume_atomic(HASH, b'new')
+
+        written, ledger.db = [], then_somebody_else
+        self.assertTrue(ledger.delete_owner(HASH))
+        self.assertEqual((written, ledger.read_resume(HASH)), ([None], b'new'))
+
+    def test_a_removal_leaves_a_claim_alone_that_has_only_its_row_yet(self):
+        self.eng.torrents.clear()
+        self.eng.handle_map.clear()
+        raw, h = make_v1_single_torrent()
+        self.eng._check_trackers = self.eng._reconcile_download_limits = Mock()
+        self.eng.stop_announce_timeout = 0
+
+        def claim(*_, **__):
+            self.eng.ledger.claim(h, [h], raw)
+            self.eng.remove_torrent([h])
+            return self.eng.ledger.get_owner(h)
+
+        with patch.object(self.eng, '_claim_torrent', claim):
+            self.assertIsNotNone(self.eng.claim(raw))
+        self.eng.remove_torrent([h])  # And one that nobody is working on goes.
+        self.assertIsNone(self.eng.ledger.get_owner(h))
+
+    def test_a_prebuffer_that_was_removed_and_claimed_again_is_not_abandoned(self):
+        self.eng.stop_announce_timeout, self.eng._reconcile_download_limits = 0, Mock()
+        self.eng.abandon_fn = self.eng.ledger.abandon_files
+        for when in 'before', 'while the trackers are told':
+            with self.subTest(when):
+                self.install(intent='prebuffer')
+                self.claim_row('prebuffer')
+
+                def again():
+                    self.handle.pause = Mock()
+                    self.eng.remove_torrent([HASH])
+                    self.claim_row('prebuffer')
+
+                self.mt.stopping = True
+                if when == 'before':
+                    again()
+                else:
+                    self.handle.pause = again
+                self.eng._execute_abandon(self.mt)
+                self.assertEqual(self.eng.ledger.get_owner(HASH)['state'], 'CLAIMED')
+                self.eng.ledger.delete_owner(HASH)
+
+    def test_a_link_that_was_removed_and_claimed_again_is_neither_rejected_nor_filled_in(self):
+        fake = SimpleNamespace(torrent_flags=SimpleNamespace(disable_dht=8, disable_lsd=16, disable_pex=32),
+                               create_torrent=Mock(), bencode=lambda _: b'torrent')
+        for leads_to in 'nothing we take', 'a film':
+            with self.subTest(leads_to), patch.object(engine, 'lt', fake), patch.object(engine.log, 'warning') as warned:
+                self.install()
+                self.removable()
+                self.eng.stop_announce_timeout = 0
+                self.eng.session.remove_torrent.reset_mock()
+                self.handle.trackers = self.handle.url_seeds = lambda: []
+                self.handle.set_flags = Mock()
+                ti, self.mt.ti = self.mt.ti, None
+                ti.priv = lambda: True
+
+                def again():
+                    self.eng.remove_torrent([HASH])
+                    self.claim_row()
+                    self.eng.ledger.write_resume_atomic(HASH, b'new')
+                    if leads_to != 'a film':
+                        raise ValueError(leads_to)
+                    return ti
+
+                self.handle.torrent_file = again
+                self.eng._accept_metadata(self.mt)
+                self.assertEqual(self.eng.ledger.get_torrent_blob(HASH), make_v1_single_torrent()[0])
+                self.assertEqual(self.eng.ledger.read_resume(HASH), b'new')
+                self.assertIsNone(self.mt.ti)
+                self.assertEqual(warned.called, leads_to != 'a film')
+                self.eng.session.remove_torrent.assert_called_once()
+                self.eng.ledger.delete_owner(HASH)
+
+    def test_a_piece_that_fails_its_hash_leaves_one_line(self):
+        self.mt.proof_only.add(6)  # A reader has met a hole in it before.
+        failed = SimpleNamespace(handle=self.handle, piece_index=6)
+        with self.assertLogs('spectre_lt.engine', 'INFO') as logs:
+            for _ in range(3):
+                self.eng._on_hash_failed(failed)
+        self.assertEqual(len(logs.output), 1, logs.output)
+        self.assertRegex(logs.output[0], r'LT hash failed f{8} p=6$')
 
     def test_cruising_ahead_six_vs_blocked_on_the_first_image(self):
         self.install(width=2 * MIB, entries=[('movie.mkv', 40 * 2 * MIB)])

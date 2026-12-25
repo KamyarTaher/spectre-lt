@@ -4,6 +4,7 @@ Skipped cleanly when python3-libtorrent is not installed in the local Python env
 Run inside the provided Ubuntu Dockerfile to execute against real libtorrent 2.0.
 """
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from dataclasses import replace
 import hashlib
@@ -358,8 +359,56 @@ class RestartTests(unittest.TestCase):
                     mt = eng._lookup_mt(h)
                     self.assertTrue(mt.handle.flags() & lt.torrent_flags.disable_pex)
                     mt.handle.set_metadata(lt.bencode(lt.bdecode(raw)[b'info']))
-                    self.until(lambda mt=mt: mt.ti)
+                    self.until(lambda mt=mt: mt.targets)
                     self.assertEqual([names[number] for number in mt.targets], [wanted])
+
+    @contextlib.contextmanager
+    def killed_engine(self):
+        """Afterwards the state is that of the last moment. The end that every other engine has here writes it all down."""
+        with self.engine() as eng:
+            yield eng
+            kept = {path: path.read_bytes() for path in self.cfg.resume_dir.iterdir()}
+        for path in self.cfg.resume_dir.iterdir():
+            path.unlink()
+        for path, data in kept.items():
+            path.write_bytes(data)
+
+    def test_a_link_that_waits_survives_a_crash(self):
+        tracker = 'http://127.0.0.1:1/announce'
+        link = f'magnet:?xt=urn:btih:{self.hash}&' + urlencode({'tr': tracker})
+        with self.killed_engine() as eng, self.assertRaises(TimeoutError):
+            eng.claim(magnet=link, metadata_timeout=0.5)
+        with self.engine() as eng:
+            mt = eng._lookup_mt(self.hash)
+            self.assertEqual((mt.ti, mt.tracker_urls), (None, [tracker]))
+            mt.handle.connect_peer(('127.0.0.1', self.seeds.listen_port()))
+            self.assertEqual(eng.claim(magnet=link, metadata_timeout=15)['hash'], self.hash)
+
+    def test_a_row_that_leads_nowhere_does_not_block_a_claim(self):
+        with self.engine() as eng, self.assertRaises(TimeoutError):
+            eng.claim(magnet=f'magnet:?xt=urn:btih:{self.hash}', metadata_timeout=0.5)
+        self.resume_file.unlink()
+        with self.engine() as eng:
+            self.assertFalse(eng.torrents)
+            self.assertEqual(eng.claim(self.raw)['hash'], self.hash)
+
+    def test_a_crash_after_a_link_has_led_to_a_pack_does_not_fetch_all_of_it(self):
+        (self.root / 'seed' / 'other.mkv').write_bytes(bytes(3 * self.WIDTH))
+        fs = lt.file_storage()
+        lt.add_files(fs, str(self.root / 'seed'))
+        made = lt.create_torrent(fs, piece_size=self.WIDTH)
+        lt.set_piece_hashes(made, str(self.root))
+        info = lt.bdecode(lt.bencode(made.generate()))[b'info']
+        h = hashlib.sha1(lt.bencode(info)).hexdigest()
+        wanted = [int(fs.file_path(i).endswith('film.mkv')) for i in range(fs.num_files())]
+        with patch.object(LtEngine, '_request_resume_save'), self.killed_engine() as eng:
+            with self.assertRaises(TimeoutError):
+                eng.claim(magnet=f'magnet:?xt=urn:btih:{h}', metadata_timeout=0.5)
+            mt = eng._lookup_mt(h)
+            mt.handle.set_metadata(lt.bencode(info))
+            self.until(lambda: mt.targets)
+        with self.engine() as eng:
+            self.assertEqual(eng._lookup_mt(h).handle.get_file_priorities(), wanted)
 
     def test_a_magnet_link_whose_peers_answer_to_utp_alone(self):
         seed = lt.session({**QUIET, 'enable_incoming_tcp': False})
@@ -381,7 +430,7 @@ class RestartTests(unittest.TestCase):
             eng.add_manual(magnet=link, paused=True)
             mt = eng._lookup_mt(self.hash)
             mt.handle.set_metadata(lt.bencode(lt.bdecode(self.raw)[b'info']))
-            self.until(lambda: mt.ti)
+            self.until(lambda: mt.targets)
             self.assertEqual((mt.tracker_urls, mt.web_seeded), (trackers, True))
             self.until(lambda: eng.ledger.get_torrent_blob(self.hash))
             # One of two trackers may refuse the client. Only the last one is reason to stop.
@@ -391,6 +440,28 @@ class RestartTests(unittest.TestCase):
             mt = eng._lookup_mt(self.hash)
             self.assertEqual((mt.tracker_urls, mt.web_seeded), (trackers, True))
             self.assertEqual([t['url'] for t in mt.handle.trackers()], trackers)
+
+    def test_who_adds_a_film_while_it_is_being_removed_gets_it_anew(self):
+        resume = self.resume(32)
+        with self.engine() as eng, ThreadPoolExecutor(2) as pool:
+            eng.stop_announce_timeout = 0
+            for name, add in (('torrent', lambda: eng.add_manual(raw_torrent=self.raw)),
+                              ('link', lambda: eng.add_manual(magnet=f'magnet:?xt=urn:btih:{self.hash}')),
+                              ('import', lambda: eng.import_torrent(self.raw, resume, save_path=self.folder))):
+                with self.subTest(name):
+                    eng.claim(self.raw)
+                    before = eng._lookup_mt(self.hash)
+                    with before.removal:  # The removal has begun and cannot end yet.
+                        gone = pool.submit(eng.remove_torrent, [self.hash])
+                        self.until(lambda: before.stopping)
+                        added = pool.submit(add)
+                        time.sleep(0.2)
+                    self.assertEqual(gone.result(10)['removed'], [self.hash])
+                    answer = added.result(15)
+                    self.assertFalse(answer.get('duplicate') or answer.get('already_loaded'), answer)
+                    self.assertIsNot(eng._lookup_mt(self.hash) or before, before)
+                    self.assertIsNotNone(eng.ledger.get_owner(self.hash))
+                    eng.remove_torrent([self.hash])
 
     def test_an_import_goes_on_with_the_rest(self):
         for had in (0, 16, 31):
