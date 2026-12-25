@@ -350,6 +350,7 @@ class TorrentAndEngineSecurityTests(unittest.TestCase):
         eng._limits_lock = threading.Lock()
         eng._wireless = False
         eng._turns, eng._in_turn, eng._held_back = threading.Lock(), [], []
+        eng._claiming, eng._claiming_lock = [], threading.Lock()
         eng._background_dl_limit = 65536
         eng.torrents = {}
         eng.handle_map = {}
@@ -1055,6 +1056,8 @@ class LedgerDaemonAndDXTests(unittest.TestCase):
                 guard_timer=None,
                 targets={},
                 cond=threading.Condition(),
+                removal=threading.Lock(),
+                stopped_reply=threading.Event(),
             )
             eng.torrents[fake_mt.hash] = fake_mt
             eng._accept_metadata(fake_mt)
