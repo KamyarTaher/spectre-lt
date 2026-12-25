@@ -2339,6 +2339,25 @@ class StreamingPaths(unittest.TestCase):
             self.assertIsNone(self.eng.ledger.get_owner(HASH))
             gone.result(5)
 
+    def test_who_waits_for_a_removal_goes_on_when_the_film_stays(self):
+        """Somebody has opened a film, or wants to keep it, that was about to be given up."""
+        for keeps in 'play', 'manual':
+            with self.subTest(keeps):
+                self.install(intent='prebuffer')
+                self.claim_row()
+                self.eng.ledger.transition(HASH, ('CLAIMED',), 'LT_SEEDING')
+                row = {**self.eng.ledger.get_owner(HASH), 'intent': keeps}
+                self.mt.stopping, waits = True, threading.Event()
+                wait_for = self.mt.cond.wait_for
+                self.mt.cond.wait_for = lambda *args: waits.set() or wait_for(*args)
+                with ThreadPoolExecutor(1) as pool, patch.object(self.eng.ledger, 'get_owner', return_value=row):
+                    here = pool.submit(self.eng._still_here, HASH)
+                    self.assertTrue(waits.wait(5))
+                    self.eng._execute_abandon(self.mt)
+                    self.assertFalse(self.mt.stopping)
+                    self.assertIs(here.result(5), self.mt)
+                self.eng.ledger.delete_owner(HASH)
+
     def test_a_removal_leaves_a_claim_alone_that_has_only_its_row_yet(self):
         self.eng.torrents.clear()
         self.eng.handle_map.clear()

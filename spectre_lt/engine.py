@@ -3374,6 +3374,7 @@ class LtEngine:
                     mt.intent = 'play'
                     mt.cap_bytes = 0
                     mt.stopping = False
+                    mt.cond.notify_all()
                     fidx = int(mt.primary_file_index if cur.get('file_index') is None else cur['file_index'])
                     if mt.ti is not None and 0 <= fidx < mt.num_files:
                         mt.ensure_target_locked(fidx, intent='play', cap_bytes=0)
@@ -3381,6 +3382,7 @@ class LtEngine:
                 return
             with mt.cond:
                 mt.stopping = False
+                mt.cond.notify_all()
             return
         with contextlib.suppress(Exception):
             mt.handle.pause()
