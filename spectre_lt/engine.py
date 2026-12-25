@@ -492,12 +492,14 @@ def _ipv4(address):
 def _own_addresses(settings):
     """Where the engine may ask servers of the DHT by itself: out by the way that libtorrent takes, or not at all.
 
-    A device by its name, which may be a tunnel, is not such an address. And nothing goes past a proxy.
+    Only for an engine that listens everywhere, or on this machine alone. The address of one card may be that of a tunnel, as
+    may its name. libtorrent then stays on that card, but a socket bound to its address leaves by the default route. And
+    nothing goes past a proxy.
     """
     if any(settings.get(name) for name in ('proxy_type', 'i2p_hostname', 'anonymous_mode', 'outgoing_interfaces')):
         return []
     addresses = [interface.strip().rpartition(':')[0] for interface in settings['listen_interfaces'].split(',')]
-    return [address for address in addresses if _ipv4(address)]
+    return [address for address in addresses if (ip := _ipv4(address)) and (ip.is_unspecified or ip.is_loopback)]
 
 
 def _nodes_near(hashes, servers, addresses, seconds=DHT_LOOKUP_SECONDS, stopped=lambda: False):

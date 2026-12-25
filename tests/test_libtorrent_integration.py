@@ -842,7 +842,8 @@ class DhtTests(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 5)
 
     def test_the_engine_asks_nobody_past_the_way_that_libtorrent_was_given(self):
-        for interfaces, addresses in (('0.0.0.0:6881', ['0.0.0.0']), ('[::]:6881, 192.0.2.7:0 ,tun9:6881,10.1.2.3:5', ['192.0.2.7', '10.1.2.3']),
+        for interfaces, addresses in (('0.0.0.0:6881', ['0.0.0.0']), ('[::]:6881, 127.0.0.1:0 ,tun9:6881,0.0.0.0:5', ['127.0.0.1', '0.0.0.0']),
+                                      ('192.0.2.7:6881,10.8.0.2:6881', []),  # Perhaps that of a tunnel.
                                       ('tun9:6881', []), ('[::]:6881', []), ('', []), ('localhost:0', []), ('0:0,127.1:0', [])):
             self.assertEqual(engine._own_addresses({'listen_interfaces': interfaces}), addresses, interfaces)
         for settings in ({'proxy_type': 2, 'proxy_hostname': '127.0.0.1', 'proxy_port': 9}, {'outgoing_interfaces': 'tun9'},
