@@ -8,6 +8,12 @@ A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, bu
 
 [Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
 
+## 0.6.2
+
+**A tracker that works no longer counts as broken when you only want some files of a torrent.** That was so for each season of which you watch one episode. Only the state that `torrent_trackers` reports was wrong: the tracker was asked and answered as usual.
+
+The second tracker of a torrent whose first one works is now "not contacted yet" and no longer "not working".
+
 ## 0.6.1
 
 **Magnet links open that did not before.** The engine only asked the trackers of a link. When they were down or knew nobody, or when the link named none, it gave up after 30 seconds. Now it asks the DHT after three seconds, and at once without a tracker. On ten machines the links of the Ubuntu, Debian and Arch images failed 117 of 120 times with 0.6.0 and never with this version. A link whose tracker address holds a key [stays off the DHT](#2-stream-an-openly-licensed-torrent-via-the-local-http-range-bridge).

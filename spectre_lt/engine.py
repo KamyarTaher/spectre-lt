@@ -101,6 +101,7 @@ MAGNET_SECONDS = 60.0           # a magnet link without an answer may do so that
 # Where the DHT is entered. libtorrent itself knows only the last one, which tells whoever asks again three nodes.
 DHT_SERVERS = 'router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881,dht.libtorrent.org:25401'
 DHT_LOOKUP_SECONDS = 0.5
+ANNOUNCE_SKIPPED = 180           # libtorrent: this address has no way to the tracker
 # As many peers as a film may have, at once. Only with the native scheduler, which chooses among them: libtorrent's
 # picker gives a block to the first peer with room, and with more peers that is more often a slow one.
 MANY_PEERS = {
@@ -401,11 +402,20 @@ def _trackers(handle):
     best. 2.0 also tells it for the first, whatever that one says.
     """
     def fares(state):
+        # A torrent of which some files are not wanted says "paused" and never "started". Then the counts tell of an answer.
+        answered = state.get('start_sent') or state.get('scrape_complete', -1) >= 0
         failed = state.get('fails') or (state.get('last_error') or {}).get('value')
-        return 3 if state.get('start_sent') and not failed else 2 if state.get('updating') else 1 if failed else 0
+        return 4 if answered and not failed else 3 if state.get('updating') else 2 if failed else 1
 
-    return [{**t, **max((state for address in t.get('endpoints') or () for state in address.get('info_hashes') or ()), key=fares, default={})}
-            for t in handle.trackers() if isinstance(t, dict)]
+    def says(state):
+        # Without a way libtorrent does not even ask. Then an address that had no need to ask yet says more.
+        without_a_way = (state.get('last_error') or {}).get('value') == ANNOUNCE_SKIPPED and not state.get('updating')
+        return 0 if without_a_way else fares(state)
+
+    def best(tracker):
+        return max((max(address.get('info_hashes') or ({},), key=fares) for address in tracker.get('endpoints') or ()), key=says, default={})
+
+    return [{**t, **best(t)} for t in handle.trackers() if isinstance(t, dict)]
 
 
 def _with_sources(ti, handle):

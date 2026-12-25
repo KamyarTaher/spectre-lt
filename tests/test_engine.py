@@ -465,7 +465,7 @@ class Libtorrent21Tests(unittest.TestCase):
     def test_trackers(self):
         # Both have been captured from the bindings. 2.0 says everything twice.
         state = {'message': '', 'last_error': {'value': 0}, 'fails': 0, 'updating': False, 'scrape_complete': -1}
-        of_v2 = {**state, 'scrape_complete': 99}
+        of_v2 = {**state, 'message': 'of the hash that this torrent does not have'}
         works, fails = {**state, 'scrape_complete': 7}, {**state, 'message': 'no', 'last_error': {'value': 201}, 'fails': 1}
         rows = []
         for outside in (False, True):
@@ -485,10 +485,22 @@ class Libtorrent21Tests(unittest.TestCase):
                 told = [{'url': 'a', 'verified': True, **outside, 'endpoints': [{'info_hashes': [state, never]} for state in states]}]
                 row, = self.engine(SimpleNamespace(trackers=lambda told=told: told)).torrent_trackers('00')
                 self.assertEqual((row['status'], row['num_seeds']), (2, 7))
-            for states, status in ((no_way, no_way), 4), ((no_way, {**never, 'updating': True}), 3), ((never, no_way), 4):
+            refused = {**never, 'message': 'no', 'last_error': {'value': 0}, 'fails': 1}
+            for states, status in (((no_way, no_way), 4), ((no_way, {**never, 'updating': True}), 3), ((refused, never), 4), ((no_way, refused), 4),
+                                   # The second tracker of a torrent whose first one works: only an address without a way got as far as this one.
+                                   ((never, no_way), 1), ((no_way, never), 1)):
                 told = [{'url': 'a', 'verified': False, **outside, 'endpoints': [{'info_hashes': [state, never]} for state in states]}]
                 row, = self.engine(SimpleNamespace(trackers=lambda told=told: told)).torrent_trackers('00')
                 self.assertEqual(row['status'], status)
+
+    def test_a_tracker_that_never_heard_of_a_start(self):
+        # As 2.0 tells it for a torrent of which only some files are wanted. libtorrent says "paused" there, not "started".
+        no_way = {'message': '', 'last_error': {'value': 180}, 'fails': 4, 'updating': False, 'scrape_complete': -1, 'start_sent': False}
+        for seeds in 39, 0:
+            answered = {**no_way, 'last_error': {'value': 0}, 'fails': 0, 'scrape_complete': seeds}
+            told = [{'url': 'a', 'verified': True, **no_way, 'endpoints': [{'info_hashes': [state]} for state in (no_way, answered)]}]
+            row, = self.engine(SimpleNamespace(trackers=lambda told=told: told)).torrent_trackers('00')
+            self.assertEqual((row['status'], row['num_seeds']), (2, seeds))
 
     def test_the_libraries_that_the_builder_finds(self):
         with tempfile.TemporaryDirectory() as folder:
