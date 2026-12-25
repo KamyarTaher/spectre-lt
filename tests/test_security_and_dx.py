@@ -244,7 +244,9 @@ class StreamSecurityTests(unittest.TestCase):
             release.set()
             self.assertEqual(first.result(timeout=3.0), 200)
 
-        # After the first request finishes, the semaphore slot is freed cleanly.
+        # The place is free again once the first request is over: a moment after its answer has arrived.
+        self.assertTrue(bridge._conn_sem.acquire(timeout=3))
+        bridge._conn_sem.release()
         with urlopen(f'{base}/health', timeout=3) as resp:
             self.assertEqual(resp.status, 200)
 

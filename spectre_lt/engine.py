@@ -939,6 +939,7 @@ class ManagedTorrent:
         self.applied_limits = (None, None)
         self.paused = False
         self.stopped_reply = threading.Event()
+        self.removal = threading.Lock()  # two clients may ask for it at the same moment
         self.flushed = threading.Event()
         self.created_at = time.monotonic()
         self.advanced_at = self.created_at
@@ -1935,6 +1936,8 @@ class LtEngine:
             for t, rid, *_ in done:
                 del t.landings[rid]
             handle = mt.handle
+        if handle is None:
+            return  # Removed meanwhile.
         for t, _, piece, began, before, early in done:
             self._spawn_bg(self._log_landing, mt.hash, handle, t.file_index, piece, now - began, before,
                            mt.piece_length, early, name='lt-landed')
@@ -2753,8 +2756,12 @@ class LtEngine:
     def _on_hash_failed(self, alert):
         mt = self._find_by_alert(alert)
         if mt:
+            piece = int(alert.piece_index)
             with mt.cond:
-                mt.proof_only.add(int(alert.piece_index))
+                known = piece in mt.proof_only
+                mt.proof_only.add(piece)
+            if not known:  # Once for each piece: a peer that sends bad data must not fill the log.
+                log.info('LT hash failed %s p=%d', mt.hash[:8], piece)
 
     def _on_alerts_dropped(self):
         """A hash failure may be among them, for any piece: all of them wait for their hash from now on."""
@@ -4725,15 +4732,19 @@ class LtEngine:
         dl_root = self.ledger.downloads_root.resolve()
         tmp_root = self.ledger.stream_tmp_root.resolve()
         for mt, handle, save_path, _already_paused in targets:
-            try:
-                if delete_files:
-                    self.session.remove_torrent(handle, lt.session.delete_files)
-                else:
-                    self.session.remove_torrent(handle)
-            except Exception as exc:
-                log.warning('remove_torrent warning for %s: %s', mt.hash[:8], exc)
-            self._unregister(mt)
-            self.ledger.delete_owner(mt.hash)
+            with mt.removal:
+                if mt.removed:  # By another client, while this one waited. Its row may be that of a new claim by now.
+                    removed.append(mt.hash)
+                    continue
+                try:
+                    if delete_files:
+                        self.session.remove_torrent(handle, lt.session.delete_files)
+                    else:
+                        self.session.remove_torrent(handle)
+                except Exception as exc:
+                    log.warning('remove_torrent warning for %s: %s', mt.hash[:8], exc)
+                self._unregister(mt)
+                self.ledger.delete_owner(mt.hash)
             if delete_files and save_path:
                 try:
                     sp = Path(save_path).resolve()

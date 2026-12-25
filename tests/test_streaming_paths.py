@@ -2243,6 +2243,47 @@ class StreamingPaths(unittest.TestCase):
         self.assertRegex(logs.output[-1], r'landed \w+ f=0 p=12 wait=0\.\d+s got=5\.0MiB for=1\.0MiB peers=2 utp=1 sending=1')
         self.assertFalse(self.t.landings)
 
+    def test_a_wait_that_ends_with_the_removal_of_its_film_leaves_no_error(self):
+        self.handle.status = lambda *a: SimpleNamespace(total_payload_download=0)
+        self.eng.seek_hint(HASH, 'r', 12 * MIB)
+        self.eng._join_bg_threads()
+        with self.mt.cond:
+            self.mt.record_verified_locked(12, time.monotonic())
+        self.eng._unregister(self.mt)
+        with patch.object(threading, 'excepthook') as failed:
+            self.eng._apply_window(self.mt)
+            self.eng._join_bg_threads()
+        self.assertEqual([str(c.args[0].exc_value) for c in failed.call_args_list], [])
+        self.assertFalse(self.t.landings)
+
+    def test_two_clients_that_remove_a_film_do_not_touch_who_opens_it_again(self):
+        """The second waits for the tracker as long as the first, and comes when the film is gone and back."""
+        def claim():
+            self.eng.ledger.claim(HASH, [HASH], make_v1_single_torrent()[0], intent='play', file_index=0, cap_bytes=0,
+                                  file_size=1, save_path=self.eng.ledger.safe_download_path(HASH), is_pack=False)
+
+        def meanwhile():
+            self.handle.pause = Mock()
+            self.assertEqual(self.eng.remove_torrent([HASH])['removed'], [HASH])
+            claim()
+
+        claim()
+        self.eng.stop_announce_timeout = 0
+        self.eng._reconcile_download_limits = Mock()
+        self.handle.status = Mock(return_value=SimpleNamespace(paused=False, flags=0))
+        self.handle.pause = Mock(side_effect=meanwhile)
+        self.assertEqual(self.eng.remove_torrent([HASH])['removed'], [HASH])
+        self.assertIsNotNone(self.eng.ledger.get_owner(HASH), 'the row of the new claim')
+        self.eng.session.remove_torrent.assert_called_once()
+
+    def test_a_piece_that_fails_its_hash_leaves_one_line(self):
+        failed = SimpleNamespace(handle=self.handle, piece_index=6)
+        with self.assertLogs('spectre_lt.engine', 'INFO') as logs:
+            for _ in range(3):
+                self.eng._on_hash_failed(failed)
+        self.assertEqual(len(logs.output), 1, logs.output)
+        self.assertRegex(logs.output[0], r'LT hash failed f{8} p=6$')
+
     def test_cruising_ahead_six_vs_blocked_on_the_first_image(self):
         self.install(width=2 * MIB, entries=[('movie.mkv', 40 * 2 * MIB)])
         now = time.monotonic()
