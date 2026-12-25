@@ -354,7 +354,7 @@ class RestartTests(unittest.TestCase):
                     mt = eng._lookup_mt(h)
                     self.assertTrue(mt.handle.flags() & lt.torrent_flags.disable_pex)
                     mt.handle.set_metadata(lt.bencode(lt.bdecode(raw)[b'info']))
-                    self.until(lambda mt=mt: mt.ti)
+                    self.until(lambda mt=mt: mt.targets)
                     self.assertEqual([names[number] for number in mt.targets], [wanted])
 
     def test_a_magnet_link_whose_peers_answer_to_utp_alone(self):
@@ -377,7 +377,7 @@ class RestartTests(unittest.TestCase):
             eng.add_manual(magnet=link, paused=True)
             mt = eng._lookup_mt(self.hash)
             mt.handle.set_metadata(lt.bencode(lt.bdecode(self.raw)[b'info']))
-            self.until(lambda: mt.ti)
+            self.until(lambda: mt.targets)
             self.assertEqual((mt.tracker_urls, mt.web_seeded), (trackers, True))
             self.until(lambda: eng.ledger.get_torrent_blob(self.hash))
             # One of two trackers may refuse the client. Only the last one is reason to stop.
