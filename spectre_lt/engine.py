@@ -1782,7 +1782,8 @@ class LtEngine:
                         if any(fprios):
                             params.file_priorities = fprios
                 else:
-                    log.warning('Skipping persistent row %s without torrent or fastresume', h[:8])
+                    log.warning('Forgetting %s, there is neither its torrent nor its fastresume', h[:8])
+                    self.ledger.delete_owner(h)  # Nobody could open it, nor claim it again.
                     continue
                 if params.ti is None:  # A magnet link that still waits.
                     params.flags |= _discovery_mask()
@@ -2564,6 +2565,7 @@ class LtEngine:
                 if mt.ti is not None or mt.removed:
                     return
                 self.ledger.update_torrent_blob(mt.hash, raw, file_index=idx, selected_sizes={i: int(files.file_size(i)) for i in wanted})
+                self.ledger.delete_resume(mt.hash)  # That of the link. It does not know which file is wanted.
                 with mt.cond:
                     mt._init_from_ti(live_ti, idx, intent=mt.intent, cap_bytes=mt.cap_bytes)
                     mt.cond.notify_all()
@@ -3829,6 +3831,10 @@ class LtEngine:
                 self._check_trackers(native_trackers)
             save_path = self.ledger.safe_tmp_path(h) if intent == 'prebuffer' else self.ledger.safe_download_path(h)
             save_path.mkdir(parents=True, exist_ok=True)
+            params.save_path = str(save_path)
+            params.storage_mode = lt.storage_mode_t.storage_mode_sparse
+            params.flags = ((params.flags | lt.torrent_flags.sequential_download | _discovery_mask())
+                            & ~lt.torrent_flags.auto_managed & ~lt.torrent_flags.paused)
             self.ledger.claim(
                 h,
                 ids,
@@ -3842,14 +3848,12 @@ class LtEngine:
                 save_path=save_path,
                 is_pack=False,
             )
-            self.ledger.transition(h, ('CLAIMED',), 'LT_ACTIVE')
-            params.save_path = str(save_path)
-            params.storage_mode = lt.storage_mode_t.storage_mode_sparse
-            params.flags = ((params.flags | lt.torrent_flags.sequential_download | _discovery_mask())
-                            & ~lt.torrent_flags.auto_managed & ~lt.torrent_flags.paused)
-            if intent == 'play':
-                self._boost_throttle_if_idle()
             try:
+                # The link itself is only kept here. A daemon that is killed would wait for it no more.
+                self.ledger.write_resume_atomic(h, lt.write_resume_data_buf(params))
+                self.ledger.transition(h, ('CLAIMED',), 'LT_ACTIVE')
+                if intent == 'play':
+                    self._boost_throttle_if_idle()
                 handle = self._add_torrent(params)
             except Exception:
                 self.ledger.delete_owner(h, allowed_states=('CLAIMED', 'LT_ACTIVE'))

@@ -2128,7 +2128,7 @@ class StreamingPaths(unittest.TestCase):
                                 disable_dht=8, disable_lsd=16, disable_pex=32)
         params = SimpleNamespace(flags=3, name='movie')
         fake = SimpleNamespace(torrent_flags=flags, storage_mode_t=SimpleNamespace(storage_mode_sparse=0),
-                               parse_magnet_uri=lambda _: params)
+                               parse_magnet_uri=lambda _: params, write_resume_data_buf=lambda _: b'link')
         self.eng.session.add_torrent.return_value = self.handle
         self.handle.torrent_file = lambda: self.mt.ti
         self.handle.trackers = self.handle.url_seeds = lambda: []

@@ -357,6 +357,54 @@ class RestartTests(unittest.TestCase):
                     self.until(lambda mt=mt: mt.targets)
                     self.assertEqual([names[number] for number in mt.targets], [wanted])
 
+    @contextlib.contextmanager
+    def killed_engine(self):
+        """Afterwards the state is that of the last moment. The end that every other engine has here writes it all down."""
+        with self.engine() as eng:
+            yield eng
+            kept = {path: path.read_bytes() for path in self.cfg.resume_dir.iterdir()}
+        for path in self.cfg.resume_dir.iterdir():
+            path.unlink()
+        for path, data in kept.items():
+            path.write_bytes(data)
+
+    def test_a_link_that_waits_survives_a_crash(self):
+        tracker = 'http://127.0.0.1:1/announce'
+        link = f'magnet:?xt=urn:btih:{self.hash}&' + urlencode({'tr': tracker})
+        with self.killed_engine() as eng, self.assertRaises(TimeoutError):
+            eng.claim(magnet=link, metadata_timeout=0.5)
+        with self.engine() as eng:
+            mt = eng._lookup_mt(self.hash)
+            self.assertEqual((mt.ti, mt.tracker_urls), (None, [tracker]))
+            mt.handle.connect_peer(('127.0.0.1', self.seeds.listen_port()))
+            self.assertEqual(eng.claim(magnet=link, metadata_timeout=15)['hash'], self.hash)
+
+    def test_a_row_that_leads_nowhere_does_not_block_a_claim(self):
+        with self.engine() as eng, self.assertRaises(TimeoutError):
+            eng.claim(magnet=f'magnet:?xt=urn:btih:{self.hash}', metadata_timeout=0.5)
+        self.resume_file.unlink()
+        with self.engine() as eng:
+            self.assertFalse(eng.torrents)
+            self.assertEqual(eng.claim(self.raw)['hash'], self.hash)
+
+    def test_a_crash_after_a_link_has_led_to_a_pack_does_not_fetch_all_of_it(self):
+        (self.root / 'seed' / 'other.mkv').write_bytes(bytes(3 * self.WIDTH))
+        fs = lt.file_storage()
+        lt.add_files(fs, str(self.root / 'seed'))
+        made = lt.create_torrent(fs, piece_size=self.WIDTH)
+        lt.set_piece_hashes(made, str(self.root))
+        info = lt.bdecode(lt.bencode(made.generate()))[b'info']
+        h = hashlib.sha1(lt.bencode(info)).hexdigest()
+        wanted = [int(fs.file_path(i).endswith('film.mkv')) for i in range(fs.num_files())]
+        with patch.object(LtEngine, '_request_resume_save'), self.killed_engine() as eng:
+            with self.assertRaises(TimeoutError):
+                eng.claim(magnet=f'magnet:?xt=urn:btih:{h}', metadata_timeout=0.5)
+            mt = eng._lookup_mt(h)
+            mt.handle.set_metadata(lt.bencode(info))
+            self.until(lambda: mt.targets)
+        with self.engine() as eng:
+            self.assertEqual(eng._lookup_mt(h).handle.get_file_priorities(), wanted)
+
     def test_a_magnet_link_whose_peers_answer_to_utp_alone(self):
         seed = lt.session({**QUIET, 'enable_incoming_tcp': False})
         seed.add_torrent({'ti': lt.torrent_info(self.raw), 'save_path': str(self.root / 'seed'), 'flags': lt.torrent_flags.seed_mode})
