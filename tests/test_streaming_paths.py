@@ -572,8 +572,10 @@ class StreamingPaths(unittest.TestCase):
             self.eng._enter_dht([HASH])
             self.eng._enter_dht([HASH])
         session.add_dht_node.assert_called_once_with(('192.0.2.1', 1))
+        release = threading.Event()
+        self.addCleanup(release.set)
         began = time.monotonic()
-        with patch.object(engine.socket, 'getaddrinfo', lambda *_: time.sleep(1) or []):
+        with patch.object(engine.socket, 'getaddrinfo', lambda *_: release.wait(10) and []):
             engine._dht_addresses('stopping.example:1', seconds=10, stopped=lambda: True)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as silent:
             silent.bind(('127.0.0.1', 0))
