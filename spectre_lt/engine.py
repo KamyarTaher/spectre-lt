@@ -3953,7 +3953,8 @@ class LtEngine:
             try:
                 # The link itself is only kept here. A daemon that is killed would wait for it no more.
                 self.ledger.write_resume_atomic(h, lt.write_resume_data_buf(params))
-                self.ledger.transition(h, ('CLAIMED',), 'LT_ACTIVE')
+                if self.ledger.transition(h, ('CLAIMED',), 'LT_ACTIVE') is None:  # Given up already.
+                    raise RuntimeError('Failed CLAIMED -> LT_ACTIVE ledger transition')
                 if intent == 'play':
                     self._boost_throttle_if_idle()
                 handle = self._add_torrent(params)
@@ -4818,7 +4819,7 @@ class LtEngine:
             mt = self._lookup_mt(h)
             if mt is None:
                 with self._claiming_lock:
-                    if h not in self._claiming:
+                    if h not in self._claiming and self._lookup_mt(h) is None:  # It may have come just now.
                         self.ledger.delete_owner(h)
                 continue
             if mt.hash in seen:
