@@ -6,6 +6,7 @@ Run inside the provided Ubuntu Dockerfile to execute against real libtorrent 2.0
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import itertools
 from dataclasses import replace
 import hashlib
 import logging
@@ -462,6 +463,55 @@ class RestartTests(unittest.TestCase):
                     self.assertIsNot(eng._lookup_mt(self.hash) or before, before)
                     self.assertIsNotNone(eng.ledger.get_owner(self.hash))
                     eng.remove_torrent([self.hash])
+
+    def test_a_removal_leaves_an_addition_alone_that_is_not_all_there_yet(self):
+        resume = self.resume(32)
+        with self.engine() as eng:
+            eng.stop_announce_timeout, register, lookup = 0, eng.ledger.register_permanent, eng._lookup_mt
+
+            def only_its_row(add):
+                def then_somebody_removes(*args, **kwargs):
+                    register(*args, **kwargs)
+                    eng.remove_torrent([self.hash])
+
+                with patch.object(eng.ledger, 'register_permanent', then_somebody_removes):
+                    add()
+
+            def between_two_looks(add):
+                def nothing_yet(_):
+                    eng._lookup_mt = lookup
+                    add()
+
+                eng._lookup_mt = nothing_yet
+                eng.remove_torrent([self.hash])
+
+            for (name, add), when in itertools.product(
+                    (('torrent', lambda: eng.add_manual(raw_torrent=self.raw)),
+                     ('link', lambda: eng.add_manual(magnet=f'magnet:?xt=urn:btih:{self.hash}')),
+                     ('import', lambda: eng.import_torrent(self.raw, resume, save_path=self.folder))),
+                    (only_its_row, between_two_looks)):
+                with self.subTest(name, when=when.__name__):
+                    when(add)
+                    self.assertIsNotNone(eng._lookup_mt(self.hash))
+                    self.assertIsNotNone(eng.ledger.get_owner(self.hash))
+                    self.assertTrue(name != 'import' or self.resume_file.is_file())
+                    self.assertEqual(eng._claiming, [])
+                    eng.remove_torrent([self.hash])  # Now it is all there, and goes.
+                    self.assertIsNone(eng._lookup_mt(self.hash))
+                    self.assertIsNone(eng.ledger.get_owner(self.hash))
+
+    def test_a_link_that_is_given_up_while_it_is_claimed_does_not_run_on(self):
+        with self.engine() as eng:
+            claim = eng.ledger.claim
+
+            def then_somebody_gives_up(*args, **kwargs):
+                claim(*args, **kwargs)
+                self.assertTrue(eng.abandon(self.hash)['abandoned'])
+
+            with patch.object(eng.ledger, 'claim', then_somebody_gives_up), self.assertRaises(RuntimeError):
+                eng.claim(magnet=f'magnet:?xt=urn:btih:{self.hash}', intent='prebuffer', metadata_timeout=0.5)
+            self.assertIsNone(eng._lookup_mt(self.hash))
+            self.assertEqual(eng.session.get_torrents(), [])
 
     def test_an_import_goes_on_with_the_rest(self):
         for had in (0, 16, 31):
