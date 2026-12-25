@@ -1627,7 +1627,7 @@ class LtEngine:
         self.boot_id = f'{os.getpid()}:{time.monotonic_ns()}'
         self.torrents = {}    # primary hash -> ManagedTorrent
         self.handle_map = {}  # libtorrent str(info_hash) or alias -> ManagedTorrent
-        self._claiming = []   # the hash of each claim whose row may be there before its torrent is
+        self._claiming = []   # the hash of each claim, and of what is added, whose row may be there before its torrent is
         self._claiming_lock = threading.Lock()
         self.verify_q = queue.PriorityQueue()
         self._verify_seq = itertools.count()
@@ -3762,13 +3762,19 @@ class LtEngine:
         else:
             ids = torrent_id.magnet_ids(magnet)
             claim = functools.partial(self._claim_magnet, magnet, metadata_timeout=metadata_timeout)
-        with self._claiming_lock:
-            self._claiming.append(ids[0])
-        try:
+        with self._row_first(ids[0]):
             return claim(file_index=file_index, file_name=file_name, intent=intent, cap_bytes=cap_bytes, key=key, meta=meta)
+
+    @contextlib.contextmanager
+    def _row_first(self, h):
+        """Meanwhile a removal leaves the row of this hash alone, although its torrent is not here yet."""
+        with self._claiming_lock:
+            self._claiming.append(h)
+        try:
+            yield
         finally:
             with self._claiming_lock:
-                self._claiming.remove(ids[0])
+                self._claiming.remove(h)
 
     def _claim_torrent(
         self,
@@ -5026,23 +5032,9 @@ class LtEngine:
                 flags |= _discovery_mask()
             flags = (flags | lt.torrent_flags.paused) if paused else (flags & ~lt.torrent_flags.paused)
             params.flags = flags
-            handle = self._add_torrent(params)
             video_count = sum(1 for i in range(fs.num_files()) if torrent_id.is_video_name(fs.file_path(i)))
-            self.ledger.register_permanent(
-                h,
-                ids,
-                raw_torrent,
-                save_path=str(sp),
-                state='LT_ACTIVE',
-                intent='manual',
-                file_index=0,
-                selected_files=list(range(fs.num_files())),
-                file_size=int(ti.total_size()),
-                is_pack=video_count > 1,
-                key=key,
-                meta=meta,
-            )
-            mt = ManagedTorrent(h, ids, handle, ti, sp, 0, intent='manual', key=key, meta=meta)
+            native_trackers, name = None, ''
+            row = {'selected_files': list(range(fs.num_files())), 'file_size': int(ti.total_size()), 'is_pack': video_count > 1}
         elif magnet:
             ids = torrent_id.magnet_ids(magnet)
             self._check_trackers(parse_qs(urlsplit(magnet).query).get('tr', ()))
@@ -5062,38 +5054,29 @@ class LtEngine:
             flags = (params.flags | lt.torrent_flags.sequential_download) & ~lt.torrent_flags.auto_managed
             flags = (flags | lt.torrent_flags.paused) if paused else (flags & ~lt.torrent_flags.paused)
             params.flags = flags
-            handle = self._add_torrent(params)
+            ti, name = None, params.name or h[:12]
+            row = {'selected_files': [0], 'file_size': 0, 'is_pack': False}
+        else:
+            raise ValueError('Either raw_torrent or magnet is required')
+        handle = self._add_torrent(params)
+        with self._row_first(h):
             self.ledger.register_permanent(
                 h,
                 ids,
-                b'',
+                raw_torrent or b'',
                 save_path=str(sp),
                 state='LT_ACTIVE',
                 intent='manual',
                 file_index=0,
-                selected_files=[0],
-                file_size=0,
-                is_pack=False,
                 key=key,
                 meta=meta,
+                **row,
             )
-            mt = ManagedTorrent(
-                h,
-                ids,
-                handle,
-                None,
-                sp,
-                0,
-                intent='manual',
-                key=key,
-                meta=meta,
-                name=params.name or h[:12],
-            )
-            mt.tracker_urls = native_trackers
-        else:
-            raise ValueError('Either raw_torrent or magnet is required')
-        mt.paused = bool(paused)
-        self._register(mt)
+            mt = ManagedTorrent(h, ids, handle, ti, sp, 0, intent='manual', key=key, meta=meta, name=name)
+            if native_trackers is not None:
+                mt.tracker_urls = native_trackers
+            mt.paused = bool(paused)
+            self._register(mt)
         if mt.ti is None:  # It may have come before anybody listened.
             self._accept_metadata(mt)
         self._reconcile_download_limits()
@@ -5172,52 +5155,53 @@ class LtEngine:
         sel_sizes = {i: int(fs.file_size(i)) for i in sel}
         video_count = sum(1 for i in range(fs.num_files()) if torrent_id.is_video_name(fs.file_path(i)))
         is_seeding = (state == 'LT_SEEDING') or bool(st.is_seeding or st.is_finished)
-        self.ledger.write_resume_atomic(h, fastresume_bytes)
-        self.ledger.register_permanent(
-            h,
-            ids,
-            raw_torrent,
-            save_path=str(sp),
-            state='LT_SEEDING' if is_seeding else 'LT_ACTIVE',
-            intent='play',
-            file_index=sel[0] if sel else 0,
-            selected_files=sel,
-            selected_sizes=sel_sizes,
-            file_size=sum(sel_sizes.values()),
-            is_pack=video_count > 1,
-            key=key,
-            meta=meta,
-        )
-        mt = ManagedTorrent(
-            h,
-            ids,
-            handle,
-            live_ti,
-            sp,
-            sel[0] if sel else 0,
-            intent='play',
-            key=key,
-            meta=meta,
-            adopted=True,
-            seeding=is_seeding,
-        )
-        mt.proof_only.update(params.unfinished_pieces)
-        mt.paused = bool(paused)
-        try:
-            live_trackers = [str(tr['url']) for tr in handle.trackers() if isinstance(tr, dict) and tr.get('url')]
-            if live_trackers:
-                mt.tracker_urls = live_trackers
-        except Exception:
-            pass
-        jitter_frac = (int(h[:8], 16) % 1000) / 1000.0 if len(h) >= 8 else 0.0
-        now_imp = time.monotonic()
-        mt.last_resume_save = now_imp - jitter_frac * (
-            IDLE_SEED_RESUME_INTERVAL if is_seeding else RESUME_SAVE_INTERVAL
-        )
-        mt.last_status_poll = now_imp - jitter_frac * SEED_STATUS_INTERVAL
-        with mt.cond:
-            mt.seed_from_have_bits_locked(list(st.pieces))
-        self._register(mt)
+        with self._row_first(h):
+            self.ledger.write_resume_atomic(h, fastresume_bytes)
+            self.ledger.register_permanent(
+                h,
+                ids,
+                raw_torrent,
+                save_path=str(sp),
+                state='LT_SEEDING' if is_seeding else 'LT_ACTIVE',
+                intent='play',
+                file_index=sel[0] if sel else 0,
+                selected_files=sel,
+                selected_sizes=sel_sizes,
+                file_size=sum(sel_sizes.values()),
+                is_pack=video_count > 1,
+                key=key,
+                meta=meta,
+            )
+            mt = ManagedTorrent(
+                h,
+                ids,
+                handle,
+                live_ti,
+                sp,
+                sel[0] if sel else 0,
+                intent='play',
+                key=key,
+                meta=meta,
+                adopted=True,
+                seeding=is_seeding,
+            )
+            mt.proof_only.update(params.unfinished_pieces)
+            mt.paused = bool(paused)
+            try:
+                live_trackers = [str(tr['url']) for tr in handle.trackers() if isinstance(tr, dict) and tr.get('url')]
+                if live_trackers:
+                    mt.tracker_urls = live_trackers
+            except Exception:
+                pass
+            jitter_frac = (int(h[:8], 16) % 1000) / 1000.0 if len(h) >= 8 else 0.0
+            now_imp = time.monotonic()
+            mt.last_resume_save = now_imp - jitter_frac * (
+                IDLE_SEED_RESUME_INTERVAL if is_seeding else RESUME_SAVE_INTERVAL
+            )
+            mt.last_status_poll = now_imp - jitter_frac * SEED_STATUS_INTERVAL
+            with mt.cond:
+                mt.seed_from_have_bits_locked(list(st.pieces))
+            self._register(mt)
         if not paused:
             handle.resume()
         self._reconcile_download_limits()

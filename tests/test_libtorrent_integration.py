@@ -463,6 +463,27 @@ class RestartTests(unittest.TestCase):
                     self.assertIsNotNone(eng.ledger.get_owner(self.hash))
                     eng.remove_torrent([self.hash])
 
+    def test_a_removal_leaves_an_addition_alone_that_has_only_its_row_yet(self):
+        resume = self.resume(32)
+        with self.engine() as eng:
+            eng.stop_announce_timeout, register = 0, eng.ledger.register_permanent
+
+            def then_somebody_removes(*args, **kwargs):
+                register(*args, **kwargs)
+                eng.remove_torrent([self.hash])
+
+            for name, add in (('torrent', lambda: eng.add_manual(raw_torrent=self.raw)),
+                              ('link', lambda: eng.add_manual(magnet=f'magnet:?xt=urn:btih:{self.hash}')),
+                              ('import', lambda: eng.import_torrent(self.raw, resume, save_path=self.folder))):
+                with self.subTest(name):
+                    with patch.object(eng.ledger, 'register_permanent', then_somebody_removes):
+                        self.assertTrue(add()['ok'])
+                    self.assertIsNotNone(eng._lookup_mt(self.hash))
+                    self.assertIsNotNone(eng.ledger.get_owner(self.hash))
+                    eng.remove_torrent([self.hash])  # Now it is all there, and goes.
+                    self.assertIsNone(eng._lookup_mt(self.hash))
+                    self.assertIsNone(eng.ledger.get_owner(self.hash))
+
     def test_an_import_goes_on_with_the_rest(self):
         for had in (0, 16, 31):
             with self.subTest(had=had), self.engine() as eng:
