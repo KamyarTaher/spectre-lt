@@ -2277,6 +2277,7 @@ class StreamingPaths(unittest.TestCase):
         self.eng.session.remove_torrent.assert_called_once()
 
     def test_a_piece_that_fails_its_hash_leaves_one_line(self):
+        self.mt.proof_only.add(6)  # A reader has met a hole in it before.
         failed = SimpleNamespace(handle=self.handle, piece_index=6)
         with self.assertLogs('spectre_lt.engine', 'INFO') as logs:
             for _ in range(3):

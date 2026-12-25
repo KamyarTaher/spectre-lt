@@ -921,6 +921,7 @@ class ManagedTorrent:
         self.waits = {}  # waiter -> (piece, block) a reader is stopped at, block None when it needs them all
         self.quiet_waits = {}  # Wake these readers too, but never cancel peer requests on their behalf.
         self.proof_only = set()  # failed a hash or left half done by an earlier run: never served unverified
+        self.hash_failed = set()  # those of them that are in the log
         self.guard_timer = None
         self.last_prios = None
         self.last_order = None
@@ -2758,7 +2759,8 @@ class LtEngine:
         if mt:
             piece = int(alert.piece_index)
             with mt.cond:
-                known = piece in mt.proof_only
+                known = piece in mt.hash_failed
+                mt.hash_failed.add(piece)
                 mt.proof_only.add(piece)
             if not known:  # Once for each piece: a peer that sends bad data must not fill the log.
                 log.info('LT hash failed %s p=%d', mt.hash[:8], piece)
