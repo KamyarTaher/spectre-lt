@@ -782,6 +782,18 @@ class RestartTests(unittest.TestCase):
             self.assertEqual((row_kept['state'], row_kept['intent']), ('CLAIMED', 'play'))
             eng.ledger.delete_owner(self.hash)
 
+            # 11b: already_claimed=True whose row is already gone before entering claim() cannot steal a play row added during the wait.
+            with ThreadPoolExecutor(1) as pool:
+                with eng._one_at_a_time(ids):
+                    pre_gone = pool.submit(eng.claim, self.raw, intent='prebuffer', already_claimed=True)
+                    time.sleep(0.05)
+                    eng.ledger.claim(self.hash, ids, self.raw, intent='play')
+                with self.assertRaises(RuntimeError):
+                    pre_gone.result(5)
+            row_kept2 = eng.ledger.get_owner(self.hash)
+            self.assertEqual((row_kept2['state'], row_kept2['intent']), ('CLAIMED', 'play'))
+            eng.ledger.delete_owner(self.hash)
+
             # 12: bad file_name on waiting magnet falls through to a fresh claim instead of returning None.
             with ThreadPoolExecutor(1) as pool:
                 bad_mag = pool.submit(eng.claim, magnet=v1_link, file_name='nope.mkv', metadata_timeout=1.0)

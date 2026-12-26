@@ -2662,6 +2662,8 @@ class LtEngine:
                 with mt.cond:
                     mt._init_from_ti(live_ti, idx, intent=mt.intent, cap_bytes=mt.cap_bytes)
                     mt.cond.notify_all()
+            if not live_ti.priv() and not self.config.private_only and _discovery_mask():
+                self._leave_turn(handle, public=True)
             self._request_resume_save(mt)
         except Exception as exc:
             log.warning('metadata_received rejected for %s: %s', mt.hash[:8], exc)
@@ -3792,7 +3794,7 @@ class LtEngine:
         if raw_torrent:
             self._check_trackers(torrent_id.trackers(raw_torrent))
             ids = torrent_id.inspect(raw_torrent)['ids']
-            row_existing = self.ledger.get_owner(ids[0]) if already_claimed else None
+            row_existing = (self.ledger.get_owner(ids[0]) or {}) if already_claimed else None
             claim = functools.partial(
                 self._claim_torrent, raw_torrent, already_claimed=already_claimed, row_existing=row_existing,
             )
@@ -3906,6 +3908,8 @@ class LtEngine:
                             self.session.apply_settings(_every_tracker(False))
                             if h_ref not in self._in_turn:
                                 self._in_turn.append(h_ref)
+                        if self._lookup_mt(existing.hash) is not existing:
+                            self._leave_turn(h_ref)
                     if hasattr(h_ref, 'add_tracker'):
                         for url, tier in new_trackers:
                             if url not in cur_trackers:
@@ -3927,7 +3931,7 @@ class LtEngine:
                         if not existing.removed and existing.ti is None:
                             raise
                     self._accept_metadata(existing)
-            if not existing.removed:
+            if self._still_here(ids) is existing:
                 return self.select_file(
                     existing.hash,
                     file_index=file_index,
