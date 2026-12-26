@@ -97,6 +97,7 @@ class StreamingPaths(unittest.TestCase):
         eng._checked_early = set()
         eng._turns, eng._in_turn, eng._held_back, eng._dht = threading.Lock(), [], [], True
         eng._claiming, eng._claiming_lock = [], threading.Lock()
+        eng._adding, eng._added = [], threading.Condition()
         eng._utp_out = False
         eng._pump_pass = 0
         eng._blocks_lock = threading.Lock()
@@ -2222,6 +2223,7 @@ class StreamingPaths(unittest.TestCase):
 
     def test_fresh_magnet_clears_paused_and_disables_discovery_until_public(self):
         self.eng.torrents.clear()
+        self.eng.handle_map.clear()
         self.mt.ti.priv, self.handle.set_flags = lambda: True, Mock()
         flags = SimpleNamespace(paused=1, auto_managed=2, sequential_download=4,
                                 disable_dht=8, disable_lsd=16, disable_pex=32)
@@ -2430,7 +2432,7 @@ class StreamingPaths(unittest.TestCase):
             gone = pool.submit(self.eng.remove_torrent, [HASH])
             while not self.handle.pause.called:
                 time.sleep(0.005)
-            here = pool.submit(self.eng._still_here, HASH)
+            here = pool.submit(self.eng._still_here, [HASH])
             time.sleep(0.1)
             self.assertFalse(here.done())
             self.mt.stopped_reply.set()
@@ -2450,7 +2452,7 @@ class StreamingPaths(unittest.TestCase):
                 wait_for = self.mt.cond.wait_for
                 self.mt.cond.wait_for = lambda *args: waits.set() or wait_for(*args)
                 with ThreadPoolExecutor(1) as pool, patch.object(self.eng.ledger, 'get_owner', return_value=row):
-                    here = pool.submit(self.eng._still_here, HASH)
+                    here = pool.submit(self.eng._still_here, [HASH])
                     self.assertTrue(waits.wait(5))
                     self.eng._execute_abandon(self.mt)
                     self.assertFalse(self.mt.stopping)
