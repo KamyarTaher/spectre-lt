@@ -1008,6 +1008,7 @@ class ManagedTorrent:
         self.user_dl_limit = 0
         self.applied_limits = (None, None)
         self.paused = False
+        self.starting = False
         self.stopped_reply = threading.Event()
         self.removal = threading.Lock()  # two clients may ask for it at the same moment
         self.flushed = threading.Event()
@@ -3578,7 +3579,7 @@ class LtEngine:
                     need_resume = False
                     with mt.cond:
                         mt.last_status_poll = now
-                        if mt.paused == was_paused:
+                        if not mt.starting and mt.paused == was_paused:
                             mt.paused = _is_paused(st)
                         if mt.seeding or mt.paused or mt.ti is not None and (not readers_live or dl['peers']):
                             mt.alone_at = now
@@ -5043,9 +5044,12 @@ class LtEngine:
             mt = self._lookup_mt(raw_h)
             if mt and not mt.removed and mt.handle is not None:
                 try:
-                    mt.handle.pause()
                     with mt.cond:
+                        if mt.removed or mt.handle is None:
+                            continue
                         mt.paused = True
+                        mt.starting = False
+                        mt.handle.pause()
                     self._request_resume_save(mt)
                 except Exception:
                     pass
@@ -5057,9 +5061,12 @@ class LtEngine:
             mt = self._lookup_mt(raw_h)
             if mt and not mt.removed and mt.handle is not None:
                 try:
-                    mt.handle.resume()
                     with mt.cond:
+                        if mt.removed or mt.handle is None:
+                            continue
                         mt.paused = False
+                        mt.starting = False
+                        mt.handle.resume()
                     self._request_resume_save(mt)
                 except Exception:
                     pass
@@ -5235,13 +5242,15 @@ class LtEngine:
             if native_trackers is not None:
                 mt.tracker_urls = native_trackers
             mt.paused = bool(paused)
+            mt.starting = not paused
             self._register(mt)
         if not paused:
             with mt.cond:
-                resume = not mt.paused and not mt.removed and not mt.stopping
-            if resume:
-                with contextlib.suppress(Exception):
-                    handle.resume()
+                resume = mt.starting and not mt.paused and not mt.removed and not mt.stopping
+                mt.starting = False
+                if resume:
+                    with contextlib.suppress(Exception):
+                        handle.resume()
         if mt.ti is None:  # It may have come before anybody listened.
             self._accept_metadata(mt)
         self._reconcile_download_limits()
@@ -5356,6 +5365,7 @@ class LtEngine:
             )
             mt.proof_only.update(params.unfinished_pieces)
             mt.paused = bool(paused)
+            mt.starting = not paused
             try:
                 live_trackers = [str(tr['url']) for tr in handle.trackers() if isinstance(tr, dict) and tr.get('url')]
                 if live_trackers:
@@ -5373,13 +5383,13 @@ class LtEngine:
             self._register(mt)
         if not paused:
             with mt.cond:
-                resume = not mt.paused and not mt.removed and not mt.stopping
-            if resume:
-                with contextlib.suppress(Exception):
-                    handle.resume()
+                resume = mt.starting and not mt.paused and not mt.removed and not mt.stopping
+                mt.starting = False
+                if resume:
+                    with contextlib.suppress(Exception):
+                        handle.resume()
         self._reconcile_download_limits()
-        if not paused:
-            self._request_resume_save(mt)
+        self._request_resume_save(mt)
         row = self._torrent_row(mt)
         return {
             'ok': True,

@@ -283,6 +283,17 @@ class LedgerTests(unittest.TestCase):
             for bad_key in ('SPECTRE_LT_WIFI_CONNECTIONS', 'SPECTRE_LT_WIFI_TORRENT_CONNECTIONS'):
                 with self.assertRaises(ValueError):
                     Config.from_env({**env, bad_key: '1'})
+            direct = Config(
+                state_dir=Path(td) / 's2', data_dir=Path(td) / 'd2',
+                stream_tmp_dir=Path(td) / 't2', sock_path=Path(td) / 'c2.sock',
+                kill_switch='false', wifi_connections='96', wifi_torrent_connections='24',
+            )
+            self.assertFalse(direct.kill_switch)
+            self.assertEqual((direct.wifi_connections, direct.wifi_torrent_connections), (96, 24))
+            for bad in (None, True, 1, 'bad'):
+                with self.assertRaises(ValueError):
+                    Config(Path(td) / 's3', Path(td) / 'd3', Path(td) / 't3', Path(td) / 'c3.sock',
+                           wifi_connections=bad)
 
             cfg.ensure_dirs()
             ledger = Ledger(cfg)

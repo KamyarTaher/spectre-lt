@@ -969,6 +969,52 @@ class RestartTests(unittest.TestCase):
             finally:
                 eng.remove_torrent([self.hash])
 
+            # Supervise poll running between _register and resume must NOT leave an unpaused add or import paused.
+            resume_buf = self.resume(32)
+            for label, add in (
+                ('torrent', lambda: eng.add_manual(raw_torrent=self.raw, paused=False)),
+                ('magnet', lambda: eng.add_manual(magnet=link, paused=False)),
+                ('import', lambda: eng.import_torrent(self.raw, resume_buf, save_path=self.folder, paused=False)),
+            ):
+                with self.subTest(poll_race=label):
+                    def hold_after_register(mt):
+                        real_register(mt)
+                        # Wait long enough for _supervise_loop (0.5 s cadence) to poll st.paused while still paused.
+                        self.until(lambda: mt.last_status_poll > 0)
+
+                    try:
+                        with patch.object(eng, '_register', side_effect=hold_after_register):
+                            res = add()
+                        self.assertTrue(res['ok'])
+                        mt = eng._lookup_mt(self.hash)
+                        self.assertFalse(mt.paused)
+                        self.assertFalse(mt.starting)
+                        self.assertFalse(bool(mt.handle.flags() & lt.torrent_flags.paused))
+                    finally:
+                        eng.remove_torrent([self.hash])
+
+            # import_torrent saves the requested pause flag into fastresume in both directions.
+            for want_paused in (True, False):
+                with self.subTest(import_save_paused=want_paused):
+                    src_params = lt.read_resume_data(resume_buf)
+                    if want_paused:
+                        src_params.flags &= ~lt.torrent_flags.paused
+                    else:
+                        src_params.flags |= lt.torrent_flags.paused
+                    src_bytes = lt.write_resume_data_buf(src_params)
+                    try:
+                        res = eng.import_torrent(self.raw, src_bytes, save_path=self.folder, paused=want_paused)
+                        self.assertTrue(res['ok'])
+                        def saved_paused():
+                            raw_fr = eng.ledger.read_resume(self.hash)
+                            if not raw_fr:
+                                return None
+                            p = lt.read_resume_data(raw_fr)
+                            return bool(p.flags & lt.torrent_flags.paused)
+                        self.until(lambda: saved_paused() is want_paused)
+                    finally:
+                        eng.remove_torrent([self.hash])
+
     def test_kill_switch_disabled_keeps_other_torrents_unblocked(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

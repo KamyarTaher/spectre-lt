@@ -156,13 +156,20 @@ class Config:
         object.__setattr__(self, 'data_dir', Path(self.data_dir))
         object.__setattr__(self, 'stream_tmp_dir', Path(self.stream_tmp_dir))
         object.__setattr__(self, 'sock_path', Path(self.sock_path))
-        object.__setattr__(self, 'kill_switch', bool(self.kill_switch))
+        object.__setattr__(self, 'kill_switch', _parse_bool(self.kill_switch, True) if isinstance(self.kill_switch, str) else bool(self.kill_switch))
         if not (0 <= int(self.port) <= 65535):
             raise ValueError(f'Invalid port: {self.port}')
-        if not (2 <= int(self.wifi_connections) <= 2**31 - 1):
-            raise ValueError(f'Invalid wifi_connections: {self.wifi_connections}')
-        if not (2 <= int(self.wifi_torrent_connections) <= 2**31 - 1):
-            raise ValueError(f'Invalid wifi_torrent_connections: {self.wifi_torrent_connections}')
+        for attr in ('wifi_connections', 'wifi_torrent_connections'):
+            raw_val = getattr(self, attr)
+            if raw_val is None or isinstance(raw_val, bool):
+                raise ValueError(f'Invalid {attr}: {raw_val!r}')
+            try:
+                val = int(raw_val)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f'Invalid {attr}: {raw_val!r}') from exc
+            if not (2 <= val <= 2**31 - 1):
+                raise ValueError(f'Invalid {attr}: {val}')
+            object.__setattr__(self, attr, val)
 
     @classmethod
     def from_env(cls, env=None):

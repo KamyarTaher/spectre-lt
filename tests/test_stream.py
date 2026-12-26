@@ -255,6 +255,53 @@ class StreamTests(unittest.TestCase):
         self.assertIsNone(pf.fd)
         self.assertEqual(pf.read(0, 16), moved_data[:16])
 
+        # If the daemon answers ok=False (absent) on reattach, drop disk_verified and close fd at once.
+        pf._lost = True
+        rpc.call.side_effect = [dict(ok=False, error='absent')]
+        with self.assertRaises(OSError):
+            pf._rpc('status')
+        self.assertFalse(pf.disk_verified)
+        self.assertIsNone(pf.fd)
+
+    def test_chunks_retries_when_reattach_clears_disk_verified_mid_read(self):
+        rpc = Mock()
+        rpc.call.return_value = dict(ok=True, ready=True, piece=0, ram_bytes=self.payload[:16], data_offset=0)
+        pf = LtPieceFile(
+            self.infohash,
+            meta=dict(
+                file_path=str(self.file_path),
+                save_path=str(self.root),
+                file_size=len(self.payload),
+                piece_length=self.piece_length,
+                first_piece=0,
+                last_piece=len(self.payload) // self.piece_length - 1,
+                disk_ranges=[[0, 0]],
+                verified=[0],
+            ),
+            rpc_client=rpc,
+            reader_id='r',
+        )
+        pf._attached = True
+        self.addCleanup(pf.close)
+        real_wait = pf._wait_piece
+        flapped = [False]
+
+        def wait_then_clear(*args, **kwargs):
+            res = real_wait(*args, **kwargs)
+            if not flapped[0]:
+                flapped[0] = True
+                with pf.changed:
+                    pf.disk_verified.clear()
+                    if pf.fd is not None:
+                        import os
+                        os.close(pf.fd)
+                        pf.fd = None
+            return res
+
+        with patch.object(pf, '_wait_piece', side_effect=wait_then_clear):
+            self.assertEqual(pf.read(0, 16), self.payload[:16])
+        self.assertEqual([c.args[0] for c in rpc.call.call_args_list], ['wait_piece'])
+
     def test_unstarted_reader_still_reattaches_after_transient_rpc_failure(self):
         rpc = Mock()
         rpc.call.side_effect = [ConnectionRefusedError(), dict(ok=True), dict(ok=True, complete=True)]

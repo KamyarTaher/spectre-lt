@@ -275,6 +275,11 @@ class LtPieceFile:
                 if self._lost and not self.done.is_set():
                     res = self._attach(timeout=2.0)
                     if not res.get('ok'):
+                        with self.changed:
+                            self.disk_verified.clear()
+                            if self.fd is not None:
+                                os.close(self.fd)
+                                self.fd = None
                         raise OSError('cannot reattach reader')
                     with self.changed:
                         if not self.done.is_set():
@@ -869,6 +874,7 @@ class LtPieceFile:
                     once=head_only and not tail,
                 )
                 seek_offset = None
+                retry_disk = False
                 with self.changed:
                     if self.done.is_set() or self.error or cancelled() or (not tail and epoch != self._cursor_epoch):
                         raise InterruptedError(self.error)
@@ -878,15 +884,18 @@ class LtPieceFile:
                         epoch, seek_offset = self._jump_locked(start, epoch)
                     elif view is None:
                         if self.fd is None or i in self.shared or i not in self.disk_verified:
-                            raise InterruptedError('unverified disk piece')
-                        limit = min(start + (256 * 1024 if head_only else 4 * 1024**2), end)
-                        stop = min(limit, self.span(i)[1])
-                        while stop < limit:
-                            nxt = self.piece(stop)
-                            if nxt not in self.disk_verified or nxt in self.shared:
-                                break
-                            stop = min(limit, self.span(nxt)[1])
-                        fd = os.dup(self.fd)
+                            retry_disk = True
+                        else:
+                            limit = min(start + (256 * 1024 if head_only else 4 * 1024**2), end)
+                            stop = min(limit, self.span(i)[1])
+                            while stop < limit:
+                                nxt = self.piece(stop)
+                                if nxt not in self.disk_verified or nxt in self.shared:
+                                    break
+                                stop = min(limit, self.span(nxt)[1])
+                            fd = os.dup(self.fd)
+                if retry_disk:
+                    continue
                 if view is False:
                     if not self._combined_wait:
                         epoch = self.seek_hint(start, expected_epoch=epoch)

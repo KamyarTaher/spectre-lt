@@ -179,7 +179,11 @@ class Ledger:
             _initialized.add(identity)
 
     def _extend_schema(self, conn):
-        """Hook for subclasses adding columns or tables inside the schema file lock."""
+        """Hook for subclasses adding columns or tables inside the schema file lock.
+
+        Runs while both ``self.lock('schema')`` and ``_schema_lock`` are held:
+        subclasses must operate on ``conn`` directly and never call ``self.db()``.
+        """
 
     @contextlib.contextmanager
     def db(self):

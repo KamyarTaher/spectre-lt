@@ -415,6 +415,8 @@ Some trackers accept only certain BitTorrent clients. After such a refusal the d
 
 A public torrent with other trackers, or with the DHT, simply goes on without the one that refuses. That is only written to the log, and the next torrent asks this tracker again. A magnet link is treated like a private torrent until it is known what it leads to.
 
+Set `SPECTRE_LT_KILL_SWITCH=false` (or `Config(kill_switch=False)`) to log client refusals and fail only the affected torrent instead of blocking subsequent claims for that tracker.
+
 ## Configuration
 
 | Environment variable | Default | Description |
@@ -433,6 +435,9 @@ A public torrent with other trackers, or with the DHT, simply goes on without th
 | `SPECTRE_LT_PLAY_UPLOAD_LIMIT` | `262144` (256 KiB/s) | Upload cap during Wi-Fi playback openings |
 | `SPECTRE_LT_IDLE_UPLOAD_LIMIT` | `10485760` (10 MiB/s) | Default session upload rate cap in bytes/s |
 | `SPECTRE_LT_NATIVE_SCHEDULER` | `true` | Use the [native scheduler](#native-scheduler-recommended) where it has been built. `false` goes back to libtorrent's own picker at the next start |
+| `SPECTRE_LT_KILL_SWITCH` | `true` | When `false`, log client-fingerprint refusals and fail only the affected torrent instead of blocking future claims for that tracker |
+| `SPECTRE_LT_WIFI_CONNECTIONS` | `180` | Total session connection budget on Wi-Fi (`>= 2`) |
+| `SPECTRE_LT_WIFI_TORRENT_CONNECTIONS` | `40` | Per-torrent connection budget for active downloads on Wi-Fi (`>= 2`) |
 | `SPECTRE_LT_ALLOWED_HOSTS` | *(empty)* | Optional comma-separated extra `Host` header hostnames allowed by loopback-bound `spectre-lt-http` in addition to `127.0.0.1`, `localhost`, and `::1` |
 
 ## Reproducible P2P random-seek benchmark
