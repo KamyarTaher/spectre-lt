@@ -1814,6 +1814,8 @@ class LtEngine:
     def wake_all(self):
         """Unblock waiting RPC threads immediately before daemon shutdown."""
         self._rpc_closing.set()
+        with self._added:
+            self._added.notify_all()
         for mt in self._iter_mts():
             with mt.cond:
                 mt.cond.notify_all()
@@ -2611,10 +2613,12 @@ class LtEngine:
                 self._check_trackers(live_trackers)
             ct = lt.create_torrent(live_ti)
             raw = bytes(lt.bencode(ct.generate()))
+            new_ids = None
             if raw.startswith(b'd'):
                 meta_info = torrent_id.inspect(raw)
                 if meta_info['pure_v2']:
                     raise ValueError('Pure BitTorrent v2 torrents without v1 piece hashes are not supported')
+                new_ids = meta_info['ids']
                 raw_trackers = torrent_id.trackers(raw)
                 if raw_trackers:
                     self._check_trackers(raw_trackers)
@@ -2642,8 +2646,17 @@ class LtEngine:
             with mt.removal:
                 if mt.ti is not None or mt.removed:
                     return
-                self.ledger.update_torrent_blob(mt.hash, raw, file_index=idx, selected_sizes={i: int(files.file_size(i)) for i in wanted})
+                self.ledger.update_torrent_blob(
+                    mt.hash, raw, file_index=idx,
+                    selected_sizes={i: int(files.file_size(i)) for i in wanted}, ids=new_ids,
+                )
                 self.ledger.delete_resume(mt.hash)  # That of the link. It does not know which file is wanted.
+                if new_ids:
+                    with self.lock:
+                        if self.torrents.get(mt.hash) is mt:
+                            mt.ids = list(dict.fromkeys([*mt.ids, *new_ids]))
+                            for item_id in new_ids:
+                                self.handle_map[item_id] = mt
                 with mt.cond:
                     mt._init_from_ti(live_ti, idx, intent=mt.intent, cap_bytes=mt.cap_bytes)
                     mt.cond.notify_all()
@@ -3420,14 +3433,28 @@ class LtEngine:
             mt.cond.notify_all()
         mt.stopped_reply.set()  # Nobody has to wait for the trackers any more.
 
+    def _is_closing(self):
+        rpc_ev = getattr(self, '_rpc_closing', None)
+        shut_ev = getattr(self, 'shutdown_ev', None)
+        return bool((rpc_ev is not None and rpc_ev.is_set()) or (shut_ev is not None and shut_ev.is_set()))
+
     def _still_here(self, ids):
         """The torrent with these hashes. One that is just being removed is gone first, and does not count."""
         mt = self._lookup_any(ids)
         if mt is None:
             return None
         with mt.cond:
-            mt.cond.wait_for(lambda: mt.removed or not mt.stopping, 10)
-            return None if mt.removed else mt
+            mt.cond.wait_for(
+                lambda: mt.removed or not mt.stopping or self._is_closing(),
+                10,
+            )
+            if self._is_closing():
+                raise RuntimeError('Engine is shutting down')
+            if mt.removed:
+                return None
+            if mt.stopping:
+                raise TimeoutError(f'Timed out waiting for removal of {mt.hash[:8]}')
+            return mt
 
     def _execute_abandon(self, mt):
         with mt.removal:
@@ -3777,10 +3804,13 @@ class LtEngine:
         mine = threading.get_ident(), frozenset(ids)
 
         def free():  # What is told that a film is complete may add it itself.
-            return all(who == mine[0] or hashes.isdisjoint(mine[1]) for who, hashes in self._adding)
+            return self._is_closing() or all(who == mine[0] or hashes.isdisjoint(mine[1]) for who, hashes in self._adding)
 
         with self._added:
-            self._added.wait_for(free, 20)
+            if not self._added.wait_for(free, 20):
+                raise TimeoutError('Timed out waiting for concurrent torrent addition')
+            if self._is_closing():
+                raise RuntimeError('Engine is shutting down')
             self._adding.append(mine)
         try:
             yield
@@ -3790,19 +3820,27 @@ class LtEngine:
                 self._added.notify_all()
 
     @contextlib.contextmanager
-    def _or_out_again(self, h, handle):
+    def _or_out_again(self, h, handle, *, keep_row=False):
         """A torrent that cannot be entered everywhere leaves again. It would run on, and nobody could find it."""
+        with self.lock:
+            already_owned = any(mt.handle == handle for mt in self.torrents.values())
         known = True
         try:
-            known = self.ledger.get_owner(h) is not None
+            known = True if keep_row else (self.ledger.owner_state(h) is not None)
             yield
         except Exception:
-            self._leave_turn(handle)
-            with contextlib.suppress(Exception):
-                self.session.remove_torrent(handle)
+            if not already_owned:
+                mt = self._lookup_mt(h)
+                if mt is not None and mt.handle == handle:
+                    self._unregister(mt)
+                self._leave_turn(handle)
+                with contextlib.suppress(Exception):
+                    self.session.remove_torrent(handle)
             if not known:
                 with contextlib.suppress(Exception):
-                    self.ledger.delete_owner(h) or self.ledger.delete_resume(h)
+                    self.ledger.delete_owner(h)
+                with contextlib.suppress(Exception):
+                    self.ledger.delete_resume(h)
             raise
 
     @contextlib.contextmanager
@@ -3841,9 +3879,23 @@ class LtEngine:
         if ti_trackers:
             self._check_trackers(ti_trackers)
 
-        existing = self._lookup_any(ids)
-        if existing and not existing.stopping and not existing.removed:
+        existing = self._still_here(ids)
+        if existing:
             self._check_trackers(existing.tracker_urls)
+            if existing.ti is None:
+                _validate_torrent_info(ti, existing.save_path, private_only=self.config.private_only)
+                if ti_trackers:
+                    self._same_link_again(existing, ti_trackers)
+                with existing.cond:
+                    h_ref = existing.handle
+                if h_ref is not None and hasattr(h_ref, 'set_metadata'):
+                    info_bytes = bytes(ti.info_section() if hasattr(ti, 'info_section') else ti.metadata())
+                    try:
+                        h_ref.set_metadata(info_bytes)
+                    except Exception:
+                        if not existing.removed and existing.ti is None:
+                            raise
+                    self._accept_metadata(existing)
             return self.select_file(
                 existing.hash,
                 file_index=file_index,
@@ -3857,9 +3909,12 @@ class LtEngine:
             save_path = self.ledger.safe_download_path(h)
         else:
             save_path = self.ledger.safe_tmp_path(h)
+        row_existing = None
         if already_claimed:
             row_existing = self.ledger.get_owner(h)
-            if row_existing and row_existing.get('save_path'):
+            if not row_existing or row_existing.get('state') != 'CLAIMED':
+                raise RuntimeError('CLAIMED row missing before activation')
+            if row_existing.get('save_path'):
                 save_path = self.ledger.validate_save_path(row_existing['save_path'])
 
         _validate_torrent_info(ti, save_path, private_only=self.config.private_only)
@@ -3893,36 +3948,49 @@ class LtEngine:
             init_prios, _ = compute_window_locked(mt)
         params.piece_priorities = init_prios
 
-        if not already_claimed:
-            self.ledger.claim(
-                h,
-                ids,
-                raw_torrent,
-                intent=intent,
-                file_index=file_index,
-                cap_bytes=cap_bytes,
-                file_size=file_size,
-                key=key,
-                meta=meta,
-                save_path=save_path,
-                is_pack=is_pack,
-            )
-        else:
-            self.ledger.update_torrent_blob(h, raw_torrent, file_index=file_index, selected_sizes={file_index: file_size})
-
-        if self.ledger.transition(h, ('CLAIMED',), 'LT_ACTIVE') is None:
-            raise RuntimeError('Failed CLAIMED -> LT_ACTIVE ledger transition')
-
+        owns_row = False
         try:
+            if not already_claimed:
+                self.ledger.claim(
+                    h,
+                    ids,
+                    raw_torrent,
+                    intent=intent,
+                    file_index=file_index,
+                    cap_bytes=cap_bytes,
+                    file_size=file_size,
+                    key=key,
+                    meta=meta,
+                    save_path=save_path,
+                    is_pack=is_pack,
+                )
+                owns_row = True
+            else:
+                now_row = self.ledger.get_owner(h)
+                if (
+                    not now_row
+                    or now_row.get('state') != 'CLAIMED'
+                    or (now_row.get('save_path'), now_row.get('intent'), now_row.get('updated_at'))
+                    != (row_existing.get('save_path'), row_existing.get('intent'), row_existing.get('updated_at'))
+                ):
+                    raise RuntimeError('CLAIMED row was replaced or removed before activation')
+                self.ledger.update_torrent_blob(h, raw_torrent, file_index=file_index, selected_sizes={file_index: file_size})
+
+            if self.ledger.transition(h, ('CLAIMED',), 'LT_ACTIVE') is None:
+                raise RuntimeError('Failed CLAIMED -> LT_ACTIVE ledger transition')
+            owns_row = True
+
             if intent == 'play':
                 self._boost_throttle_if_idle()
             handle = self._add_torrent(params)
-            with self._or_out_again(h, handle):
+            with self._or_out_again(h, handle, keep_row=True):
                 mt.handle = handle
                 mt.last_prios = init_prios
                 self._register(mt)
         except Exception:
-            self.ledger.delete_owner(h, allowed_states=('CLAIMED', 'LT_ACTIVE'))
+            if owns_row:
+                with contextlib.suppress(Exception):
+                    self.ledger.delete_owner(h, allowed_states=('CLAIMED', 'LT_ACTIVE'))
             raise
 
         self._reconcile_download_limits()
@@ -3950,8 +4018,8 @@ class LtEngine:
         self._check_trackers(parse_qs(urlsplit(magnet).query).get('tr', ()))
         h = ids[0]
         with self._one_at_a_time(ids):
-            existing = self._lookup_any(ids)
-            if existing and not existing.stopping and not existing.removed:
+            existing = self._still_here(ids)
+            if existing:
                 self._check_trackers(existing.tracker_urls)
                 if existing.ti is not None:
                     return self.select_file(
@@ -3988,15 +4056,17 @@ class LtEngine:
                     save_path=save_path,
                     is_pack=False,
                 )
+                wrote_resume = False
                 try:
-                    # The link itself is only kept here. A daemon that is killed would wait for it no more.
-                    self.ledger.write_resume_atomic(h, lt.write_resume_data_buf(params))
                     if self.ledger.transition(h, ('CLAIMED',), 'LT_ACTIVE') is None:  # Given up already.
                         raise RuntimeError('Failed CLAIMED -> LT_ACTIVE ledger transition')
+                    # The link itself is only kept here. A daemon that is killed would wait for it no more.
+                    self.ledger.write_resume_atomic(h, lt.write_resume_data_buf(params))
+                    wrote_resume = True
                     if intent == 'play':
                         self._boost_throttle_if_idle()
                     handle = self._add_torrent(params)
-                    with self._or_out_again(h, handle):
+                    with self._or_out_again(h, handle, keep_row=True):
                         mt = ManagedTorrent(
                             h,
                             ids,
@@ -4015,7 +4085,11 @@ class LtEngine:
                         mt.tracker_urls = native_trackers
                         self._register(mt)
                 except Exception:
-                    self.ledger.delete_owner(h, allowed_states=('CLAIMED', 'LT_ACTIVE'))
+                    with contextlib.suppress(Exception):
+                        self.ledger.delete_owner(h, allowed_states=('CLAIMED', 'LT_ACTIVE'))
+                    if wrote_resume:
+                        with contextlib.suppress(Exception):
+                            self.ledger.delete_resume(h)
                     raise
                 self._reconcile_download_limits()
                 # Metadata may win the race with registration for an unpaused add.
@@ -5045,24 +5119,25 @@ class LtEngine:
 
     def add_manual(self, *, raw_torrent=None, magnet='', save_path=None, paused=False, key=(), meta=None):
         """Add a .torrent or magnet link permanently to the engine."""
+        sp = Path(save_path) if save_path else self.ledger.downloads_root
+        sp = self.ledger.validate_save_path(sp)
         if raw_torrent:
             meta_info = torrent_id.inspect(raw_torrent)
             if meta_info['pure_v2']:
                 raise ValueError('Pure BitTorrent v2 torrents without v1 piece hashes are not supported')
+            self._check_trackers(torrent_id.trackers(raw_torrent))
             ids = meta_info['ids']
         elif magnet:
             ids = torrent_id.magnet_ids(magnet)
+            self._check_trackers(parse_qs(urlsplit(magnet).query).get('tr', ()))
         else:
             raise ValueError('Either raw_torrent or magnet is required')
         with self._one_at_a_time(ids):
-            return self._add_manual(ids, raw_torrent=raw_torrent, magnet=magnet, save_path=save_path, paused=paused, key=key, meta=meta)
+            return self._add_manual(ids, sp, raw_torrent=raw_torrent, magnet=magnet, paused=paused, key=key, meta=meta)
 
-    def _add_manual(self, ids, *, raw_torrent, magnet, save_path, paused, key, meta):
+    def _add_manual(self, ids, sp, *, raw_torrent, magnet, paused, key, meta):
         h = ids[0]
-        sp = Path(save_path) if save_path else self.ledger.downloads_root
-        sp = self.ledger.validate_save_path(sp)
         if raw_torrent:
-            self._check_trackers(torrent_id.trackers(raw_torrent))
             existing = self._still_here(ids)
             if existing:
                 return {'ok': True, 'hash': existing.hash, 'duplicate': True}
@@ -5086,7 +5161,6 @@ class LtEngine:
             native_trackers, name = None, ''
             row = {'selected_files': list(range(fs.num_files())), 'file_size': int(ti.total_size()), 'is_pack': video_count > 1}
         else:
-            self._check_trackers(parse_qs(urlsplit(magnet).query).get('tr', ()))
             params = lt.parse_magnet_uri(magnet)
             existing = self._still_here(ids)
             if existing:
@@ -5144,16 +5218,16 @@ class LtEngine:
         meta_info = torrent_id.inspect(raw_torrent)
         if meta_info['pure_v2']:
             raise ValueError('Pure BitTorrent v2 torrents without v1 piece hashes are not supported')
-        with self._one_at_a_time(meta_info['ids']):
-            return self._import_torrent(meta_info['ids'], raw_torrent, fastresume_bytes,
-                                        save_path=save_path, state=state, paused=paused, key=key, meta=meta)
-
-    def _import_torrent(self, ids, raw_torrent, fastresume_bytes, *, save_path, state, paused, key, meta):
         self._check_trackers(torrent_id.trackers(raw_torrent))
-        h = ids[0]
         sp = self.ledger.validate_save_path(save_path)
         if not isinstance(fastresume_bytes, (bytes, bytearray)) or len(fastresume_bytes) > 4 * 1024 * 1024:
             raise ValueError('Fastresume payload is invalid or exceeds 4 MiB limit')
+        with self._one_at_a_time(meta_info['ids']):
+            return self._import_torrent(meta_info['ids'], sp, raw_torrent, fastresume_bytes,
+                                        state=state, paused=paused, key=key, meta=meta)
+
+    def _import_torrent(self, ids, sp, raw_torrent, fastresume_bytes, *, state, paused, key, meta):
+        h = ids[0]
         existing = self._still_here(ids)
         if existing:
             row = self._torrent_row(existing)
@@ -5190,22 +5264,22 @@ class LtEngine:
         params.download_limit = -1
         params.max_connections = MAX_CONNS_SEED if state == 'LT_SEEDING' else self._download_connections
         handle = self._add_torrent(params)
-        chk_state = lt.torrent_status.states.checking_resume_data
-        st = handle.status(lt.torrent_handle.query_pieces)
-        chk_deadline = time.monotonic() + 3.0
-        while st.state == chk_state and time.monotonic() < chk_deadline:
-            time.sleep(0.015)
-            st = handle.status(lt.torrent_handle.query_pieces)
-        live_ti = handle.torrent_file() or ti
-        fs = live_ti.files()
-        fprios = list(handle.get_file_priorities())
-        sel = [i for i, p in enumerate(fprios) if p > 0] if len(fprios) == fs.num_files() else list(range(fs.num_files()))
-        if not sel and fs.num_files() > 0:
-            sel = [0]
-        sel_sizes = {i: int(fs.file_size(i)) for i in sel}
-        video_count = sum(1 for i in range(fs.num_files()) if torrent_id.is_video_name(fs.file_path(i)))
-        is_seeding = (state == 'LT_SEEDING') or bool(st.is_seeding or st.is_finished)
         with self._row_first(h), self._or_out_again(h, handle):
+            chk_state = lt.torrent_status.states.checking_resume_data
+            st = handle.status(lt.torrent_handle.query_pieces)
+            chk_deadline = time.monotonic() + 3.0
+            while st.state == chk_state and time.monotonic() < chk_deadline:
+                time.sleep(0.015)
+                st = handle.status(lt.torrent_handle.query_pieces)
+            live_ti = handle.torrent_file() or ti
+            fs = live_ti.files()
+            fprios = list(handle.get_file_priorities())
+            sel = [i for i, p in enumerate(fprios) if p > 0] if len(fprios) == fs.num_files() else list(range(fs.num_files()))
+            if not sel and fs.num_files() > 0:
+                sel = [0]
+            sel_sizes = {i: int(fs.file_size(i)) for i in sel}
+            video_count = sum(1 for i in range(fs.num_files()) if torrent_id.is_video_name(fs.file_path(i)))
+            is_seeding = (state == 'LT_SEEDING') or bool(st.is_seeding or st.is_finished)
             self.ledger.write_resume_atomic(h, fastresume_bytes)
             self.ledger.register_permanent(
                 h,

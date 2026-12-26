@@ -531,7 +531,10 @@ class RestartTests(unittest.TestCase):
                         self.assertTrue(inside.wait(5))
                         second = pool.submit(ways[other])
                         for added in first, second:  # Nobody here has the metadata of the link.
-                            self.assertIn(type(added.exception(20)), (type(None), TimeoutError))
+                            exc = added.exception(20)
+                            self.assertIn(type(exc), (type(None), TimeoutError))
+                            if exc is None:
+                                self.assertIsNotNone(added.result())
                     self.assertEqual(len(entered), 1)
                     self.assertEqual(len(eng.session.get_torrents()), 1)
                     self.assertIsNotNone(eng.ledger.get_owner(self.hash))
@@ -598,6 +601,140 @@ class RestartTests(unittest.TestCase):
                 eng.claim(magnet=f'magnet:?xt=urn:btih:{self.hash}', intent='prebuffer', metadata_timeout=0.5)
             self.assertIsNone(eng._lookup_mt(self.hash))
             self.assertEqual(eng.session.get_torrents(), [])
+            self.assertFalse(self.resume_file.exists())
+
+    def test_review_fixes_hybrid_metadata_timeouts_shutdown_and_rollbacks(self):
+        ids = torrent_id.identities(self.raw)
+        v2_trunc, v1, v2_full = ids[0], ids[1], ids[2]
+        v1_link = f'magnet:?xt=urn:btih:{v1}'
+        v2_link = f'magnet:?xt=urn:btmh:1220{v2_full}'
+        resume = self.resume(32)
+
+        with self.engine() as eng:
+            eng.stop_announce_timeout = 0
+
+            # 1 & 9: v1 magnet upgraded by claim(raw) registers v2 aliases and returns metadata (not None).
+            eng.add_manual(magnet=v1_link)
+            got = eng.claim(self.raw)
+            self.assertIsNotNone(got)
+            self.assertEqual(got['hash'], v1)
+            self.assertEqual(eng.add_manual(magnet=v2_link), {'ok': True, 'hash': v1, 'duplicate': True})
+            self.assertEqual(len(eng.torrents), 1)
+            self.assertEqual(len(eng.session.get_torrents()), 1)
+            self.assertEqual(set(eng.ledger.get_owner(v1)['ids']), set(ids))
+            eng.remove_torrent([v1])
+
+            # 2: _one_at_a_time fails closed on timeout instead of entering concurrently.
+            real_wait_for = eng._added.wait_for
+            with eng._one_at_a_time([self.hash]), ThreadPoolExecutor(1) as pool:
+                with patch.object(eng._added, 'wait_for', side_effect=lambda pred, timeout=None: real_wait_for(pred, 0.05)):
+                    with self.assertRaises(TimeoutError):
+                        pool.submit(eng.add_manual, raw_torrent=self.raw).result(5)
+
+            # 3: _or_out_again unregisters mt when _take_stock raises inside _register.
+            with patch.object(eng, '_take_stock', side_effect=OSError('No space left on device')):
+                real_add = eng._add_torrent
+
+                def mark_early(params):
+                    h = real_add(params)
+                    with eng.lock:
+                        eng._checked_early.add(h)
+                    return h
+
+                with patch.object(eng, '_add_torrent', mark_early), self.assertRaises(OSError):
+                    eng.import_torrent(self.raw, resume, save_path=self.folder)
+            self.assertIsNone(eng._lookup_mt(self.hash))
+            self.assertEqual(eng.session.get_torrents(), [])
+            self.assertIsNone(eng.ledger.get_owner(self.hash))
+
+            # 4: wake_all unblocks a thread waiting in _one_at_a_time immediately.
+            with eng._one_at_a_time([self.hash]), ThreadPoolExecutor(1) as pool:
+                fut = pool.submit(eng.add_manual, raw_torrent=self.raw)
+                time.sleep(0.05)
+                t0 = time.monotonic()
+                eng.wake_all()
+                with self.assertRaises(RuntimeError):
+                    fut.result(2)
+                self.assertLess(time.monotonic() - t0, 1.0)
+            eng._rpc_closing.clear()
+
+            # 5: claim waits for a stopping torrent instead of failing with already-owned.
+            eng.claim(self.raw)
+            mt = eng._lookup_mt(self.hash)
+            with ThreadPoolExecutor(2) as pool:
+                mt.removal.acquire()
+                try:
+                    rem = pool.submit(eng.remove_torrent, [self.hash], delete_files=True)
+                    deadline = time.monotonic() + 2
+                    while not mt.stopping and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue(mt.stopping)
+                    reclaim = pool.submit(eng.claim, self.raw)
+                    time.sleep(0.05)
+                    self.assertFalse(reclaim.done())
+                finally:
+                    mt.removal.release()
+                rem.result(5)
+                self.assertEqual(reclaim.result(5)['hash'], self.hash)
+            eng.remove_torrent([self.hash])
+
+            # 6a: add_manual refuses to overwrite an active CLAIMED row.
+            eng.ledger.claim(self.hash, ids, self.raw, intent='play')
+            with self.assertRaises(ValueError):
+                eng.add_manual(raw_torrent=self.raw)
+            self.assertEqual(eng.ledger.get_owner(self.hash)['state'], 'CLAIMED')
+            self.assertEqual(eng.session.get_torrents(), [])
+
+            # 6b: already_claimed=True refuses to steal a replaced CLAIMED row (prebuffer -> play).
+            eng.ledger.delete_owner(self.hash)
+            eng.ledger.claim(self.hash, ids, self.raw, intent='prebuffer')
+            real_mkdir = Path.mkdir
+
+            tmp_path = eng.ledger.safe_tmp_path(self.hash)
+            swapped = [False]
+
+            def swap_to_play(path_self, *args, **kwargs):
+                real_mkdir(path_self, *args, **kwargs)
+                if path_self == tmp_path and not swapped[0]:
+                    swapped[0] = True
+                    eng.ledger.delete_owner(self.hash)
+                    eng.ledger.claim(self.hash, ids, self.raw, intent='play')
+
+            with patch.object(Path, 'mkdir', swap_to_play), self.assertRaises(RuntimeError):
+                eng.claim(self.raw, intent='prebuffer', already_claimed=True)
+            self.assertTrue(swapped[0])
+            row_after = eng.ledger.get_owner(self.hash)
+            self.assertEqual((row_after['state'], row_after['intent']), ('CLAIMED', 'play'))
+            self.assertEqual(eng.claim(self.raw, intent='play', already_claimed=True)['hash'], self.hash)
+            eng.remove_torrent([self.hash])
+
+            # 6c: failing add_manual(v1) does not leak a duplicate row when an unloaded v2 row exists.
+            eng.ledger.register_permanent(v2_trunc, ids, self.raw, save_path=self.folder, state='LT_SEEDING')
+            with patch.object(eng, '_register', side_effect=sqlite3.OperationalError('db error')), \
+                    self.assertRaises(sqlite3.OperationalError):
+                eng.add_manual(magnet=v1_link)
+            self.assertEqual([r['hash'] for r in eng.ledger.list_owners()], [v2_trunc])
+            eng.ledger.delete_owner(v2_trunc)
+
+            # 7: import_torrent cleans up on failure before register AND deletes resume when delete_owner fails.
+            with patch.object(torrent_id, 'is_video_name', side_effect=RuntimeError('gap failure')), \
+                    self.assertRaises(RuntimeError):
+                eng.import_torrent(self.raw, resume, save_path=self.folder)
+            self.assertEqual(eng.session.get_torrents(), [])
+            self.assertEqual((eng._claiming, eng._adding, eng._in_turn), ([], [], []))
+
+            with patch.object(eng.ledger, 'register_permanent', side_effect=sqlite3.OperationalError('readonly')), \
+                    patch.object(eng.ledger, 'delete_owner', side_effect=sqlite3.OperationalError('readonly')), \
+                    self.assertRaises(sqlite3.OperationalError):
+                eng.import_torrent(self.raw, resume, save_path=self.folder)
+            self.assertFalse(self.resume_file.exists())
+            self.assertEqual(eng.session.get_torrents(), [])
+
+            # 8: _claim_torrent cleans up its CLAIMED row when ledger.transition raises.
+            with patch.object(eng.ledger, 'transition', side_effect=sqlite3.OperationalError('busy')), \
+                    self.assertRaises(sqlite3.OperationalError):
+                eng.claim(self.raw)
+            self.assertIsNone(eng.ledger.get_owner(self.hash))
 
     def test_an_import_goes_on_with_the_rest(self):
         for had in (0, 16, 31):
