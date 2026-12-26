@@ -662,5 +662,67 @@ class NativeModuleTests(unittest.TestCase):
         self.assertEqual([part for part in command if part.startswith('-std=')][-1], '-std=c++17')
 
 
+class ConfigProfileUnitTests(unittest.TestCase):
+    def test_wifi_connection_limits_come_from_config(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = Config(
+                state_dir=root / 'state',
+                data_dir=root / 'data',
+                stream_tmp_dir=root / 'tmp',
+                sock_path=root / 'ctl.sock',
+                network_mode='wifi',
+                wifi_connections=96,
+                wifi_torrent_connections=24,
+            )
+            fake_lt = SimpleNamespace(
+                alert=SimpleNamespace(category_t=SimpleNamespace(
+                    status_notification=1, error_notification=2, tracker_notification=4,
+                    piece_progress_notification=8, storage_notification=16, performance_warning=32,
+                )),
+                io_buffer_mode_t=SimpleNamespace(enable_os_cache=0),
+                default_settings=lambda: {'recv_socket_buffer_size': 0},
+            )
+            settings = build_settings(config=cfg, lt_module=fake_lt)
+            self.assertEqual(settings['connections_limit'], 96)
+
+            eng = object.__new__(LtEngine)
+            eng.config = cfg
+            eng._wireless = True
+            eng.direct = False
+            eng._limits_lock = threading.Lock()
+            eng.lock = threading.Lock()
+            eng._background_dl_limit = BACKGROUND_DL_LIMIT
+            eng._explicit_rates = {}
+            eng._boost_until = 0.0
+            eng.session = Mock()
+            eng.torrents = {}
+            self.assertEqual(eng._download_connections, 24)
+
+            # 20 seeds + 1 live reader on wifi_connections=96, wifi_torrent_connections=24 -> 3 slots per seed.
+            ti = _FakeTorrentInfo([('film.mkv', 1024 * 1024)], piece_length=65536)
+            for i in range(20):
+                h = f'{i:040x}'
+                mt = ManagedTorrent(h, [h], _FakeHandle(), ti, root / 'data', 0, seeding=True)
+                eng.torrents[h] = mt
+            live_h = 'f' * 40
+            live_mt = ManagedTorrent(live_h, [live_h], _FakeHandle(), ti, root / 'data', 0, seeding=False)
+            live_mt.primary.readers.add('r1')
+            eng.torrents[live_h] = live_mt
+
+            eng._reconcile_download_limits()
+            seed_slots = [mt.applied_limits[1] for h, mt in eng.torrents.items() if h != live_h]
+            self.assertEqual(seed_slots, [3] * 20)
+            self.assertEqual(live_mt.applied_limits[1], 24)
+            self.assertLessEqual(sum(seed_slots) + 24, 96)
+
+            # Switching back to ethernet and back to wifi honors config.wifi_connections in _refresh_network.
+            eng._wireless = False
+            eng._refresh_network()
+            applied = eng.session.apply_settings.call_args.args[0]
+            self.assertEqual(applied['connections_limit'], 96)
+            self.assertTrue(eng._wireless)
+
+
 if __name__ == '__main__':
     unittest.main()

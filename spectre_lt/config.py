@@ -143,6 +143,9 @@ class Config:
     play_upload_limit: int = PLAY_UPLOAD_RATE_LIMIT
     idle_upload_limit: int = IDLE_UPLOAD_RATE_LIMIT
     native_scheduler: bool = True  # used where it has been built, see build_native.py
+    kill_switch: bool = True
+    wifi_connections: int = 180
+    wifi_torrent_connections: int = 40
 
     def __post_init__(self):
         mode = (self.network_mode or 'auto').strip().lower()
@@ -153,8 +156,20 @@ class Config:
         object.__setattr__(self, 'data_dir', Path(self.data_dir))
         object.__setattr__(self, 'stream_tmp_dir', Path(self.stream_tmp_dir))
         object.__setattr__(self, 'sock_path', Path(self.sock_path))
+        object.__setattr__(self, 'kill_switch', _parse_bool(self.kill_switch, True) if isinstance(self.kill_switch, str) else bool(self.kill_switch))
         if not (0 <= int(self.port) <= 65535):
             raise ValueError(f'Invalid port: {self.port}')
+        for attr in ('wifi_connections', 'wifi_torrent_connections'):
+            raw_val = getattr(self, attr)
+            if raw_val is None or isinstance(raw_val, bool):
+                raise ValueError(f'Invalid {attr}: {raw_val!r}')
+            try:
+                val = int(raw_val)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f'Invalid {attr}: {raw_val!r}') from exc
+            if not (2 <= val <= 2**31 - 1):
+                raise ValueError(f'Invalid {attr}: {val}')
+            object.__setattr__(self, attr, val)
 
     @classmethod
     def from_env(cls, env=None):
@@ -203,6 +218,9 @@ class Config:
             play_upload_limit=play_up,
             idle_upload_limit=idle_up,
             native_scheduler=_parse_bool(src.get('SPECTRE_LT_NATIVE_SCHEDULER'), True),
+            kill_switch=_parse_bool(src.get('SPECTRE_LT_KILL_SWITCH'), True),
+            wifi_connections=_parse_int(src.get('SPECTRE_LT_WIFI_CONNECTIONS'), 180, minimum=2),
+            wifi_torrent_connections=_parse_int(src.get('SPECTRE_LT_WIFI_TORRENT_CONNECTIONS'), 40, minimum=2),
         )
 
     @property

@@ -40,6 +40,7 @@ _META_COLS = (
 
 _initialized = set()
 _schema_lock = threading.Lock()
+_schema_tls = threading.local()
 _BOOT_FALLBACK = uuid.uuid4().hex
 _CLIENT_REJECT_KEYWORDS = (
     'client not allowed',
@@ -138,7 +139,9 @@ class Ledger:
         return self.config.resume_dir
 
     def _ensure_schema(self, conn, identity):
-        with _schema_lock:
+        if identity in _initialized:
+            return
+        with self.lock('schema'), _schema_lock:
             if identity in _initialized:
                 return
             conn.execute('PRAGMA journal_mode=WAL')
@@ -171,7 +174,16 @@ class Ledger:
                 CREATE INDEX IF NOT EXISTS idx_lt_owner_key ON lt_owner(key_json);
                 '''
             )
+            self._extend_schema(conn)
+            conn.commit()
             _initialized.add(identity)
+
+    def _extend_schema(self, conn):
+        """Hook for subclasses adding columns or tables inside the schema file lock.
+
+        Runs while both ``self.lock('schema')`` and ``_schema_lock`` are held:
+        subclasses must operate on ``conn`` directly and never call ``self.db()``.
+        """
 
     @contextlib.contextmanager
     def db(self):
@@ -201,11 +213,24 @@ class Ledger:
     def lock(self, name='submit', *, blocking=True):
         self.config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.config.state_dir, 0o700)
-        with open(self.config.state_dir / f'{name}.lock', 'a') as stream:
+        lock_path = (self.config.state_dir / f'{name}.lock').resolve()
+        held = None
+        if name == 'schema':
+            held = getattr(_schema_tls, 'held', None)
+            if held is None:
+                held = _schema_tls.held = set()
+            if lock_path in held:
+                yield
+                return
+        with open(lock_path, 'a') as stream:
             fcntl.flock(stream, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            if held is not None:
+                held.add(lock_path)
             try:
                 yield
             finally:
+                if held is not None:
+                    held.discard(lock_path)
                 fcntl.flock(stream, fcntl.LOCK_UN)
 
     # --- Path validation & containment ---
@@ -299,6 +324,8 @@ class Ledger:
 
     def kill_switches(self):
         """The refusals in force, the newest first. That of a tracker ends after a day, or when it is cleared."""
+        if not getattr(self.config, 'kill_switch', True):
+            return []
         found = []
         with self.db() as c:
             rows = c.execute("SELECT key, value, updated_at FROM lt_meta WHERE key='kill_switch' OR key LIKE 'kill_switch:%' "
@@ -322,6 +349,9 @@ class Ledger:
         return next((refusal for refusal in self.kill_switches() if refusal['host'] == host), None)
 
     def set_kill_switch(self, reason, *, host=None):
+        if not getattr(self.config, 'kill_switch', True):
+            log.error('Tracker refused this client%s: %s', f' ({host})' if host else '', str(reason)[:200])
+            return
         now = time.time()
         payload = json.dumps(
             {'reason': str(reason or 'tracker client rejection')[:300], 'at': now, 'host': host or ''}
