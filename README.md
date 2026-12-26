@@ -8,6 +8,13 @@ A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, bu
 
 [Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
 
+## 0.6.4
+
+**A torrent that is added while another client removes the same one is kept.** `add_manual` and `import_torrent` write its row first and start it after that. A removal in between deleted the row: the torrent ran on, and was gone after the next start.
+
+- A removal looks for the torrent once more before it deletes the row. A film that is just being claimed could lose its row there too.
+- A magnet link that is given up while it is being claimed no longer runs on without a row.
+
 ## 0.6.3
 
 **A film whose peers only the DHT knows no longer hangs at the start.** The tracker of the Ubuntu image, for example, names a single peer, so all others have to come from the DHT. Now and then the engine knew only nodes of the DHT that lead nowhere, and asked those again and again. While a reader waits for data, it now asks the four public entry servers for nodes next to the film and goes on from there. On 40 machines, in turns with 0.6.2, 10 of 2,836 starts got nothing within two minutes before, and none of 2,836 with the repair. All other starts take as long as before. The code was reviewed and tightened after that. A shorter run with the final version, 348 starts of each on 12 machines, met no such start in either and was no slower.
