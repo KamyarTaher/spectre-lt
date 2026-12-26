@@ -1814,8 +1814,10 @@ class LtEngine:
     def wake_all(self):
         """Unblock waiting RPC threads immediately before daemon shutdown."""
         self._rpc_closing.set()
-        with self._added:
-            self._added.notify_all()
+        added = getattr(self, '_added', None)
+        if added is not None:
+            with added:
+                added.notify_all()
         for mt in self._iter_mts():
             with mt.cond:
                 mt.cond.notify_all()
@@ -3790,7 +3792,10 @@ class LtEngine:
         if raw_torrent:
             self._check_trackers(torrent_id.trackers(raw_torrent))
             ids = torrent_id.inspect(raw_torrent)['ids']
-            claim = functools.partial(self._claim_torrent, raw_torrent, already_claimed=already_claimed)
+            row_existing = self.ledger.get_owner(ids[0]) if already_claimed else None
+            claim = functools.partial(
+                self._claim_torrent, raw_torrent, already_claimed=already_claimed, row_existing=row_existing,
+            )
         else:
             ids = torrent_id.magnet_ids(magnet)
             claim = functools.partial(self._claim_magnet, magnet, metadata_timeout=metadata_timeout)
@@ -3823,19 +3828,22 @@ class LtEngine:
     def _or_out_again(self, h, handle, *, keep_row=False):
         """A torrent that cannot be entered everywhere leaves again. It would run on, and nobody could find it."""
         with self.lock:
-            already_owned = any(mt.handle == handle for mt in self.torrents.values())
+            owner = next((mt for mt in self.torrents.values() if mt.handle == handle), None)
+        if owner is not None:
+            if owner.ti is not None and not owner.private:
+                self._leave_turn(handle, public=True)
+            raise ValueError('Torrent is already owned by spectre-lt')
         known = True
         try:
             known = True if keep_row else (self.ledger.owner_state(h) is not None)
             yield
         except Exception:
-            if not already_owned:
-                mt = self._lookup_mt(h)
-                if mt is not None and mt.handle == handle:
-                    self._unregister(mt)
-                self._leave_turn(handle)
-                with contextlib.suppress(Exception):
-                    self.session.remove_torrent(handle)
+            mt = self._lookup_mt(h)
+            if mt is not None and mt.handle == handle:
+                self._unregister(mt)
+            self._leave_turn(handle)
+            with contextlib.suppress(Exception):
+                self.session.remove_torrent(handle)
             if not known:
                 with contextlib.suppress(Exception):
                     self.ledger.delete_owner(h)
@@ -3865,6 +3873,7 @@ class LtEngine:
         key=(),
         meta=None,
         already_claimed=False,
+        row_existing=None,
     ):
         meta_info = torrent_id.inspect(raw_torrent)
         if meta_info['pure_v2']:
@@ -3884,11 +3893,33 @@ class LtEngine:
             self._check_trackers(existing.tracker_urls)
             if existing.ti is None:
                 _validate_torrent_info(ti, existing.save_path, private_only=self.config.private_only)
-                if ti_trackers:
-                    self._same_link_again(existing, ti_trackers)
                 with existing.cond:
                     h_ref = existing.handle
                 if h_ref is not None and hasattr(h_ref, 'set_metadata'):
+                    cur_trackers = {
+                        str(t['url']) for t in (h_ref.trackers() if hasattr(h_ref, 'trackers') else ())
+                        if isinstance(t, dict) and t.get('url')
+                    }
+                    new_trackers = [(t.url, int(getattr(t, 'tier', 0) or 0)) for t in ti.trackers() if getattr(t, 'url', '')]
+                    if ti.priv() and len(cur_trackers | {u for u, _ in new_trackers}) >= 2:
+                        with self._turns:
+                            self.session.apply_settings(_every_tracker(False))
+                            if h_ref not in self._in_turn:
+                                self._in_turn.append(h_ref)
+                    if hasattr(h_ref, 'add_tracker'):
+                        for url, tier in new_trackers:
+                            if url not in cur_trackers:
+                                h_ref.add_tracker({'url': url, 'tier': tier})
+                                cur_trackers.add(url)
+                    if hasattr(h_ref, 'add_url_seed'):
+                        cur_seeds = set(h_ref.url_seeds()) if hasattr(h_ref, 'url_seeds') else set()
+                        for seed in ti.web_seeds():
+                            url = seed.get('url') if isinstance(seed, dict) else getattr(seed, 'url', '')
+                            if url and url not in cur_seeds:
+                                h_ref.add_url_seed(url)
+                                cur_seeds.add(url)
+                    if ti_trackers:
+                        self._same_link_again(existing, ti_trackers)
                     info_bytes = bytes(ti.info_section() if hasattr(ti, 'info_section') else ti.metadata())
                     try:
                         h_ref.set_metadata(info_bytes)
@@ -3896,22 +3927,23 @@ class LtEngine:
                         if not existing.removed and existing.ti is None:
                             raise
                     self._accept_metadata(existing)
-            return self.select_file(
-                existing.hash,
-                file_index=file_index,
-                file_name=file_name,
-                intent=intent,
-                cap_bytes=cap_bytes,
-                key=key,
-            )
+            if not existing.removed:
+                return self.select_file(
+                    existing.hash,
+                    file_index=file_index,
+                    file_name=file_name,
+                    intent=intent,
+                    cap_bytes=cap_bytes,
+                    key=key,
+                )
 
         if intent != 'prebuffer':
             save_path = self.ledger.safe_download_path(h)
         else:
             save_path = self.ledger.safe_tmp_path(h)
-        row_existing = None
         if already_claimed:
-            row_existing = self.ledger.get_owner(h)
+            if row_existing is None:
+                row_existing = self.ledger.get_owner(h)
             if not row_existing or row_existing.get('state') != 'CLAIMED':
                 raise RuntimeError('CLAIMED row missing before activation')
             if row_existing.get('save_path'):
@@ -3966,15 +3998,12 @@ class LtEngine:
                 )
                 owns_row = True
             else:
-                now_row = self.ledger.get_owner(h)
-                if (
-                    not now_row
-                    or now_row.get('state') != 'CLAIMED'
-                    or (now_row.get('save_path'), now_row.get('intent'), now_row.get('updated_at'))
-                    != (row_existing.get('save_path'), row_existing.get('intent'), row_existing.get('updated_at'))
+                expected = (row_existing.get('save_path'), row_existing.get('intent'), row_existing.get('updated_at'))
+                if not self.ledger.update_torrent_blob(
+                    h, raw_torrent, file_index=file_index, selected_sizes={file_index: file_size},
+                    expected_claimed=expected,
                 ):
                     raise RuntimeError('CLAIMED row was replaced or removed before activation')
-                self.ledger.update_torrent_blob(h, raw_torrent, file_index=file_index, selected_sizes={file_index: file_size})
 
             if self.ledger.transition(h, ('CLAIMED',), 'LT_ACTIVE') is None:
                 raise RuntimeError('Failed CLAIMED -> LT_ACTIVE ledger transition')

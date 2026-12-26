@@ -592,19 +592,32 @@ class Ledger:
         with self.db() as c:
             c.execute('UPDATE lt_owner SET save_path=?, updated_at=? WHERE hash=?', (resolved, time.time(), h))
 
-    def update_torrent_blob(self, infohash, raw_torrent, *, file_index, selected_sizes, ids=None):
+    def update_torrent_blob(
+        self, infohash, raw_torrent, *, file_index, selected_sizes, ids=None, expected_claimed=None
+    ):
         """What a magnet link has led to, and the files that are wanted of it: the size of each by its number."""
         h = (infohash or '').lower()
         if not raw_torrent:
-            return
+            return False
         raw = bytes(raw_torrent)
         sizes = {int(number): max(0, int(size)) for number, size in selected_sizes.items()}
         with self.db() as c:
+            if expected_claimed is not None:
+                exp_save, exp_intent, exp_ts = expected_claimed
+                cur = c.execute(
+                    "UPDATE lt_owner SET torrent=?, is_pack=?, file_index=?, selected_files_json=?, "
+                    "selected_sizes_json=?, file_size=?, updated_at=? "
+                    "WHERE hash=? AND state='CLAIMED' AND save_path=? AND intent=? AND updated_at=?",
+                    (sqlite3.Binary(raw), int(_is_multi_video_metainfo(raw)), int(file_index), json.dumps(sorted(sizes)),
+                     json.dumps({str(number): size for number, size in sizes.items() if size}),
+                     max(sizes.values(), default=0), time.time(), h, exp_save, exp_intent, exp_ts),
+                )
+                return cur.rowcount == 1
             if ids:
                 c.execute('BEGIN IMMEDIATE')
                 row = c.execute('SELECT ids FROM lt_owner WHERE hash=?', (h,)).fetchone()
                 if not row:
-                    return
+                    return False
                 cur_ids = [str(x).lower() for x in json.loads(row['ids'] or '[]')]
                 merged = list(dict.fromkeys(
                     [h] + cur_ids + [str(x).lower() for x in ids if torrent_id.is_valid_hash(str(x).lower())]
@@ -616,6 +629,7 @@ class Ledger:
                      json.dumps(sorted(sizes)), json.dumps({str(number): size for number, size in sizes.items() if size}),
                      max(sizes.values(), default=0), time.time(), h),
                 )
+                return True
             else:
                 c.execute(
                     'UPDATE lt_owner SET torrent=?, is_pack=?, file_index=?, selected_files_json=?, selected_sizes_json=?, file_size=?, '
@@ -623,6 +637,7 @@ class Ledger:
                     (sqlite3.Binary(raw), int(_is_multi_video_metainfo(raw)), int(file_index), json.dumps(sorted(sizes)),
                      json.dumps({str(number): size for number, size in sizes.items() if size}), max(sizes.values(), default=0), time.time(), h),
                 )
+                return True
 
     def transition(self, infohash, expected_states, new_state, *, intent=None, cap_bytes=None):
         """Execute an atomic state machine transition."""

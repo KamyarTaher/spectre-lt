@@ -736,6 +736,63 @@ class RestartTests(unittest.TestCase):
                 eng.claim(self.raw)
             self.assertIsNone(eng.ledger.get_owner(self.hash))
 
+            # 9: upgrading a tracker-less private magnet with claim(raw) preserves trackers, web seeds, _in_turn, and restart.
+            t_urls = ['http://127.0.0.1:1/one', 'http://127.0.0.1:2/two']
+            d_tr = lt.bdecode(self.raw)
+            d_tr[b'info'][b'private'] = 1
+            d_tr[b'announce'] = t_urls[0].encode()
+            d_tr[b'announce-list'] = [[u.encode()] for u in t_urls]
+            d_tr[b'url-list'] = [b'http://127.0.0.1:3/seed']
+            raw_tr = bytes(lt.bencode(d_tr))
+            self.assertTrue(lt.torrent_info(raw_tr).priv())
+            tr_ids = torrent_id.identities(raw_tr)
+            eng.add_manual(magnet=f'magnet:?xt=urn:btih:{tr_ids[1]}')
+            upgraded = eng.claim(raw_tr)
+            self.assertEqual(upgraded['hash'], tr_ids[1])
+            mt_up = eng._lookup_mt(tr_ids[1])
+            self.assertEqual([t['url'] for t in mt_up.handle.trackers()], t_urls)
+            self.assertEqual(list(mt_up.handle.url_seeds()), ['http://127.0.0.1:3/seed'])
+            self.assertIn(mt_up.handle, eng._in_turn)
+            blob_tr = torrent_id.trackers(eng.ledger.get_torrent_blob(tr_ids[1]))
+            self.assertEqual(blob_tr, t_urls)
+            eng.remove_torrent([tr_ids[1]])
+
+            # 10: v2 magnet racing before _accept_metadata registers aliases cannot duplicate ManagedTorrent.
+            with patch.object(eng, '_accept_metadata'):
+                eng.add_manual(magnet=v1_link)
+                mt_race = eng._lookup_mt(v1)
+                mt_race.handle.set_metadata(bytes(lt.torrent_info(self.raw).info_section()))
+                with self.assertRaises(ValueError):
+                    eng.add_manual(magnet=v2_link)
+                self.assertEqual(len(eng.torrents), 1)
+                self.assertTrue(mt_race.handle.is_valid())
+            eng.remove_torrent([v1])
+
+            # 11: already_claimed=True waiting in _one_at_a_time refuses to steal a replaced row.
+            eng.ledger.claim(self.hash, ids, self.raw, intent='prebuffer')
+            with ThreadPoolExecutor(1) as pool:
+                with eng._one_at_a_time(ids):
+                    pre = pool.submit(eng.claim, self.raw, intent='prebuffer', already_claimed=True)
+                    time.sleep(0.05)
+                    eng.ledger.delete_owner(self.hash)
+                    eng.ledger.claim(self.hash, ids, self.raw, intent='play')
+                with self.assertRaises(RuntimeError):
+                    pre.result(5)
+            row_kept = eng.ledger.get_owner(self.hash)
+            self.assertEqual((row_kept['state'], row_kept['intent']), ('CLAIMED', 'play'))
+            eng.ledger.delete_owner(self.hash)
+
+            # 12: bad file_name on waiting magnet falls through to a fresh claim instead of returning None.
+            with ThreadPoolExecutor(1) as pool:
+                bad_mag = pool.submit(eng.claim, magnet=v1_link, file_name='nope.mkv', metadata_timeout=1.0)
+                self.until(lambda: eng._lookup_mt(v1) is not None)
+                got_fresh = eng.claim(self.raw)
+                self.assertIsNotNone(got_fresh)
+                self.assertEqual(got_fresh['hash'], self.hash)
+                with self.assertRaises((ValueError, TimeoutError)):
+                    bad_mag.result(5)
+            eng.remove_torrent([self.hash])
+
     def test_an_import_goes_on_with_the_rest(self):
         for had in (0, 16, 31):
             with self.subTest(had=had), self.engine() as eng:
