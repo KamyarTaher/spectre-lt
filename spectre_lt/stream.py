@@ -265,7 +265,11 @@ class LtPieceFile:
         return False
 
     def _rpc(self, cmd, **kwargs):
-        """A restarted daemon has no readers. Register once even if status and playback both retry."""
+        """A restarted daemon has no readers. Register once even if status and playback both retry.
+
+        While the daemon is away, verified pieces are still read from the open file. What may be read is
+        replaced when it answers again.
+        """
         if self._lost:
             with self._attach_lock:
                 if self._lost and not self.done.is_set():
@@ -274,7 +278,12 @@ class LtPieceFile:
                         raise OSError('cannot reattach reader')
                     with self.changed:
                         if not self.done.is_set():
+                            self.disk_verified.clear()
+                            if self.fd is not None:
+                                os.close(self.fd)
+                                self.fd = None
                             self._apply_meta_locked(res)
+                            self._attached = True
                             self._lost = False
                     if self.done.is_set():
                         self.rpc_client.call('detach', timeout=2.0, hash=self.h, reader_id=self.reader_id)
@@ -284,13 +293,7 @@ class LtPieceFile:
         try:
             return self.rpc_client.call(cmd, hash=self.h, file_index=self.file_index, **kwargs)
         except Exception:
-            with self.changed:
-                if self._attached:
-                    self._lost = True
-                    self.disk_verified.clear()
-                    if self.fd is not None:
-                        os.close(self.fd)
-                        self.fd = None
+            self._lost = True
             raise
 
     def _failed_lately(self):

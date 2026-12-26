@@ -266,6 +266,109 @@ class LedgerTests(unittest.TestCase):
             t.join(timeout=2.0)
             srv.close()
 
+    def test_config_kill_switch_and_wifi_limits(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = {
+                'SPECTRE_LT_STATE_DIR': f'{td}/state',
+                'SPECTRE_LT_DATA_DIR': f'{td}/data',
+                'SPECTRE_LT_STREAM_TMP_DIR': f'{td}/tmp',
+                'SPECTRE_LT_SOCK': f'{td}/run/ctl.sock',
+                'SPECTRE_LT_KILL_SWITCH': 'false',
+                'SPECTRE_LT_WIFI_CONNECTIONS': '96',
+                'SPECTRE_LT_WIFI_TORRENT_CONNECTIONS': '24',
+            }
+            cfg = Config.from_env(env)
+            self.assertFalse(cfg.kill_switch)
+            self.assertEqual((cfg.wifi_connections, cfg.wifi_torrent_connections), (96, 24))
+            for bad_key in ('SPECTRE_LT_WIFI_CONNECTIONS', 'SPECTRE_LT_WIFI_TORRENT_CONNECTIONS'):
+                with self.assertRaises(ValueError):
+                    Config.from_env({**env, bad_key: '1'})
+
+            cfg.ensure_dirs()
+            ledger = Ledger(cfg)
+            with ledger.db() as conn:
+                conn.execute("INSERT INTO lt_meta VALUES ('kill_switch', '{}', 0), ('kill_switch:t.example', '{}', 0)")
+            with self.assertLogs('spectre_lt.ledger', 'ERROR'):
+                ledger.set_kill_switch('banned', host='t.example')
+            self.assertEqual(ledger.kill_switches(), [])
+            self.assertIsNone(ledger.kill_switch())
+            self.assertIsNone(ledger.kill_switch(host='t.example'))
+
+    def test_ensure_schema_uses_file_lock_and_allows_subclass_schema_lock(self):
+        import subprocess
+        import sys
+        import time
+        from unittest.mock import patch
+        from spectre_lt import ledger as ledger_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = Config(
+                state_dir=root / 'state',
+                data_dir=root / 'data',
+                stream_tmp_dir=root / 'tmp',
+                sock_path=root / 'ctl.sock',
+            )
+            ledger = Ledger(cfg)
+            locks = []
+            real_lock = ledger.lock
+
+            def spy_lock(name='submit', *, blocking=True):
+                locks.append(name)
+                return real_lock(name, blocking=blocking)
+
+            with patch.object(ledger, 'lock', side_effect=spy_lock):
+                with ledger.db():
+                    pass
+            self.assertIn('schema', locks)
+
+            # A subclass wrapping super()._ensure_schema inside super().lock('schema') must not deadlock.
+            class SubLedger(Ledger):
+                def _ensure_schema(self, conn, identity):
+                    with super().lock('schema'):
+                        super()._ensure_schema(conn, identity)
+
+            sub_cfg = Config(
+                state_dir=root / 'sub-state',
+                data_dir=root / 'data',
+                stream_tmp_dir=root / 'tmp',
+                sock_path=root / 'sub.sock',
+            )
+            sub = SubLedger(sub_cfg)
+            with sub.db() as conn:
+                self.assertIsNotNone(conn.execute("SELECT name FROM sqlite_master WHERE name='lt_owner'").fetchone())
+
+            # Six fresh processes opening a brand-new DB at once must never hit "database is locked".
+            conc_state = root / 'concurrent-state'
+            ready = root / 'ready'
+            go = root / 'go'
+            ready.mkdir()
+            worker = (
+                'import sys, time\n'
+                'from pathlib import Path\n'
+                'from spectre_lt.config import Config\n'
+                'from spectre_lt.ledger import Ledger\n'
+                'root = Path(sys.argv[1])\n'
+                'idx = sys.argv[2]\n'
+                'cfg = Config(root / "concurrent-state", root / "data", root / "tmp", root / "ctl.sock")\n'
+                '(root / "ready" / idx).touch()\n'
+                'while not (root / "go").exists():\n'
+                '    time.sleep(0.005)\n'
+                'with Ledger(cfg).db() as c:\n'
+                '    c.execute("SELECT COUNT(*) FROM lt_owner").fetchone()\n'
+            )
+            env = {**os.environ, 'PYTHONPATH': str(Path(ledger_mod.__file__).resolve().parents[1])}
+            procs = [subprocess.Popen([sys.executable, '-c', worker, str(root), str(i)], env=env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(6)]
+            deadline = time.monotonic() + 10
+            while len(list(ready.iterdir())) < 6 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            go.touch()
+            for p in procs:
+                out, err = p.communicate(timeout=15)
+                self.assertEqual(p.returncode, 0, err or out)
+            self.assertTrue((conc_state / 'schema.lock').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

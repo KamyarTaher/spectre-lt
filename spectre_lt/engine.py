@@ -265,9 +265,10 @@ def _broken_off(data, size, width, pieces):
     return None
 
 
-def _network_settings(wireless):
+def _network_settings(wireless, config=None):
+    wifi_conns = int(getattr(config, 'wifi_connections', 180) or 180)
     return {
-        'connections_limit': 180 if wireless else 240,
+        'connections_limit': wifi_conns if wireless else 240,
         'recv_socket_buffer_size': 256 * 1024 if wireless else 0,
         # 768 KiB asked from one peer is twice what 8 MB/s needs at 40 ms. With longer queues the
         # last blocks of an urgent piece wait behind everything else its slowest peer was asked.
@@ -330,7 +331,7 @@ def build_settings(
         'utp_syn_resends': 1,
         'tick_interval': 25,
         'strict_end_game_mode': False,
-        **_network_settings(wireless),
+        **_network_settings(wireless, cfg_obj),
         'listen_interfaces': listen_interfaces,
         'stop_tracker_timeout': int(STOP_ANNOUNCE_TIMEOUT),
         **_every_tracker(not cfg_obj.private_only),  # Only for public torrents, see _add_torrent.
@@ -1687,7 +1688,13 @@ class LtEngine:
 
     @property
     def _download_connections(self):
-        return MAX_CONNS_WIFI if self._wireless else MAX_CONNS_DOWNLOAD
+        if not self._wireless:
+            return MAX_CONNS_DOWNLOAD
+        cfg = getattr(self, 'config', None)
+        return min(
+            int(getattr(cfg, 'wifi_torrent_connections', MAX_CONNS_WIFI)),
+            int(getattr(cfg, 'wifi_connections', 180)),
+        )
 
     def _reconcile_download_limits(self, *, bg_limit=None):
         """Give incomplete files with live readers first use of the session budget.
@@ -1736,7 +1743,7 @@ class LtEngine:
             # before a new reader connects. Reserve download slots first.
             seed_slots = MAX_CONNS_SEED
             if live and seeds:
-                remaining = _network_settings(self._wireless)['connections_limit'] - reserved
+                remaining = _network_settings(self._wireless, getattr(self, 'config', None))['connections_limit'] - reserved
                 seed_slots = min(MAX_CONNS_SEED, max(2, remaining // len(seeds)))
             for mt, handle, limit, grace in seeds:
                 # Preserve existing connections through the completion announce
@@ -1763,7 +1770,7 @@ class LtEngine:
         wireless = self.config.is_wireless()
         if wireless == self._wireless:
             return
-        settings = _network_settings(wireless)
+        settings = _network_settings(wireless, self.config)
         with self.lock:
             self._boost_until = 0.0
             settings['download_rate_limit'] = self.config.effective_idle_dl_limit(wireless=wireless)
@@ -3207,7 +3214,8 @@ class LtEngine:
             if client_rej:
                 host = tracker_host(url)
                 self.ledger.set_kill_switch(failure_reason, host=host)
-                self._refused_by.add(host)
+                if getattr(getattr(self, 'config', None), 'kill_switch', True):
+                    self._refused_by.add(host)
             if mt.intent == 'prebuffer':
                 self._queue_abandon(mt)
             else:
@@ -5185,10 +5193,9 @@ class LtEngine:
             params.ti = ti
             params.save_path = str(sp)
             params.storage_mode = lt.storage_mode_t.storage_mode_sparse
-            flags = (params.flags | lt.torrent_flags.sequential_download) & ~lt.torrent_flags.auto_managed
+            flags = (params.flags | lt.torrent_flags.sequential_download | lt.torrent_flags.paused) & ~lt.torrent_flags.auto_managed
             if ti.priv():
                 flags |= _discovery_mask()
-            flags = (flags | lt.torrent_flags.paused) if paused else (flags & ~lt.torrent_flags.paused)
             params.flags = flags
             video_count = sum(1 for i in range(fs.num_files()) if torrent_id.is_video_name(fs.file_path(i)))
             native_trackers, name = None, ''
@@ -5206,8 +5213,7 @@ class LtEngine:
             params.flags |= _discovery_mask()
             params.save_path = str(sp)
             params.storage_mode = lt.storage_mode_t.storage_mode_sparse
-            flags = (params.flags | lt.torrent_flags.sequential_download) & ~lt.torrent_flags.auto_managed
-            flags = (flags | lt.torrent_flags.paused) if paused else (flags & ~lt.torrent_flags.paused)
+            flags = (params.flags | lt.torrent_flags.sequential_download | lt.torrent_flags.paused) & ~lt.torrent_flags.auto_managed
             params.flags = flags
             ti, name = None, params.name or h[:12]
             row = {'selected_files': [0], 'file_size': 0, 'is_pack': False}
@@ -5230,6 +5236,12 @@ class LtEngine:
                 mt.tracker_urls = native_trackers
             mt.paused = bool(paused)
             self._register(mt)
+        if not paused:
+            with mt.cond:
+                resume = not mt.paused and not mt.removed and not mt.stopping
+            if resume:
+                with contextlib.suppress(Exception):
+                    handle.resume()
         if mt.ti is None:  # It may have come before anybody listened.
             self._accept_metadata(mt)
         self._reconcile_download_limits()
@@ -5360,8 +5372,14 @@ class LtEngine:
                 mt.seed_from_have_bits_locked(list(st.pieces))
             self._register(mt)
         if not paused:
-            handle.resume()
+            with mt.cond:
+                resume = not mt.paused and not mt.removed and not mt.stopping
+            if resume:
+                with contextlib.suppress(Exception):
+                    handle.resume()
         self._reconcile_download_limits()
+        if not paused:
+            self._request_resume_save(mt)
         row = self._torrent_row(mt)
         return {
             'ok': True,

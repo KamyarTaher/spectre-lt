@@ -917,6 +917,90 @@ class RestartTests(unittest.TestCase):
             self.until(lambda: self.done)
             self.assertEqual(self.film.read_bytes(), self.payload)
 
+    def test_add_manual_adds_paused_before_register_and_resumes_after(self):
+        with self.engine() as eng:
+            eng.stop_announce_timeout = 0
+            link = f'magnet:?xt=urn:btih:{self.hash}'
+            for label, add in (('torrent', lambda: eng.add_manual(raw_torrent=self.raw, paused=False)),
+                               ('magnet', lambda: eng.add_manual(magnet=link, paused=False))):
+                with self.subTest(label=label):
+                    seen_flags = []
+                    real_add = eng._add_torrent
+                    real_register = eng._register
+                    registered_before_resume = []
+
+                    def spy_add(params):
+                        seen_flags.append(bool(params.flags & lt.torrent_flags.paused))
+                        return real_add(params)
+
+                    def spy_register(mt):
+                        real_register(mt)
+                        # At registration time the handle must still be paused so no alerts ran early.
+                        registered_before_resume.append(bool(mt.handle.flags() & lt.torrent_flags.paused))
+
+                    try:
+                        with patch.object(eng, '_add_torrent', side_effect=spy_add), \
+                                patch.object(eng, '_register', side_effect=spy_register):
+                            res = add()
+                        self.assertTrue(res['ok'])
+                        self.assertEqual(seen_flags, [True])
+                        self.assertEqual(registered_before_resume, [True])
+                        mt = eng._lookup_mt(self.hash)
+                        self.assertIsNotNone(mt)
+                        self.assertFalse(mt.paused)
+                        self.assertFalse(bool(mt.handle.flags() & lt.torrent_flags.paused))
+                    finally:
+                        eng.remove_torrent([self.hash])
+
+            # Concurrent pause_torrent before resume must not be undone by add_manual.
+            real_register = eng._register
+
+            def pause_during_register(mt):
+                real_register(mt)
+                eng.pause_torrent([mt.hash])
+
+            try:
+                with patch.object(eng, '_register', side_effect=pause_during_register):
+                    res = eng.add_manual(raw_torrent=self.raw, paused=False)
+                self.assertTrue(res['ok'])
+                mt = eng._lookup_mt(self.hash)
+                self.assertTrue(mt.paused)
+                self.assertTrue(bool(mt.handle.flags() & lt.torrent_flags.paused))
+            finally:
+                eng.remove_torrent([self.hash])
+
+    def test_kill_switch_disabled_keeps_other_torrents_unblocked(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = Config(
+                state_dir=root / 'state',
+                data_dir=root / 'data',
+                stream_tmp_dir=root / 'tmp',
+                sock_path=root / 'ctl.sock',
+                enable_dht=False,
+                kill_switch=False,
+            )
+            cfg.ensure_dirs()
+            eng = LtEngine(config=cfg, port=0, listen_interfaces='127.0.0.1:0', load_persistent=False)
+            self.addCleanup(eng.shutdown)
+            eng.stop_announce_timeout = 0
+            eng.add_manual(raw_torrent=self.raw, paused=True)
+            mt = eng._lookup_mt(self.hash)
+            alert = SimpleNamespace(
+                handle=mt.handle,
+                failure_reason=lambda: 'Client not allowed',
+                error_message=lambda: '',
+                tracker_url=lambda: 'http://tracker.example/announce',
+                error=None,
+            )
+            with self.assertLogs('spectre_lt.engine', 'WARNING'):
+                eng._on_tracker_error(alert)
+            self.assertIn('Client not allowed', mt.error)
+            self.assertEqual(eng.ledger.kill_switches(), [])
+            self.assertEqual(eng._refused_by, set())
+            # Another torrent on the same tracker is NOT blocked.
+            eng._check_trackers(['http://tracker.example/announce'])
+
 
 @unittest.skipUnless(lt is not None, 'python3-libtorrent is not installed')
 class UnverifiedReadTests(unittest.TestCase):

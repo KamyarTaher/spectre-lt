@@ -206,6 +206,66 @@ class StreamTests(unittest.TestCase):
         self.assertNotIn('first_cuts_seconds', rpc.call.call_args_list[1].kwargs)
         self.assertFalse(pf.disk_verified)
 
+    def test_verified_disk_pieces_stay_readable_while_daemon_is_away_and_reopen_on_reattach(self):
+        moved = self.root / 'moved.mkv'
+        moved_data = b'M' * len(self.payload)
+        moved.write_bytes(moved_data)
+        rpc = Mock()
+        pf = LtPieceFile(
+            self.infohash,
+            meta=dict(
+                file_path=str(self.file_path),
+                save_path=str(self.root),
+                file_size=len(self.payload),
+                piece_length=self.piece_length,
+                first_piece=0,
+                last_piece=len(self.payload) // self.piece_length - 1,
+                disk_ranges=[[0, 0]],
+                verified=[0],
+            ),
+            rpc_client=rpc,
+            reader_id='r',
+        )
+        pf._attached = True
+        self.addCleanup(pf.close)
+        # First read opens fd and reads verified piece 0 directly from disk.
+        self.assertEqual(pf.read(0, 16), self.payload[:16])
+        self.assertIsNotNone(pf.fd)
+        self.assertEqual(rpc.call.call_count, 0)
+
+        # Transient daemon outage on status must NOT drop disk_verified or close fd.
+        rpc.call.side_effect = ConnectionResetError('daemon restarting')
+        with self.assertRaises(ConnectionResetError):
+            pf._rpc('status')
+        self.assertTrue(pf._lost)
+        self.assertIn(0, pf.disk_verified)
+        self.assertIsNotNone(pf.fd)
+        # Already-verified piece 0 stays readable while daemon is away.
+        self.assertEqual(pf.read(16, 16), self.payload[16:32])
+
+        # Once the daemon returns, attach replaces disk_verified and refreshes fd for the new path.
+        rpc.call.side_effect = [
+            dict(ok=True, file_path=str(moved), save_path=str(self.root), disk_ranges=[[0, 0]], verified=[0]),
+            dict(ok=True, complete=False),
+        ]
+        res = pf._rpc('status')
+        self.assertTrue(res['ok'])
+        self.assertFalse(pf._lost)
+        self.assertEqual(pf.file_path, moved)
+        self.assertIsNone(pf.fd)
+        self.assertEqual(pf.read(0, 16), moved_data[:16])
+
+    def test_unstarted_reader_still_reattaches_after_transient_rpc_failure(self):
+        rpc = Mock()
+        rpc.call.side_effect = [ConnectionRefusedError(), dict(ok=True), dict(ok=True, complete=True)]
+        pf = LtPieceFile(self.infohash, rpc_client=rpc, reader_id='late')
+        self.addCleanup(pf.close)
+        with patch.object(pf.done, 'wait'):
+            pf.run()
+        self.assertEqual([c.args[0] for c in rpc.call.call_args_list], ['status', 'attach', 'status'])
+        self.assertTrue(pf._attached)
+        self.assertTrue(pf.complete)
+
     def test_status_waits_for_restart_but_stops_after_twenty_seconds(self):
         rpc = Mock()
         pf = LtPieceFile(self.infohash, rpc_client=rpc)
