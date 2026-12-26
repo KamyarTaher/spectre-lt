@@ -8,6 +8,14 @@ A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, bu
 
 [Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
 
+## 0.6.5
+
+**Two clients that add the same film at the same moment now share one torrent.** Whoever arrives second waits its turn and finds the entry the first one made, instead of creating a second object or deleting the ledger row of the other.
+
+- An addition that fails after entering libtorrent leaves the session cleanly, together with its fastresume file, without touching a row that existed before.
+- Hybrid v1+v2 torrents are recognised under each of their hashes, including once a magnet link receives its metadata; claiming a `.torrent` upgrades a waiting magnet in place while keeping its trackers and web seeds.
+- Claims wait for a stopping torrent to finish leaving, wake promptly on shutdown, and refuse to overwrite or take over a replaced `CLAIMED` row.
+
 ## 0.6.4
 
 **A torrent that is added while another client removes the same one is kept.** `add_manual` and `import_torrent` write its row first and start it after that. A removal in between deleted the row: the torrent ran on, and was gone after the next start.
