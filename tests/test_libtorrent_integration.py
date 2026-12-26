@@ -13,6 +13,7 @@ import logging
 from pathlib import Path
 import random
 import socket
+import sqlite3
 import struct
 import tempfile
 import threading
@@ -27,7 +28,7 @@ try:
 except ImportError:
     lt = None
 
-from spectre_lt import engine
+from spectre_lt import engine, torrent_id
 from spectre_lt.config import Config
 from spectre_lt.daemon import LtDaemon
 from spectre_lt.engine import DISK_RETRY_SECONDS, LtEngine
@@ -499,6 +500,91 @@ class RestartTests(unittest.TestCase):
                     eng.remove_torrent([self.hash])  # Now it is all there, and goes.
                     self.assertIsNone(eng._lookup_mt(self.hash))
                     self.assertIsNone(eng.ledger.get_owner(self.hash))
+
+    def ways_in(self, eng, trackers=()):
+        link = f'magnet:?xt=urn:btih:{self.hash}&' + urlencode([('tr', url) for url in trackers])
+        resume = self.resume(32)
+        return {'torrent': lambda: eng.add_manual(raw_torrent=self.raw), 'link': lambda: eng.add_manual(magnet=link),
+                'import': lambda: eng.import_torrent(self.raw, resume, save_path=self.folder),
+                'claim': lambda: eng.claim(self.raw), 'claimed link': lambda: eng.claim(magnet=link, metadata_timeout=0.5)}
+
+    def test_two_who_add_the_same_film_at_once_get_the_same(self):
+        with self.engine() as eng, ThreadPoolExecutor(2) as pool:
+            eng.stop_announce_timeout, enter, ways = 0, eng._add_torrent, self.ways_in(eng)
+            for one, other in itertools.product(ways, repeat=2):
+                with self.subTest(one=one, other=other):
+                    entered, inside, looked, look = [], threading.Event(), threading.Event(), eng._lookup_any
+
+                    def slowly(params):
+                        entered.append(params)
+                        inside.set()
+                        looked.wait(0.1)  # The other one looks for the film now, if it may.
+                        return enter(params)
+
+                    def look_too(ids):
+                        if inside.is_set():
+                            looked.set()
+                        return look(ids)
+
+                    with patch.object(eng, '_add_torrent', slowly), patch.object(eng, '_lookup_any', look_too):
+                        first = pool.submit(ways[one])
+                        self.assertTrue(inside.wait(5))
+                        second = pool.submit(ways[other])
+                        for added in first, second:  # Nobody here has the metadata of the link.
+                            self.assertIn(type(added.exception(20)), (type(None), TimeoutError))
+                    self.assertEqual(len(entered), 1)
+                    self.assertEqual(len(eng.session.get_torrents()), 1)
+                    self.assertIsNotNone(eng.ledger.get_owner(self.hash))
+                    self.assertEqual((eng._claiming, eng._adding), ([], []))
+                    eng.remove_torrent([self.hash])
+
+    def test_a_film_that_cannot_be_entered_everywhere_leaves_again(self):
+        with self.engine() as eng:
+            eng.stop_announce_timeout = 0
+            ways = self.ways_in(eng, ['http://127.0.0.1:1/one', 'http://127.0.0.1:2/two'])
+            for (name, add), (where, what) in itertools.product(ways.items(), ((eng.ledger, 'register_permanent'), (eng, '_register'))):
+                if what == 'register_permanent' and name.startswith('claim'):
+                    continue
+                with self.subTest(name, what=what):
+                    with patch.object(where, what, side_effect=sqlite3.OperationalError('disk I/O error')), \
+                            self.assertRaises(sqlite3.OperationalError):
+                        add()
+                    self.assertEqual(eng.session.get_torrents(), [])
+                    self.assertIsNone(eng.ledger.get_owner(self.hash))
+                    self.assertFalse(self.resume_file.exists())
+                    self.assertEqual((eng._claiming, eng._adding, eng._in_turn), ([], [], []))
+                    with contextlib.suppress(TimeoutError):
+                        add()  # And nothing is in the way of the next try.
+                    self.assertIsNotNone(eng._lookup_mt(self.hash))
+                    eng.remove_torrent([self.hash])
+
+    def test_a_failed_addition_leaves_the_row_alone_that_was_there_before(self):
+        resume = self.resume(32)
+        with self.engine() as eng:
+            self.imports(eng, resume, state='LT_SEEDING')
+        with patch.object(LtEngine, '_add_torrent', side_effect=RuntimeError), self.engine() as eng:
+            self.assertFalse(eng.torrents)  # It could not be loaded this time.
+        with patch.object(LtEngine, '_load_persistent'), self.engine() as eng:
+            with patch.object(eng.ledger, 'register_permanent', side_effect=sqlite3.OperationalError), \
+                    self.assertRaises(sqlite3.OperationalError):
+                eng.add_manual(raw_torrent=self.raw)
+            self.assertEqual(eng.session.get_torrents(), [])
+            self.assertIsNotNone(eng.ledger.get_owner(self.hash))
+
+    def test_a_film_of_both_versions_is_the_same_under_each_of_its_hashes(self):
+        ids = torrent_id.identities(self.raw)
+        self.assertEqual((len(ids), ids[0]), (3, self.hash))
+        link = f'magnet:?xt=urn:btih:{ids[1]}'
+        with self.engine() as eng:
+            eng.stop_announce_timeout = 0
+            ways = lambda: eng.add_manual(raw_torrent=self.raw), lambda: eng.add_manual(magnet=link)
+            for first, then in itertools.permutations(ways):
+                h = first()['hash']
+                self.assertEqual(then(), {'ok': True, 'hash': h, 'duplicate': True})
+                self.assertEqual([row['hash'] for row in eng.ledger.list_owners()], [h])
+                eng.remove_torrent([h])
+            eng.claim(self.raw)
+            self.assertEqual(eng.claim(magnet=link, metadata_timeout=0.5)['hash'], self.hash)
 
     def test_a_link_that_is_given_up_while_it_is_claimed_does_not_run_on(self):
         with self.engine() as eng:
