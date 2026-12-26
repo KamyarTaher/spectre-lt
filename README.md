@@ -8,6 +8,14 @@ A standalone BitTorrent daemon and Python library on `libtorrent` 2.0 or 2.1, bu
 
 [Spectre TV](https://github.com/KamyarTaher/spectre-tv) is a television interface that uses it: one setting plays a video on an LG TV, a Mac or in a browser while it downloads.
 
+## 0.6.6
+
+**Verified pieces stay readable while the daemon restarts.** `LtPieceFile` no longer drops its open file descriptor or verified disk map on a transient RPC failure; once the daemon answers again, permissions and the file descriptor refresh cleanly.
+
+- `add_manual` now adds torrents paused until the ledger row and handle map entry exist, matching `claim` and `import_torrent` so early tracker or completion alerts are never dropped; `import_torrent` also persists the requested pause flag to fastresume in both directions.
+- Initial SQLite schema and WAL setup is serialized across processes with a `schema` file lock, preventing `database is locked` races when multiple processes start on a new database.
+- `Config` adds `kill_switch` (`SPECTRE_LT_KILL_SWITCH`), `wifi_connections` (`SPECTRE_LT_WIFI_CONNECTIONS`), and `wifi_torrent_connections` (`SPECTRE_LT_WIFI_TORRENT_CONNECTIONS`), keeping the previous defaults (`true`, `180`, `40`).
+
 ## 0.6.5
 
 **Two clients that add the same film at the same moment now share one torrent.** Whoever arrives second waits its turn and finds the entry the first one made, instead of creating a second object or deleting the ledger row of the other.
