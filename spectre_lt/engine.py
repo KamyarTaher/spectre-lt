@@ -3560,6 +3560,7 @@ class LtEngine:
                             continue
                         handle = mt.handle
                         was_paused = mt.paused
+                        was_starting = mt.starting
                     self._retry_disk(mt, handle, now)
                     st = handle.status()
                     if self._alerts_lost and mt.adopted and not mt.checked and st.state not in (
@@ -3579,7 +3580,7 @@ class LtEngine:
                     need_resume = False
                     with mt.cond:
                         mt.last_status_poll = now
-                        if not mt.starting and mt.paused == was_paused:
+                        if not was_starting and not mt.starting and mt.paused == was_paused:
                             mt.paused = _is_paused(st)
                         if mt.seeding or mt.paused or mt.ti is not None and (not readers_live or dl['peers']):
                             mt.alone_at = now
